@@ -89,6 +89,7 @@ fn pick_tree(origin: Vec3, direction: Vec3, settlement: &Settlement) -> Option<u
 }
 #[derive(bevy::ecs::system::SystemParam)]
 struct OrderControls<'w> {
+    options: Option<Res<'w, crate::performance::RunOptions>>,
     keys: Res<'w, ButtonInput<KeyCode>>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
     rig: Res<'w, CameraRig>,
@@ -113,6 +114,13 @@ fn issue_orders(
     mut settlement: ResMut<Settlement>,
 ) {
     let actions = std::mem::take(&mut pending.0);
+    if input
+        .options
+        .as_ref()
+        .is_some_and(|options| options.comparison())
+    {
+        return;
+    }
     let Ok(window) = windows.single() else {
         return;
     };

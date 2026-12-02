@@ -79,7 +79,7 @@ impl CameraRig {
     }
 }
 #[derive(Component)]
-struct WorldCamera;
+pub(crate) struct WorldCamera;
 fn setup(mut commands: Commands, rig: Res<CameraRig>) {
     commands.spawn((
         Camera3d::default(),
@@ -108,11 +108,18 @@ struct CameraControls<'w> {
 }
 fn controls(
     input: CameraControls,
+    options: Res<crate::performance::RunOptions>,
     mut rig: ResMut<CameraRig>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut camera: Query<&mut Transform, With<WorldCamera>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if options.comparison() {
+        if input.keys.just_pressed(KeyCode::Escape) {
+            exit.write(AppExit::error());
+        }
+        return;
+    }
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };

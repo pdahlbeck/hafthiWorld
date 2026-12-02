@@ -4,6 +4,8 @@ mod orders;
 mod performance;
 mod presentation;
 mod simulation;
+#[cfg(feature = "solari-benchmark")]
+mod solari_benchmark;
 mod world;
 use bevy::prelude::*;
 
@@ -24,8 +26,9 @@ fn main() -> AppExit {
     {
         rig.toggle();
     }
-    App::new()
-        .insert_resource(options.quality)
+    let renderer = options.renderer;
+    let mut app = App::new();
+    app.insert_resource(options.quality)
         .insert_resource(options)
         .insert_resource(rig)
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -49,6 +52,10 @@ fn main() -> AppExit {
             orders::OrdersPlugin,
             presentation::PresentationPlugin,
             performance::PerformancePlugin,
-        ))
-        .run()
+        ));
+    #[cfg(feature = "solari-benchmark")]
+    solari_benchmark::configure(&mut app, renderer);
+    #[cfg(not(feature = "solari-benchmark"))]
+    let _ = renderer;
+    app.run()
 }

@@ -122,3 +122,22 @@ For the visual smoke check, inspect both camera modes, wind/water movement, T/Y 
 Future work: resource orders and construction, Gotland visual refinement, farming/households, seasons, barter and Baltic shipping. Follow [AGENTS.md](AGENTS.md) and the scoped PR sequence in issue #1. Do not copy proprietary game assets or claim historical certainty without evidence.
 
 A project license has not yet been selected. All rights reserved until the repository owner chooses one.
+
+### Optional raster vs. Solari comparison (experimental)
+
+Run `scripts/benchmark-renderers.sh` from a desktop session to compare the
+existing coastal scene in both camera modes. The script builds a single release
+binary with the opt-in `solari-benchmark` feature, warms up each process for 10
+seconds, and writes separate CSVs and logs to a fresh folder. An optional first
+argument sets that folder. Each pair uses high scene quality, an idle
+settlement, fixed 16:00 lighting, HDR on, MSAA off and the same camera pose. It requests
+no vsync and alternates the order of the renderers. Keep the same display
+settings and power mode. Use the p95/p99 wall-frame times to gauge stutter;
+these are not GPU timestamps. Compare light and shadows side by side separately
+from frame pacing. Bevy 0.20 has no built-in Solari denoiser for macOS.
+
+The script exits and removes the failed sample if the adapter cannot run
+Solari; it does not report raster results as Solari. If a render log has shader
+errors, discard that comparison even if timing was recorded. No behavior changes
+when launching the game normally. Solari is not enabled as a gameplay renderer.
+No Apple Silicon performance is asserted without a desktop GPU run.

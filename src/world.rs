@@ -367,16 +367,17 @@ fn sun_at(hour: f32) -> (Quat, f32) {
 fn daylight(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    options: Res<crate::performance::RunOptions>,
     mut day: ResMut<Daylight>,
     mut suns: Query<(&mut Transform, &mut DirectionalLight), With<Sun>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut sky: ResMut<ClearColor>,
     mut fog: Query<&mut DistanceFog>,
 ) {
-    if keys.just_pressed(KeyCode::KeyT) {
+    if !options.comparison() && keys.just_pressed(KeyCode::KeyT) {
         day.running = !day.running;
     }
-    if keys.just_pressed(KeyCode::KeyY) {
+    if !options.comparison() && keys.just_pressed(KeyCode::KeyY) {
         day.hour = (day.hour + 3.0).rem_euclid(24.0);
     }
     if day.running {

@@ -5,6 +5,9 @@ edition = "2024"
 description = "A Viking Age Gotland world-building prototype"
 publish = false
 
+[features]
+solari-benchmark = ["bevy/bevy_solari"]
+
 [dependencies]
 bevy = "0.20"
 

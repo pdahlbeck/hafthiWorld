@@ -34,9 +34,26 @@ impl VisualQuality {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Renderer {
+    #[default]
+    Default,
+    Raster,
+    Solari,
+}
+impl Renderer {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "standard",
+            Self::Raster => "raster",
+            Self::Solari => "solari",
+        }
+    }
+}
 #[derive(Resource, Default)]
 pub struct RunOptions {
     pub quality: VisualQuality,
+    pub renderer: Renderer,
     pub benchmark: Option<Benchmark>,
 }
 pub struct Benchmark {
@@ -45,6 +62,10 @@ pub struct Benchmark {
     pub output: String,
 }
 impl RunOptions {
+    pub fn comparison(&self) -> bool {
+        self.renderer != Renderer::Default
+    }
+
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut args = args.into_iter();
         let mut options = Self::default();
@@ -61,6 +82,16 @@ impl RunOptions {
                         "low" => VisualQuality::Low,
                         "high" => VisualQuality::High,
                         _ => return Err("--quality must be low or high".into()),
+                    }
+                }
+                "--benchmark-renderer" => {
+                    options.renderer = match value.as_str() {
+                        "raster" => Renderer::Raster,
+                        "solari" => Renderer::Solari,
+                        _ => return Err("--benchmark-renderer must be raster or solari".into()),
+                    };
+                    if !cfg!(feature = "solari-benchmark") {
+                        return Err("A/B comparison requires --features solari-benchmark".into());
                     }
                 }
                 "--benchmark" => {
@@ -82,7 +113,7 @@ impl RunOptions {
                 "--benchmark-output" => output = value,
                 _ => {
                     return Err(format!(
-                        "Unknown option {arg}. Options: --quality low|high, --benchmark SECONDS, --benchmark-camera strategy|first-person, --benchmark-output PATH"
+                        "Unknown option {arg}. Options: --quality low|high, --benchmark SECONDS, --benchmark-camera strategy|first-person, --benchmark-output PATH --benchmark-renderer raster|solari"
                     ));
                 }
             }
@@ -93,8 +124,11 @@ impl RunOptions {
                 camera,
                 output,
             });
-        } else if camera != CameraMode::Strategy || output != "benchmark.csv" {
-            return Err("benchmark camera/output require --benchmark".into());
+        } else if camera != CameraMode::Strategy
+            || output != "benchmark.csv"
+            || options.comparison()
+        {
+            return Err("benchmark camera/output/renderer require --benchmark".into());
         }
         Ok(options)
     }
@@ -157,8 +191,15 @@ fn setup(mut commands: Commands, options: Res<RunOptions>, mut day: ResMut<Dayli
         match File::create(&bench.output) {
             Ok(file) => {
                 let mut writer = BufWriter::new(file);
-                if let Err(error) = writeln!(writer, "frame,frame_ms,camera,quality,os,arch,build")
-                {
+                if let Err(error) = writeln!(
+                    writer,
+                    "frame,frame_ms,camera,quality,os,arch,build{}",
+                    if options.comparison() {
+                        ",renderer"
+                    } else {
+                        ""
+                    }
+                ) {
                     eprintln!("Benchmark output: {error}");
                     failed = true;
                 }
@@ -266,10 +307,15 @@ fn measure(
     } else {
         "release"
     };
+    let renderer_suffix = match options.renderer {
+        Renderer::Default => "",
+        Renderer::Raster => ",raster",
+        Renderer::Solari => ",solari",
+    };
     if let Some(writer) = &mut metrics.writer
         && let Err(error) = writeln!(
             writer,
-            "{index},{ms:.6},{mode},{},{},{},{build}",
+            "{index},{ms:.6},{mode},{},{},{},{build}{renderer_suffix}",
             options.quality.label(),
             std::env::consts::OS,
             std::env::consts::ARCH
@@ -286,6 +332,9 @@ fn measure(
             metrics.failed = true;
         }
         if let Some(s) = summarize(metrics.measured.iter().copied()) {
+            if options.comparison() {
+                println!("A/B renderer: {}", options.renderer.label());
+            }
             println!(
                 "BENCHMARK {mode} {} {build}: {} frames; {:.2} fps; mean {:.3} ms; p50 {:.3} ms; p95 {:.3} ms; p99 {:.3} ms. CPU wall frames, not GPU timings. CSV: {}",
                 options.quality.label(),
@@ -324,6 +373,19 @@ mod tests {
         assert_eq!(s.fps, 50.0);
         assert!(summarize([]).is_none());
     }
+    #[test]
+    fn ab_renderers_require_opt_in_and_a_benchmark() {
+        assert!(!parse(&[]).unwrap().comparison());
+        assert!(parse(&["--benchmark-renderer", "solari"]).is_err());
+        assert!(parse(&["--benchmark", "20", "--benchmark-renderer", "unknown"]).is_err());
+        let result = parse(&["--benchmark", "20", "--benchmark-renderer", "raster"]);
+        if cfg!(feature = "solari-benchmark") {
+            assert_eq!(result.unwrap().renderer, Renderer::Raster);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+
     #[test]
     fn benchmark_arguments_reject_invalid_or_ambiguous_runs() {
         for args in [
