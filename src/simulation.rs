@@ -1,10 +1,17 @@
 //! Fixed-step logistics, independent of cameras, input and rendering.
+#[path = "coastal_work.rs"]
+mod coastal_work;
+#[path = "homestead_work.rs"]
+mod homestead_work;
+use crate::calendar::Calendar;
 use crate::farming::{CropPhase, FIELD_WORK, Farm, GrainLocation, SeedLocation, grain_position};
+use crate::fishing::{CoastalTask, FishLocation, Fishery};
 use crate::household::{HOME_DELIVERY, HOME_ID, Household};
 use crate::livestock::{Flock, PASTURE_GATE, WOOL_PER_SHEEP, WoolLocation};
 use crate::trade::{Barter, SaltLocation, TRADE_WORK};
 use bevy::prelude::*;
 
+pub const COASTAL_REST: Vec2 = Vec2::new(-3.2, 3.5);
 pub const STOCKPILE: Vec2 = Vec2::new(-2.5, 3.5);
 pub const BUILD_SITE: Vec2 = Vec2::new(-4.4, 1.5);
 const BUILD_WORK: Vec2 = Vec2::new(-3.3, 1.5);
@@ -16,7 +23,7 @@ pub const TREE_POSITIONS: [Vec2; 3] = [
 pub const LOGS_PER_TREE: usize = 2;
 pub const TOTAL_LOGS: usize = TREE_POSITIONS.len() * LOGS_PER_TREE;
 pub const BUILD_COST: usize = 2;
-const SPEED: f32 = 1.2;
+pub(crate) const SPEED: f32 = 1.2;
 const HANDLING_SECONDS: f32 = 0.8;
 const FELL_SECONDS: f32 = 3.0;
 const BUILD_SECONDS: f32 = 3.0;
@@ -26,56 +33,116 @@ impl Plugin for SimulationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Settlement>()
             .init_resource::<SimulationClock>()
+            .init_resource::<crate::session::Session>()
             .add_systems(Startup, spawn_worker)
-            .add_systems(FixedUpdate, simulate);
+            .add_systems(
+                FixedUpdate,
+                (invite_helper, crate::homestead::spawn_resident, simulate)
+                    .chain()
+                    .run_if(crate::session::running),
+            );
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tree {
     pub ordered: bool,
     pub felled: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LogLocation {
     InTree,
     Ground,
     Carried,
     Stored,
     Installed,
+    Homestead,
+    Home(u32),
+    Burned(u32),
 }
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Construction {
     pub ordered: bool,
     pub complete: bool,
 }
-#[derive(Resource, Debug)]
+#[derive(Resource, Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Settlement {
     pub trees: [Tree; TREE_POSITIONS.len()],
-    pub logs: [LogLocation; TOTAL_LOGS],
+    pub logs: Vec<LogLocation>,
     pub construction: Construction,
+    #[serde(default)]
+    pub forestry: crate::forestry::Forestry,
     pub farm: Farm,
     pub flock: Flock,
     pub household: Household,
+    #[serde(default)]
+    pub homestead: crate::homestead::Homestead,
     pub barter: Barter,
+    pub calendar: Calendar,
+    pub fishery: Fishery,
+    #[serde(default)]
+    pub shore_cycles: crate::shore_cycles::ShoreCycles,
+    #[serde(default)]
+    pub voyage: crate::shipping::Voyage,
+    pub helper_requested: bool,
+    pub coastal_assigned: bool,
+    pub coastal_owner: Option<u32>,
 }
 impl Default for Settlement {
     fn default() -> Self {
         Self {
             trees: [Tree::default(); TREE_POSITIONS.len()],
-            logs: [LogLocation::InTree; TOTAL_LOGS],
+            logs: vec![LogLocation::InTree; TOTAL_LOGS],
             construction: Construction::default(),
+            forestry: crate::forestry::Forestry::default(),
             farm: Farm::default(),
             flock: Flock::default(),
             household: Household::default(),
+            homestead: crate::homestead::Homestead::default(),
             barter: Barter::default(),
+            calendar: Calendar::default(),
+            fishery: Fishery::default(),
+            shore_cycles: crate::shore_cycles::ShoreCycles::default(),
+            voyage: crate::shipping::Voyage::default(),
+            helper_requested: false,
+            coastal_assigned: false,
+            coastal_owner: None,
         }
     }
 }
 impl Settlement {
+    pub fn request_helper(&mut self) -> bool {
+        if self.helper_requested {
+            return false;
+        }
+        self.helper_requested = true;
+        true
+    }
     fn advance_environment(&mut self, seconds: f64) {
-        self.farm.grow(seconds);
+        self.voyage
+            .advance(seconds, &mut self.flock.wool, &self.barter.salt);
+        let growth_seconds = self.calendar.advance(seconds);
+        self.farm.grow(growth_seconds);
+        self.forestry.advance(growth_seconds, &mut self.trees);
+        self.household.hearth.advance(
+            (seconds - growth_seconds).max(0.0),
+            self.household.id,
+            &mut self.logs,
+        );
+        if self.homestead.arrived {
+            self.homestead.household.hearth.advance(
+                (seconds - growth_seconds).max(0.0),
+                2,
+                &mut self.logs,
+            );
+            self.homestead.household.advance_food(
+                seconds,
+                &mut self.farm.grain,
+                &mut self.fishery.fish,
+            );
+        }
         self.flock.graze(seconds);
-        self.household.advance(seconds, &mut self.farm.grain);
+        self.household
+            .advance_food(seconds, &mut self.farm.grain, &mut self.fishery.fish);
     }
     pub fn count(&self, location: LogLocation) -> usize {
         self.logs.iter().filter(|&&v| v == location).count()
@@ -87,10 +154,11 @@ impl Settlement {
         self.count(LogLocation::Installed)
     }
     pub fn request_harvest(&mut self, tree: usize) -> bool {
+        let room = self.harvest_room();
         let Some(t) = self.trees.get_mut(tree) else {
             return false;
         };
-        if t.ordered || t.felled {
+        if t.ordered || t.felled || (self.forestry.plots[tree].generation > 0 && !room) {
             return false;
         }
         t.ordered = true;
@@ -108,10 +176,15 @@ pub fn ground_log_position(log: usize) -> Vec2 {
     TREE_POSITIONS[log / LOGS_PER_TREE]
         + Vec2::new((log % LOGS_PER_TREE) as f32 * 0.45 - 0.225, 0.5)
 }
-#[derive(Resource, Default)]
+#[derive(Resource, Default, serde::Serialize, serde::Deserialize, Clone)]
 pub struct SimulationClock(pub f64);
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Task {
+    ToPlant,
+    Planting,
+    NewHome(crate::homestead::Job, crate::homestead::Phase),
+    Coastal(CoastalTask),
+    ToCrewRest,
     Idle,
     ToTree,
     Felling,
@@ -149,6 +222,10 @@ pub enum Task {
     ToHome,
     UnloadingFood,
     FromHome,
+    ToFuelStore,
+    LoadingFuel,
+    ToFuelHome,
+    UnloadingFuel,
     ToTradeStore,
     LoadingTradeWool,
     ToTrader,
@@ -187,21 +264,33 @@ impl Task {
         )
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum FarmJob {
     Sow,
     Reap,
     Haul,
 }
-#[derive(Component, Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum WorkerRole {
+    #[default]
+    General,
+    Coastal,
+}
+#[derive(Component, Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Worker {
+    pub id: u32,
+    pub role: WorkerRole,
+    #[serde(with = "crate::session::vector")]
     pub position: Vec2,
+    #[serde(default)]
+    pub facing: f32,
     pub home_id: u32,
     pub task: Task,
     pub carrying: Option<usize>,
     pub carrying_grain: Option<usize>,
     pub carrying_wool: Option<usize>,
     pub carrying_salt: Option<usize>,
+    pub carrying_fish: Option<usize>,
     sheep_hauling: bool,
     farm_job: FarmJob,
     target: usize,
@@ -211,13 +300,17 @@ pub struct Worker {
 impl Default for Worker {
     fn default() -> Self {
         Self {
+            id: 1,
+            role: WorkerRole::General,
             position: STOCKPILE,
+            facing: 0.0,
             home_id: HOME_ID,
             task: Task::Idle,
             carrying: None,
             carrying_grain: None,
             carrying_wool: None,
             carrying_salt: None,
+            carrying_fish: None,
             sheep_hauling: false,
             farm_job: FarmJob::Sow,
             target: 0,
@@ -227,6 +320,52 @@ impl Default for Worker {
     }
 }
 impl Worker {
+    pub(crate) fn valid_snapshot(&self, log_count: usize) -> bool {
+        let limit = match self.task {
+            Task::NewHome(crate::homestead::Job::Grain | crate::homestead::Job::Fish, _) => {
+                crate::farming::GRAIN_UNITS
+            }
+            Task::ToTree | Task::Felling | Task::ToPlant | Task::Planting => TREE_POSITIONS.len(),
+            Task::ToSheep | Task::Shearing => crate::livestock::SHEEP_COUNT,
+            Task::LoadingSalt => crate::trade::SALT_UNITS,
+            Task::Coastal(
+                crate::fishing::CoastalTask::ToExportPile
+                | crate::fishing::CoastalTask::LoadingExportWool
+                | crate::fishing::CoastalTask::ToBoat
+                | crate::fishing::CoastalTask::UnloadingExportWool
+                | crate::fishing::CoastalTask::ReturnFromBoat,
+            ) => crate::livestock::WOOL_UNITS,
+            Task::Coastal(crate::fishing::CoastalTask::LoadingBrineSalt) => {
+                crate::trade::SALT_UNITS
+            }
+            Task::Coastal(_) => crate::fishing::FISH_UNITS,
+            Task::ToWool | Task::LoadingWool | Task::ToTradeStore | Task::LoadingTradeWool => {
+                crate::livestock::WOOL_UNITS
+            }
+            Task::LoadingGrain | Task::ToFoodStore | Task::LoadingFood | Task::PreparingSeeds => {
+                crate::farming::GRAIN_UNITS
+            }
+            _ => log_count,
+        };
+        self.target < limit
+            && self.position.is_finite()
+            && self.facing.is_finite()
+            && self.handling.is_finite()
+            && self.handling >= 0.0
+            && (self.home_id == HOME_ID || (self.id == 3 && self.home_id == 2))
+            && [
+                self.carrying,
+                self.carrying_grain,
+                self.carrying_wool,
+                self.carrying_salt,
+                self.carrying_fish,
+            ]
+            .iter()
+            .filter(|v| v.is_some())
+            .count()
+                <= 1
+    }
+
     pub fn for_home(home_id: u32) -> Self {
         Self {
             home_id,
@@ -237,13 +376,101 @@ impl Worker {
         self.task = task;
         self.handling = 0.0;
     }
-    fn choose_task(&mut self, settlement: &Settlement) -> bool {
+    fn can_take_coastal(&self, s: &Settlement) -> bool {
+        (!s.coastal_assigned || self.role == WorkerRole::Coastal)
+            && (s.coastal_owner.is_none() || s.coastal_owner == Some(self.id))
+    }
+    fn coastal_job(&mut self, s: &mut Settlement, target: usize, task: CoastalTask) -> bool {
+        s.coastal_owner = Some(self.id);
+        self.target = target;
+        self.start(Task::Coastal(task));
+        true
+    }
+    fn choose_coastal_supply(&mut self, s: &mut Settlement) -> bool {
+        if self.can_take_coastal(s)
+            && s.first_home_food_room()
+            && s.household.supply_ordered
+            && self.home_id == s.household.id
+            && let Some(fish) = s.fishery.first(FishLocation::PreservedStored)
+        {
+            return self.coastal_job(s, fish, CoastalTask::ToMealStore);
+        }
+        false
+    }
+    fn choose_salting(&mut self, s: &mut Settlement) -> bool {
+        if self.can_take_coastal(s)
+            && let Some(salt) = s.fishery.salting_salt(&s.barter.salt)
+        {
+            return self.coastal_job(s, salt, CoastalTask::ToBrineStore);
+        }
+        false
+    }
+    fn choose_fishing(&mut self, s: &mut Settlement) -> bool {
+        if self.can_take_coastal(s)
+            && s.fishery.fishing_ordered
+            && let Some(fish) = s.fishery.first(FishLocation::Uncaught)
+        {
+            return self.coastal_job(s, fish, CoastalTask::ToFishingSpot);
+        }
+        false
+    }
+    fn choose_shipment(&mut self, s: &mut Settlement) -> bool {
+        if self.can_take_coastal(s)
+            && s.voyage.phase == crate::shipping::VoyagePhase::Loading
+            && let Some(wool) = s.flock.wool.iter().position(|&w| w == WoolLocation::Trader)
+        {
+            return self.coastal_job(s, wool, CoastalTask::ToExportPile);
+        }
+        false
+    }
+    fn choose_task(&mut self, settlement: &mut Settlement) -> bool {
+        if settlement.coastal_owner == Some(self.id) {
+            settlement.coastal_owner = None;
+        }
+        if self.id == 3 && self.home_id == 2 {
+            return self.choose_new_home(settlement);
+        }
+        if self.role == WorkerRole::Coastal {
+            if self.choose_coastal_supply(settlement)
+                || self.choose_salting(settlement)
+                || self.choose_shipment(settlement)
+                || self.choose_fishing(settlement)
+            {
+                return true;
+            }
+            if self.position.distance_squared(COASTAL_REST) > 0.0001 {
+                self.start(Task::ToCrewRest);
+                return true;
+            }
+            return false;
+        }
+        if self.id == 1
+            && settlement.forestry.priority == crate::forestry::TimberPriority::Building
+            && (self.choose_new_build(settlement) || self.choose_rack(settlement))
+        {
+            return true;
+        }
+        if settlement.household.hearth.ordered
+            && settlement.timber_for_fuel()
+            && self.home_id == settlement.household.id
+            && settlement.count(LogLocation::Home(self.home_id))
+                < settlement.first_home_fuel_limit()
+            && let Some(log) = settlement
+                .logs
+                .iter()
+                .position(|&l| l == LogLocation::Stored)
+        {
+            self.target = log;
+            self.start(Task::ToFuelStore);
+            return true;
+        }
         if let Some(grain) = settlement.farm.seed_candidate() {
             self.target = grain;
             self.start(Task::ToSeedStore);
             return true;
         }
         if settlement.household.supply_ordered
+            && settlement.first_home_food_room()
             && self.home_id == settlement.household.id
             && let Some(grain) = settlement
                 .farm
@@ -255,26 +482,22 @@ impl Worker {
             self.start(Task::ToFoodStore);
             return true;
         }
+        if self.choose_coastal_supply(settlement)
+            || self.choose_salting(settlement)
+            || self.choose_shipment(settlement)
+        {
+            return true;
+        }
+        if self.choose_new_build(settlement) {
+            return true;
+        }
         if let Some(wool) = settlement.barter.wool_candidate(&settlement.flock.wool) {
             self.target = wool;
             self.start(Task::ToTradeStore);
             return true;
         }
-        if settlement.construction.ordered && !settlement.construction.complete {
-            if settlement.installed() == BUILD_COST {
-                self.start(Task::ToSite);
-                return true;
-            }
-            if let Some(log) = settlement
-                .logs
-                .iter()
-                .position(|&v| v == LogLocation::Stored)
-            {
-                self.target = log;
-                self.building_delivery = true;
-                self.start(Task::ToLog);
-                return true;
-            }
+        if self.choose_rack(settlement) {
+            return true;
         }
         if let Some(log) = settlement
             .logs
@@ -286,6 +509,11 @@ impl Worker {
             self.start(Task::ToLog);
             return true;
         }
+        if let Some(tree) = settlement.forestry.plots.iter().position(|p| p.ordered) {
+            self.target = tree;
+            self.start(Task::ToPlant);
+            return true;
+        }
         if let Some(tree) = settlement.trees.iter().position(|t| t.ordered && !t.felled) {
             self.target = tree;
             self.start(Task::ToTree);
@@ -295,7 +523,10 @@ impl Worker {
         if let Some(grain) = farm.grain.iter().position(|&g| g == GrainLocation::Ground) {
             self.target = grain;
             self.farm_job = FarmJob::Haul;
-        } else if farm.phase == CropPhase::SowOrdered && farm.seeds == SeedLocation::Stored {
+        } else if farm.phase == CropPhase::SowOrdered
+            && farm.seeds == SeedLocation::Stored
+            && settlement.calendar.can_sow()
+        {
             self.farm_job = FarmJob::Sow;
         } else if farm.phase == CropPhase::Ripe && farm.harvest_ordered {
             self.farm_job = FarmJob::Reap;
@@ -305,7 +536,25 @@ impl Worker {
         self.start(Task::ToFarmGateway);
         true
     }
-    fn choose_sheep_task(&mut self, settlement: &Settlement) -> bool {
+    fn choose_rack(&mut self, s: &Settlement) -> bool {
+        if !s.construction.ordered || s.construction.complete {
+            return false;
+        }
+        if s.installed() == BUILD_COST {
+            self.start(Task::ToSite);
+            return true;
+        }
+        if s.timber_for_build()
+            && let Some(log) = s.logs.iter().position(|&l| l == LogLocation::Stored)
+        {
+            self.target = log;
+            self.building_delivery = true;
+            self.start(Task::ToLog);
+            return true;
+        }
+        false
+    }
+    fn choose_sheep_task(&mut self, settlement: &mut Settlement) -> bool {
         if let Some(wool) = settlement
             .flock
             .wool
@@ -323,7 +572,7 @@ impl Worker {
             self.target = sheep;
             self.sheep_hauling = false;
         } else {
-            return false;
+            return self.choose_fishing(settlement);
         }
         self.start(Task::ToPastureGateway);
         true
@@ -335,7 +584,10 @@ impl Worker {
             return;
         }
         while seconds > 0.0 {
-            if self.task == Task::Idle && !self.choose_task(settlement) {
+            if self.task == Task::Idle
+                && !self.choose_task(settlement)
+                && settlement.farm.phase != CropPhase::SowOrdered
+            {
                 settlement.advance_environment(seconds as f64);
                 return;
             }
@@ -345,18 +597,32 @@ impl Worker {
             seconds -= step;
         }
     }
-    fn advance_work(&mut self, mut seconds: f32, settlement: &mut Settlement) {
+    fn advance_work(&mut self, seconds: f32, settlement: &mut Settlement) {
+        let previous = self.position;
+        self.advance_work_inner(seconds, settlement);
+        let direction = self.position - previous;
+        if direction.length_squared() > 0.00000001 {
+            self.facing = direction.x.atan2(direction.y);
+        }
+    }
+    fn advance_work_inner(&mut self, mut seconds: f32, settlement: &mut Settlement) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
         while seconds > 0.0 {
             match self.task {
+                Task::NewHome(job, phase) => {
+                    self.advance_new_home(&mut seconds, settlement, job, phase)
+                }
+                Task::Coastal(task) => self.advance_coastal(&mut seconds, settlement, task),
                 Task::Idle => {
                     if !self.choose_task(settlement) {
                         break;
                     }
                 }
-                Task::ToTree
+                Task::ToCrewRest
+                | Task::ToTree
+                | Task::ToPlant
                 | Task::ToLog
                 | Task::ToStockpile
                 | Task::ToSite
@@ -375,15 +641,19 @@ impl Worker {
                 | Task::ToTradeStore
                 | Task::ToTrader
                 | Task::FromTrader
+                | Task::ToFuelStore
+                | Task::ToFuelHome
                 | Task::ToSeedStore
                 | Task::ToFoodStore
                 | Task::ToHome
                 | Task::FromHome => {
                     let goal = match self.task {
+                        Task::ToCrewRest => COASTAL_REST,
                         Task::ToTradeStore | Task::FromTrader => STOCKPILE,
                         Task::ToTrader => TRADE_WORK,
                         Task::ToSeedStore | Task::ToFoodStore | Task::FromHome => STOCKPILE,
-                        Task::ToHome => HOME_DELIVERY,
+                        Task::ToFuelStore => STOCKPILE,
+                        Task::ToHome | Task::ToFuelHome => HOME_DELIVERY,
                         Task::ToPastureGateway | Task::DeliveringWool => STOCKPILE,
                         Task::ToPastureEdge | Task::FromPastureEdge => FIELD_WORK,
                         Task::ToPasture | Task::FromPasture => PASTURE_GATE,
@@ -391,9 +661,11 @@ impl Worker {
                             settlement.flock.sheep[self.target].position + Vec2::new(0.0, 0.75)
                         }
                         Task::ToWool => settlement.flock.ground[self.target],
-                        Task::ToTree => TREE_POSITIONS[self.target] + Vec2::new(0.65, 0.45),
+                        Task::ToTree | Task::ToPlant => {
+                            TREE_POSITIONS[self.target] + Vec2::new(0.65, 0.45)
+                        }
                         Task::ToLog if self.building_delivery => STOCKPILE,
-                        Task::ToLog => ground_log_position(self.target),
+                        Task::ToLog => settlement.log_ground_position(self.target),
                         Task::ToStockpile
                         | Task::ToFarmGateway
                         | Task::DeliveringGrain
@@ -413,10 +685,13 @@ impl Worker {
                     self.position = goal;
                     seconds -= travel;
                     self.start(match self.task {
+                        Task::ToCrewRest => Task::Idle,
                         Task::ToTradeStore => Task::LoadingTradeWool,
                         Task::ToTrader => Task::HandingTradeWool,
                         Task::FromTrader if self.carrying_salt.is_some() => Task::StoringSalt,
                         Task::FromTrader => Task::Idle,
+                        Task::ToFuelStore => Task::LoadingFuel,
+                        Task::ToFuelHome => Task::UnloadingFuel,
                         Task::ToSeedStore => Task::PreparingSeeds,
                         Task::ToFoodStore => Task::LoadingFood,
                         Task::ToHome => Task::UnloadingFood,
@@ -442,6 +717,7 @@ impl Worker {
                         Task::DeliveringGrain => Task::StoringGrain,
                         Task::FromField => Task::Idle,
                         Task::ToTree => Task::Felling,
+                        Task::ToPlant => Task::Planting,
                         Task::ToLog => Task::Loading,
                         Task::ToStockpile => Task::Unloading,
                         _ if self.carrying.is_some() => Task::Installing,
@@ -452,7 +728,11 @@ impl Worker {
                     let duration = match self.task {
                         Task::Felling => FELL_SECONDS,
                         Task::Assembling => BUILD_SECONDS,
-                        Task::PreparingSeeds | Task::Sowing | Task::Reaping | Task::Shearing => 4.0,
+                        Task::Planting
+                        | Task::PreparingSeeds
+                        | Task::Sowing
+                        | Task::Reaping
+                        | Task::Shearing => 4.0,
                         _ => HANDLING_SECONDS,
                     };
                     let used = seconds.min(duration - self.handling);
@@ -462,6 +742,24 @@ impl Worker {
                         break;
                     }
                     match self.task {
+                        Task::LoadingFuel => {
+                            if !settlement.timber_for_fuel()
+                                || settlement.logs[self.target] != LogLocation::Stored
+                                || settlement.count(LogLocation::Home(self.home_id))
+                                    >= crate::hearth::FUEL_TARGET
+                            {
+                                self.start(Task::Idle);
+                                continue;
+                            }
+                            settlement.logs[self.target] = LogLocation::Carried;
+                            self.carrying = Some(self.target);
+                            self.start(Task::ToFuelHome);
+                        }
+                        Task::UnloadingFuel => {
+                            let log = self.carrying.take().expect("fuel delivery requires a log");
+                            settlement.place_log(log, LogLocation::Home(self.home_id));
+                            self.start(Task::FromHome);
+                        }
                         Task::LoadingTradeWool => {
                             if settlement.barter.wool_candidate(&settlement.flock.wool)
                                 != Some(self.target)
@@ -575,13 +873,12 @@ impl Worker {
                             settlement.farm.grain[grain] = GrainLocation::Stored;
                             self.start(Task::Idle);
                         }
+                        Task::Planting => {
+                            settlement.plant(self.target);
+                            self.start(Task::Idle);
+                        }
                         Task::Felling => {
-                            settlement.trees[self.target].felled = true;
-                            for log in
-                                self.target * LOGS_PER_TREE..(self.target + 1) * LOGS_PER_TREE
-                            {
-                                settlement.logs[log] = LogLocation::Ground;
-                            }
+                            settlement.fell(self.target);
                             self.start(Task::Idle);
                         }
                         Task::Loading => {
@@ -590,7 +887,9 @@ impl Worker {
                             } else {
                                 LogLocation::Ground
                             };
-                            if settlement.logs[self.target] != expected {
+                            if settlement.logs[self.target] != expected
+                                || (self.building_delivery && !settlement.timber_for_build())
+                            {
                                 self.start(Task::Idle);
                                 continue;
                             }
@@ -607,11 +906,11 @@ impl Worker {
                                 .carrying
                                 .take()
                                 .expect("delivery requires a carried log");
-                            settlement.logs[log] = if self.task == Task::Installing {
-                                LogLocation::Installed
+                            if self.task == Task::Installing {
+                                settlement.logs[log] = LogLocation::Installed;
                             } else {
-                                LogLocation::Stored
-                            };
+                                settlement.place_log(log, LogLocation::Stored);
+                            }
                             self.start(Task::Idle);
                         }
                         Task::Assembling => {
@@ -628,16 +927,34 @@ impl Worker {
 fn spawn_worker(mut commands: Commands, settlement: Res<Settlement>) {
     commands.spawn(Worker::for_home(settlement.household.id));
 }
+fn invite_helper(mut commands: Commands, mut settlement: ResMut<Settlement>) {
+    if settlement.helper_requested && !settlement.coastal_assigned {
+        let mut helper = Worker::for_home(settlement.household.id);
+        helper.id = 2;
+        helper.role = WorkerRole::Coastal;
+        helper.position = TRADE_WORK;
+        helper.start(Task::FromHome); // Walk the clear shore-to-store approach before taking work.
+        commands.spawn(helper);
+        settlement.coastal_assigned = true;
+    }
+}
 fn simulate(
     time: Res<Time<Fixed>>,
     mut clock: ResMut<SimulationClock>,
     mut settlement: ResMut<Settlement>,
     mut workers: Query<&mut Worker>,
+    session: Res<crate::session::Session>,
 ) {
-    clock.0 += time.delta_secs_f64();
-    settlement.advance_environment(time.delta_secs_f64());
-    for mut worker in &mut workers {
-        worker.advance_work(time.delta_secs(), &mut settlement);
+    let mut crew: Vec<_> = workers.iter_mut().collect();
+    crew.sort_by_key(|w| w.id);
+    // Repeat ordinary fixed steps rather than enlarging dt: work, seasons and
+    // consumption stay on the same simulation clock. Camera/lighting stay 1x.
+    for _ in 0..if session.fast { 4 } else { 1 } {
+        clock.0 += time.delta_secs_f64();
+        settlement.advance_environment(time.delta_secs_f64());
+        for worker in &mut crew {
+            worker.advance_work(time.delta_secs(), &mut settlement);
+        }
     }
 }
 #[cfg(test)]
@@ -670,6 +987,207 @@ mod tests {
         );
         assert!(s.installed() <= BUILD_COST);
         assert!(crate::world::walkable(w.position));
+    }
+    fn two_tick(s: &mut Settlement, a: &mut Worker, b: &mut Worker, dt: f32) {
+        s.advance_environment(dt as f64);
+        a.advance_work(dt, s);
+        b.advance_work(dt, s);
+        assert_eq!(
+            s.fishery.count(FishLocation::CarriedRaw)
+                + s.fishery.count(FishLocation::CarriedPreserved),
+            usize::from(a.carrying_fish.is_some()) + usize::from(b.carrying_fish.is_some())
+        );
+        assert_eq!(
+            s.barter.count(SaltLocation::Carried),
+            usize::from(a.carrying_salt.is_some()) + usize::from(b.carrying_salt.is_some())
+        );
+        assert!(!(matches!(a.task, Task::Coastal(_)) && matches!(b.task, Task::Coastal(_))));
+        for w in [&*a, &*b] {
+            assert!(
+                usize::from(w.carrying.is_some())
+                    + usize::from(w.carrying_grain.is_some())
+                    + usize::from(w.carrying_wool.is_some())
+                    + usize::from(w.carrying_salt.is_some())
+                    + usize::from(w.carrying_fish.is_some())
+                    <= 1
+            );
+            assert!(
+                crate::world::walkable(w.position),
+                "blocked {:?} at {:?}",
+                w.task,
+                w.position
+            );
+        }
+    }
+    #[test]
+    fn two_households_racing_for_one_salted_fish_cannot_duplicate_or_panic() {
+        use crate::homestead::{Job, Phase};
+        for settler_first in [true, false] {
+            let mut s = Settlement::default();
+            s.fishery.fish[0] = FishLocation::PreservedStored;
+            let mut coast = Worker {
+                id: 2,
+                role: WorkerRole::Coastal,
+                task: Task::Coastal(CoastalTask::LoadingMeal),
+                ..default()
+            };
+            let mut settler = Worker {
+                id: 3,
+                home_id: 2,
+                task: Task::NewHome(Job::Fish, Phase::Load),
+                ..default()
+            };
+            if settler_first {
+                settler.advance_work(HANDLING_SECONDS, &mut s);
+                coast.advance_work(HANDLING_SECONDS, &mut s);
+            } else {
+                coast.advance_work(HANDLING_SECONDS, &mut s);
+                settler.advance_work(HANDLING_SECONDS, &mut s);
+            }
+            assert_eq!(
+                usize::from(coast.carrying_fish.is_some())
+                    + usize::from(settler.carrying_fish.is_some()),
+                1
+            );
+            assert_eq!(s.fishery.count(FishLocation::CarriedPreserved), 1);
+        }
+    }
+    #[test]
+    fn inviting_a_resident_does_not_double_world_household_or_winter_clocks() {
+        use bevy::time::TimeUpdateStrategy;
+        fn app(invite: bool) -> App {
+            let mut app = App::new();
+            app.add_plugins(MinimalPlugins)
+                .insert_resource(TimeUpdateStrategy::ManualDuration(
+                    std::time::Duration::from_millis(250),
+                ))
+                .add_plugins(SimulationPlugin);
+            {
+                let mut s = app.world_mut().resource_mut::<Settlement>();
+                s.helper_requested = invite;
+                s.farm.grain.fill(GrainLocation::Home(1));
+                s.logs.fill(LogLocation::Home(1));
+            }
+            app
+        }
+        let mut single = app(false);
+        let mut crew = app(true);
+        for _ in 0..2001 {
+            single.update();
+            crew.update();
+        }
+        assert_eq!(
+            single.world().resource::<SimulationClock>().0,
+            crew.world().resource::<SimulationClock>().0
+        );
+        let a = single.world().resource::<Settlement>();
+        let b = crew.world().resource::<Settlement>();
+        assert_eq!(a.calendar.year, b.calendar.year);
+        assert_eq!(a.calendar.remaining(), b.calendar.remaining());
+        assert_eq!(a.household.food_used, b.household.food_used);
+        assert_eq!(a.household.missed_rations, b.household.missed_rations);
+        assert_eq!(a.household.hearth.burned, b.household.hearth.burned);
+        assert_eq!(b.household.hearth.burned, 3);
+        assert_eq!(a.logs, b.logs);
+        assert_eq!(a.farm.grain, b.farm.grain);
+        assert_eq!(
+            crew.world_mut()
+                .query::<&Worker>()
+                .iter(crew.world())
+                .count(),
+            2
+        );
+        assert!(
+            !crew
+                .world_mut()
+                .resource_mut::<Settlement>()
+                .request_helper()
+        );
+        for _ in 0..10 {
+            crew.update();
+        }
+        assert_eq!(
+            crew.world_mut()
+                .query::<&Worker>()
+                .iter(crew.world())
+                .count(),
+            2
+        );
+    }
+    #[test]
+    fn coastal_handoff_finishes_existing_catch_ingredients_processing_and_meal_transport() {
+        for handoff in [
+            CoastalTask::Fishing,
+            CoastalTask::ToTableWithRaw,
+            CoastalTask::Salting,
+            CoastalTask::ToFishHome,
+        ] {
+            let mut s = Settlement::default();
+            let mut a = Worker::default();
+            s.fishery.request_fishing();
+            s.fishery.request_salting();
+            s.household.request_supply();
+            s.barter.salt.fill(SaltLocation::Stored);
+            for _ in 0..5000 {
+                a.advance(0.1, &mut s);
+                if a.task == Task::Coastal(handoff) {
+                    break;
+                }
+            }
+            assert_eq!(a.task, Task::Coastal(handoff));
+            assert_eq!(s.coastal_owner, Some(1));
+            s.coastal_assigned = true;
+            let mut b = Worker {
+                id: 2,
+                role: WorkerRole::Coastal,
+                ..Worker::default()
+            };
+            let mut helper_worked = false;
+            for _ in 0..6000 {
+                let primary_still_owns = s.coastal_owner == Some(1);
+                two_tick(&mut s, &mut a, &mut b, 0.1);
+                if primary_still_owns && s.coastal_owner == Some(1) {
+                    assert!(!matches!(b.task, Task::Coastal(_)));
+                }
+                helper_worked |= matches!(b.task, Task::Coastal(_));
+                if s.coastal_owner == Some(2) {
+                    assert!(!matches!(a.task, Task::Coastal(_)));
+                }
+            }
+            assert!(helper_worked);
+            assert_eq!(s.household.fish_used, 4);
+            assert_eq!(s.fishery.batches, 2);
+            assert_eq!(s.barter.count(SaltLocation::Consumed), 2);
+            assert_eq!(a.task, Task::Idle);
+            assert_eq!(b.task, Task::Idle);
+            assert_eq!(b.position, COASTAL_REST);
+            assert_eq!(s.coastal_owner, None);
+        }
+    }
+    #[test]
+    fn helper_is_once_only_and_takes_only_coastal_jobs() {
+        let mut s = Settlement::default();
+        assert!(s.request_helper());
+        assert!(!s.request_helper());
+        s.coastal_assigned = true;
+        s.request_harvest(0);
+        s.farm.request_sow();
+        s.flock.request_shear();
+        s.household.hearth.request();
+        let mut a = Worker::default();
+        let mut b = Worker {
+            id: 2,
+            role: WorkerRole::Coastal,
+            ..Worker::default()
+        };
+        for _ in 0..1000 {
+            two_tick(&mut s, &mut a, &mut b, 0.1);
+        }
+        assert_eq!(b.task, Task::Idle);
+        assert_eq!(b.position, COASTAL_REST);
+        assert!(!b.carrying.is_some() && !b.carrying_grain.is_some() && !b.carrying_wool.is_some());
+        assert!(s.trees[0].felled);
+        assert!(s.farm.phase != CropPhase::Fallow);
     }
     #[test]
     fn orders_are_required_and_repeated_orders_do_not_duplicate_material() {

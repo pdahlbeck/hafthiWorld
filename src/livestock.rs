@@ -1,4 +1,4 @@
-//! A small persistent flock and finite fleece transport, shared by both cameras.
+//! A persistent flock, timed fleece regrowth and physical wool transport.
 use crate::simulation::{STOCKPILE, Settlement, Worker};
 use bevy::prelude::*;
 
@@ -6,26 +6,32 @@ pub const SHEEP_COUNT: usize = 2;
 pub const WOOL_PER_SHEEP: usize = 2;
 pub const WOOL_UNITS: usize = SHEEP_COUNT * WOOL_PER_SHEEP;
 pub const PASTURE_GATE: Vec2 = Vec2::new(6.5, -1.8);
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WoolLocation {
     Fleece,
     Ground,
     Carried,
     Stored,
     Trader,
+    Aboard,
+    Exported,
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Sheep {
+    #[serde(with = "crate::session::vector")]
     pub position: Vec2,
     pub yaw: f32,
     pub ordered: bool,
     pub shorn: bool,
     grazing_seconds: f64,
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Flock {
     pub sheep: [Sheep; SHEEP_COUNT],
     pub wool: [WoolLocation; WOOL_UNITS],
+    #[serde(default)]
+    pub regrowth_remaining: [f64; SHEEP_COUNT],
+    #[serde(with = "crate::session::vectors")]
     pub ground: [Vec2; WOOL_UNITS],
 }
 fn home(i: usize) -> Vec2 {
@@ -42,6 +48,7 @@ impl Default for Flock {
                 grazing_seconds: 0.0,
             }),
             wool: [WoolLocation::Fleece; WOOL_UNITS],
+            regrowth_remaining: [0.0; SHEEP_COUNT],
             ground: [Vec2::ZERO; WOOL_UNITS],
         }
     }
@@ -60,6 +67,9 @@ impl Flock {
     pub fn graze(&mut self, seconds: f64) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
+        }
+        for remaining in &mut self.regrowth_remaining {
+            *remaining = (*remaining - seconds).max(0.0);
         }
         for (i, sheep) in self.sheep.iter_mut().enumerate() {
             // An ordered sheep holds still for the worker; after shearing it can
@@ -81,6 +91,7 @@ impl Flock {
             return false;
         }
         sheep.shorn = true;
+        self.regrowth_remaining[i] = crate::calendar::YEAR_SECONDS;
         for offset in 0..WOOL_PER_SHEEP {
             let index = i * WOOL_PER_SHEEP + offset;
             self.wool[index] = WoolLocation::Ground;
@@ -121,7 +132,7 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let timber = materials.add(Color::srgb(0.34, 0.24, 0.14));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
     for x in [5.2, 8.4] {
         for z in [-4.9, -3.6, -2.4] {
             commands.spawn((
@@ -203,6 +214,7 @@ fn setup(
             Transform::default(),
             Visibility::Hidden,
             LivestockVisual::Wool(i),
+            Name::new(format!("Wool {}", i)),
         ));
     }
     commands.insert_resource(CoatColors { fleece, shorn });
@@ -224,9 +236,7 @@ fn sync(
     mut parts: LivestockParts,
 ) {
     let flock = &settlement.flock;
-    let Ok(worker) = workers.single() else {
-        return;
-    };
+
     for (part, mut transform, mut visible, material) in &mut parts {
         match *part {
             LivestockVisual::Animal(i) => {
@@ -236,12 +246,19 @@ fn sync(
             }
             LivestockVisual::Coat(i) => {
                 let shorn = flock.sheep[i].shorn;
-                transform.scale = if shorn {
-                    Vec3::new(0.34, 0.28, 0.52)
+                let grown = if shorn {
+                    (1.0 - flock.regrowth_remaining[i] / crate::calendar::YEAR_SECONDS) as f32
                 } else {
-                    Vec3::new(0.42, 0.38, 0.62)
+                    1.0
                 };
-                let color = if shorn { &colors.shorn } else { &colors.fleece };
+                transform.scale =
+                    Vec3::new(0.34, 0.28, 0.52).lerp(Vec3::new(0.42, 0.38, 0.62), grown);
+
+                let color = if grown < 0.5 {
+                    &colors.shorn
+                } else {
+                    &colors.fleece
+                };
                 if let Some(mut material) = material
                     && material.0 != *color
                 {
@@ -258,12 +275,23 @@ fn sync(
             }
             LivestockVisual::Wool(i) => {
                 let (p, y) = match flock.wool[i] {
-                    WoolLocation::Fleece => {
+                    WoolLocation::Fleece | WoolLocation::Exported => {
                         *visible = Visibility::Hidden;
                         continue;
                     }
                     WoolLocation::Ground => (flock.ground[i], 0.4),
-                    WoolLocation::Carried => (worker.position + Vec2::new(0.3, 0.0), 1.0),
+                    WoolLocation::Carried => {
+                        let Some(worker) = workers.iter().find(|w| w.carrying_wool == Some(i))
+                        else {
+                            *visible = Visibility::Hidden;
+                            continue;
+                        };
+                        (worker.position + Vec2::new(0.3, 0.0), 1.0)
+                    }
+                    WoolLocation::Aboard => {
+                        let p = crate::shipping::cargo_position(&settlement.voyage, i);
+                        (Vec2::new(p.x, p.z), p.y)
+                    }
                     WoolLocation::Trader => (crate::trade::wool_position(i), 0.4),
                     WoolLocation::Stored => {
                         (STOCKPILE + Vec2::new(0.6 + i as f32 * 0.28, -0.6), 0.4)

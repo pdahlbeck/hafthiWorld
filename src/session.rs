@@ -1,0 +1,1030 @@
+//! Versioned local snapshots. Scene entities and camera controls remain live on restore.
+use crate::{
+    camera::CameraInput,
+    simulation::{Settlement, SimulationClock, Worker, WorkerRole},
+    world::Daylight,
+};
+use bevy::{prelude::*, window::PrimaryWindow};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+const SAVE_FILE: &str = "hafthi-save.json";
+const MAX_SAVE_BYTES: u64 = 1024 * 1024;
+#[derive(Resource, Default)]
+pub struct Session {
+    pub paused: bool,
+    pub fast: bool,
+    message: String,
+}
+pub fn running(session: Res<Session>) -> bool {
+    !session.paused
+}
+pub struct SessionPlugin;
+impl Plugin for SessionPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Session>()
+            .init_resource::<PendingSpeed>()
+            .add_observer(queue_speed)
+            .add_systems(Startup, setup)
+            .add_systems(PreUpdate, controls.after(bevy::input::InputSystems))
+            .add_systems(Update, status.after(CameraInput));
+    }
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    settlement: Settlement,
+    workers: Vec<Worker>,
+    seconds: f64,
+    daylight: Daylight,
+    #[serde(default)]
+    resident_motion: crate::character_motion::MotionMemory,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SaveFile {
+    version: u32,
+    checksum: u64,
+    // A checksum of the exact payload detects truncation and accidental edits.
+    payload: String,
+}
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |hash, b| {
+        (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    })
+}
+impl Snapshot {
+    fn capture(world: &mut World) -> Self {
+        let mut workers: Vec<Worker> = world.query::<&Worker>().iter(world).cloned().collect();
+        workers.sort_by_key(|w| w.id);
+        Self {
+            settlement: world.resource::<Settlement>().clone(),
+            workers,
+            seconds: world.resource::<SimulationClock>().0,
+            daylight: world.resource::<Daylight>().clone(),
+            resident_motion: world
+                .get_resource::<crate::character_motion::MotionMemory>()
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+    fn validate(&self) -> Result<(), String> {
+        let s = &self.settlement;
+        if !self.resident_motion.valid(self.seconds)
+            || !s.shore_cycles.valid(s.calendar.year)
+            || s.flock
+                .regrowth_remaining
+                .iter()
+                .any(|v| !v.is_finite() || !(0.0..=crate::calendar::YEAR_SECONDS).contains(v))
+            || !s.voyage.valid(&s.flock.wool)
+            || !self.daylight.hour.is_finite()
+            || !(0.0..24.0).contains(&self.daylight.hour)
+            || !s.farm.growth.is_finite()
+            || s.farm.growth < 0.0
+            || !s.calendar.remaining().is_finite()
+            || s.calendar.year == 0
+            || !s.household.next_use().is_finite()
+            || !s.household.hearth.next_use().is_finite()
+            || s.flock
+                .sheep
+                .iter()
+                .any(|sheep| !sheep.position.is_finite() || !sheep.yaw.is_finite())
+            || s.flock.ground.iter().any(|v| !v.is_finite())
+            || !self.seconds.is_finite()
+            || self.seconds < 0.0
+            || !s.forestry.valid(&s.logs, &s.trees)
+            || !s.homestead_valid()
+            || s.household.id != 1
+            || s.household.fish_used > s.household.food_used
+            || self.workers.len()
+                != 1 + usize::from(s.coastal_assigned) + usize::from(s.homestead.arrived)
+            || !self
+                .workers
+                .iter()
+                .any(|w| w.id == 1 && w.role == WorkerRole::General)
+            || (s.coastal_assigned
+                && !self
+                    .workers
+                    .iter()
+                    .any(|w| w.id == 2 && w.role == WorkerRole::Coastal))
+            || (s.homestead.arrived
+                && !self
+                    .workers
+                    .iter()
+                    .any(|w| w.id == 3 && w.home_id == 2 && w.role == WorkerRole::General))
+            || s.coastal_owner
+                .is_some_and(|id| !self.workers.iter().any(|w| w.id == id))
+            || self.workers.iter().any(|w| !w.valid_snapshot(s.logs.len()))
+        {
+            return Err("The saved session has invalid residents or time.".into());
+        }
+        // Every physical carried item must belong to exactly one resident.
+        let cargo = [
+            (
+                s.logs
+                    .iter()
+                    .map(|l| *l == crate::simulation::LogLocation::Carried)
+                    .collect::<Vec<_>>(),
+                self.workers.iter().map(|w| w.carrying).collect::<Vec<_>>(),
+            ),
+            (
+                s.farm
+                    .grain
+                    .iter()
+                    .map(|l| *l == crate::farming::GrainLocation::Carried)
+                    .collect(),
+                self.workers.iter().map(|w| w.carrying_grain).collect(),
+            ),
+            (
+                s.flock
+                    .wool
+                    .iter()
+                    .map(|l| *l == crate::livestock::WoolLocation::Carried)
+                    .collect(),
+                self.workers.iter().map(|w| w.carrying_wool).collect(),
+            ),
+            (
+                s.barter
+                    .salt
+                    .iter()
+                    .map(|l| *l == crate::trade::SaltLocation::Carried)
+                    .collect(),
+                self.workers.iter().map(|w| w.carrying_salt).collect(),
+            ),
+            (
+                s.fishery
+                    .fish
+                    .iter()
+                    .map(|l| {
+                        matches!(
+                            l,
+                            crate::fishing::FishLocation::CarriedRaw
+                                | crate::fishing::FishLocation::CarriedPreserved
+                        )
+                    })
+                    .collect(),
+                self.workers.iter().map(|w| w.carrying_fish).collect(),
+            ),
+        ];
+        for (slots, carriers) in cargo {
+            if carriers.iter().flatten().any(|&i| i >= slots.len())
+                || slots.iter().enumerate().any(|(i, &carried)| {
+                    carriers.iter().filter(|&&slot| slot == Some(i)).count() != usize::from(carried)
+                })
+            {
+                return Err("The saved session has inconsistent cargo.".into());
+            }
+        }
+        Ok(())
+    }
+    fn encode(&self) -> Result<Vec<u8>, String> {
+        self.validate()?;
+        let payload = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        serde_json::to_vec_pretty(&SaveFile {
+            version: 1,
+            checksum: checksum(payload.as_bytes()),
+            payload,
+        })
+        .map_err(|e| e.to_string())
+    }
+    fn decode(bytes: &[u8]) -> Result<Self, String> {
+        let file: SaveFile = serde_json::from_slice(bytes)
+            .map_err(|_| "The save file is incomplete or unreadable.".to_string())?;
+        if file.version != 1 {
+            return Err("This save version is not supported.".into());
+        }
+        if checksum(file.payload.as_bytes()) != file.checksum {
+            return Err("The save file is damaged.".into());
+        }
+        let snapshot: Self = serde_json::from_str(&file.payload)
+            .map_err(|_| "The saved session is unreadable.".to_string())?;
+        snapshot.validate()?;
+        Ok(snapshot)
+    }
+    fn restore(self, world: &mut World) {
+        let mut existing: Vec<_> = world
+            .query::<(Entity, &Worker)>()
+            .iter(world)
+            .map(|(e, w)| (e, w.id))
+            .collect();
+        for worker in self.workers {
+            if let Some(index) = existing.iter().position(|(_, id)| *id == worker.id) {
+                let (entity, _) = existing.swap_remove(index);
+                world.entity_mut(entity).insert(worker);
+            } else {
+                world.spawn(worker);
+            }
+        }
+        for (entity, _) in existing {
+            world.despawn(entity);
+        }
+        world.insert_resource(self.settlement);
+        world.resource_mut::<SimulationClock>().0 = self.seconds;
+        world.insert_resource(self.daylight);
+        world.insert_resource(self.resident_motion);
+        world.resource_mut::<Session>().paused = true;
+    }
+}
+fn write_save(path: &Path, snapshot: &Snapshot) -> Result<(), String> {
+    let bytes = snapshot.encode()?;
+    let temp = PathBuf::from(format!("{}.tmp", path.display()));
+    // create_new avoids following or overwriting an existing temporary file.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| format!("Cannot create save: {e}"))?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result.map_err(|e| format!("Cannot finish save: {e}"))
+}
+fn read_save(path: &Path) -> Result<Snapshot, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Cannot open save: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SAVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES {
+        return Err("The save file is too large.".into());
+    }
+    Snapshot::decode(&bytes)
+}
+#[derive(Resource, Default)]
+struct PendingSpeed(bool);
+#[derive(Component)]
+struct SpeedButton;
+#[derive(Component)]
+struct SpeedLabel;
+fn queue_speed(
+    event: On<bevy::ui_widgets::Activate>,
+    buttons: Query<(), With<SpeedButton>>,
+    mut pending: ResMut<PendingSpeed>,
+) {
+    if buttons.contains(event.entity) {
+        pending.0 = true;
+    }
+}
+fn controls(world: &mut World) {
+    let button = world
+        .get_resource_mut::<PendingSpeed>()
+        .map(|mut p| std::mem::take(&mut p.0))
+        .unwrap_or(false);
+    if !world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .iter(world)
+        .any(|w| w.focused)
+    {
+        return;
+    }
+    let keys = world.resource::<ButtonInput<KeyCode>>();
+    let speed = keys.just_pressed(KeyCode::F7);
+    let pause = keys.just_pressed(KeyCode::Space);
+    let save = keys.just_pressed(KeyCode::F5);
+    let load = keys.just_pressed(KeyCode::F9);
+    let clickable = world
+        .get_resource::<crate::camera::CameraRig>()
+        .is_none_or(|r| r.mode == crate::camera::CameraMode::Strategy || !r.captured);
+    if speed || (button && clickable) {
+        let mut session = world.resource_mut::<Session>();
+        session.fast = !session.fast;
+    }
+    if pause {
+        let mut session = world.resource_mut::<Session>();
+        session.paused = !session.paused;
+    }
+    // Loading takes priority if both keys arrive in the same frame.
+    let result = if load {
+        match read_save(Path::new(SAVE_FILE)) {
+            Ok(snapshot) => {
+                snapshot.restore(world);
+                Ok("Session loaded (paused)".to_string())
+            }
+            Err(error) => Err(error),
+        }
+    } else if save {
+        write_save(Path::new(SAVE_FILE), &Snapshot::capture(world))
+            .map(|_| "Session saved".to_string())
+    } else {
+        return;
+    };
+    world.resource_mut::<Session>().message = match result {
+        Ok(message) => message,
+        Err(error) => {
+            warn!("{error}");
+            error
+        }
+    };
+}
+#[derive(Component)]
+struct SessionStatus;
+fn setup(mut commands: Commands) {
+    commands
+        .spawn((
+            SpeedButton,
+            bevy::ui_widgets::Button,
+            bevy::ui_widgets::ActivateOnPress,
+            bevy::picking::hover::Hovered::default(),
+            BackgroundColor(Color::srgb(0.24, 0.30, 0.23)),
+            Node {
+                position_type: PositionType::Absolute,
+                right: px(12),
+                bottom: px(185),
+                padding: UiRect::axes(px(12), px(7)),
+                ..default()
+            },
+        ))
+        .with_children(|button| {
+            button.spawn((
+                SpeedLabel,
+                Text::new("Test speed: 1x  [F7]"),
+                TextFont {
+                    font_size: px(16).into(),
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+        });
+    commands.spawn((
+        SessionStatus,
+        Text::new(""),
+        TextFont {
+            font_size: px(16.0).into(),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        BackgroundColor(Color::srgba(0.06, 0.10, 0.10, 0.9)),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(12),
+            bottom: px(125),
+            padding: UiRect::all(px(8)),
+            ..default()
+        },
+    ));
+}
+fn status(
+    session: Res<Session>,
+    mut text: Query<&mut Text, (With<SessionStatus>, Without<SpeedLabel>)>,
+    mut labels: Query<&mut Text, (With<SpeedLabel>, Without<SessionStatus>)>,
+    mut buttons: Query<(&mut BackgroundColor, &mut Node), With<SpeedButton>>,
+    rig: Option<Res<crate::camera::CameraRig>>,
+) {
+    let multiplier = if session.fast { 4 } else { 1 };
+    if let Ok(mut text) = text.single_mut() {
+        text.0 = format!(
+            "{} | {}x | Space: pause | F5: save | F9: load\n{}",
+            if session.paused { "PAUSED" } else { "RUNNING" },
+            multiplier,
+            session.message
+        );
+    }
+    for mut label in &mut labels {
+        label.0 = format!("Test speed: {multiplier}x  [F7]");
+    }
+    for (mut color, mut node) in &mut buttons {
+        node.display = if rig
+            .as_ref()
+            .is_some_and(|r| r.mode == crate::camera::CameraMode::FirstPerson && r.captured)
+        {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        color.0 = if session.fast {
+            Color::srgb(0.50, 0.33, 0.10)
+        } else {
+            Color::srgb(0.24, 0.30, 0.23)
+        };
+    }
+}
+
+// Keep serialization local to the simulation instead of enabling it across Bevy assets.
+pub(crate) mod vector {
+    use super::*;
+    pub fn serialize<S: serde::Serializer>(v: &Vec2, serializer: S) -> Result<S::Ok, S::Error> {
+        v.to_array().serialize(serializer)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec2, D::Error> {
+        <[f32; 2]>::deserialize(deserializer).map(Vec2::from_array)
+    }
+}
+pub(crate) mod vectors {
+    use super::*;
+    pub fn serialize<S: serde::Serializer, const N: usize>(
+        v: &[Vec2; N],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        v.iter()
+            .map(|v| v.to_array())
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>, const N: usize>(
+        deserializer: D,
+    ) -> Result<[Vec2; N], D::Error> {
+        Vec::<[f32; 2]>::deserialize(deserializer)?
+            .into_iter()
+            .map(Vec2::from_array)
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("wrong vector count"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        camera::CameraRig,
+        simulation::{SimulationPlugin, Task},
+    };
+    use bevy::time::TimeUpdateStrategy;
+    use std::time::Duration;
+    fn app() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .add_plugins(SimulationPlugin);
+        app.update();
+        app
+    }
+    fn bytes(app: &mut App) -> Vec<u8> {
+        Snapshot::capture(app.world_mut()).encode().unwrap()
+    }
+    #[test]
+    fn four_times_speed_matches_four_normal_steps_and_leaves_camera_time_alone() {
+        let mut normal = app();
+        let mut fast = app();
+        fast.world_mut().resource_mut::<Session>().fast = true;
+        for game in [&mut normal, &mut fast] {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.request_helper();
+            s.request_build();
+            s.household.hearth.request();
+            for i in 0..3 {
+                s.request_harvest(i);
+            }
+        }
+        let fast_wall_start = fast.world().resource::<Time<Virtual>>().elapsed_secs_f64();
+        let fast_start = fast.world().resource::<SimulationClock>().0;
+        for _ in 0..4 {
+            for _ in 0..400 {
+                normal.update();
+            }
+            for _ in 0..100 {
+                fast.update();
+            }
+            assert_eq!(bytes(&mut normal), bytes(&mut fast));
+            for game in [&mut normal, &mut fast] {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                for i in 0..3 {
+                    s.request_planting(i);
+                }
+            }
+        }
+        let wall = fast.world().resource::<Time<Virtual>>().elapsed_secs_f64() - fast_wall_start;
+        let sim = fast.world().resource::<SimulationClock>().0 - fast_start;
+        assert!((sim - 4.0 * wall).abs() < 0.001);
+        fast.world_mut().resource_mut::<Session>().paused = true;
+        let before = bytes(&mut fast);
+        for _ in 0..10 {
+            fast.update();
+        }
+        assert_eq!(bytes(&mut fast), before);
+        let mut loaded = app();
+        Snapshot::decode(&before)
+            .unwrap()
+            .restore(loaded.world_mut());
+        assert!(loaded.world().resource::<Session>().paused);
+        assert!(!loaded.world().resource::<Session>().fast); // Test preference is not game progress.
+    }
+    #[test]
+    fn speed_button_and_f7_respect_focus_and_do_not_unpause() {
+        use bevy::{ecs::system::RunSystemOnce, ui_widgets::Activate};
+        let mut game = app();
+        game.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<PendingSpeed>()
+            .add_observer(queue_speed);
+        let window = game
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: true,
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        game.world_mut().run_system_once(setup).unwrap();
+        let button = game
+            .world_mut()
+            .query_filtered::<Entity, With<SpeedButton>>()
+            .single(game.world())
+            .unwrap();
+        game.world_mut().resource_mut::<Session>().paused = true;
+        game.world_mut().trigger(Activate { entity: button });
+        controls(game.world_mut());
+        game.world_mut().run_system_once(status).unwrap();
+        assert!(
+            game.world_mut()
+                .query_filtered::<&Text, With<SpeedLabel>>()
+                .single(game.world())
+                .unwrap()
+                .0
+                .contains("4x")
+        );
+        assert!(
+            game.world().resource::<Session>().fast && game.world().resource::<Session>().paused
+        );
+        game.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        game.world_mut().trigger(Activate { entity: button });
+        controls(game.world_mut());
+        game.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        controls(game.world_mut());
+        assert!(game.world().resource::<Session>().fast);
+        game.world_mut().trigger(Activate { entity: button });
+        controls(game.world_mut());
+        assert!(!game.world().resource::<Session>().fast);
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::F7);
+        controls(game.world_mut());
+        assert!(
+            game.world().resource::<Session>().fast && game.world().resource::<Session>().paused
+        );
+    }
+    #[test]
+    fn forestry_snapshots_preserve_growth_new_log_ids_and_timber_priority() {
+        let mut s = Settlement::default();
+        let mut w = Worker::default();
+        s.request_harvest(0);
+        w.advance(100., &mut s);
+        s.request_planting(0);
+        w.advance(30., &mut s);
+        let make = |s: Settlement, w: Worker| Snapshot {
+            settlement: s,
+            workers: vec![w],
+            seconds: 2000.,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let growing = make(s.clone(), w.clone()).encode().unwrap();
+        assert_eq!(
+            Snapshot::decode(&growing).unwrap().encode().unwrap(),
+            growing
+        );
+        w.advance(1000., &mut s);
+        s.request_harvest(0);
+        for _ in 0..1000 {
+            w.advance(0.25, &mut s);
+            if w.carrying.is_some_and(|i| i >= 6) {
+                break;
+            }
+        }
+        assert!(w.carrying.is_some_and(|i| i >= 6));
+        s.forestry.priority = crate::forestry::TimberPriority::Winter;
+        let encoded = make(s, w).encode().unwrap();
+        let snapshot = Snapshot::decode(&encoded).unwrap();
+        assert_eq!(snapshot.settlement.logs.len(), 8);
+        assert_eq!(
+            snapshot.settlement.forestry.priority,
+            crate::forestry::TimberPriority::Winter
+        );
+        let mut game = app();
+        snapshot.restore(game.world_mut());
+        assert_eq!(bytes(&mut game), encoded);
+        let mut bad = Snapshot::decode(&encoded).unwrap();
+        bad.settlement.forestry.origins.pop();
+        assert!(bad.encode().is_err());
+    }
+    #[test]
+    fn second_household_restores_real_cargo_three_residents_and_animation_memory() {
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.order_homestead();
+            s.request_helper();
+            s.household.request_supply();
+            s.farm.request_sow();
+
+            for i in 0..3 {
+                s.request_harvest(i);
+            }
+        }
+        let mut captured = false;
+        for _ in 0..8000 {
+            game.update();
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.farm.request_reap();
+                if s.homestead.complete && !s.homestead.invited {
+                    s.order_homestead();
+                }
+            }
+            let carries = game
+                .world_mut()
+                .query::<&Worker>()
+                .iter(game.world())
+                .any(|w| w.id == 3 && w.carrying_grain.is_some());
+            if carries {
+                let now = game.world().resource::<SimulationClock>().0;
+                game.world_mut()
+                    .init_resource::<crate::character_motion::MotionMemory>();
+                game.world_mut()
+                    .resource_mut::<crate::character_motion::MotionMemory>()
+                    .update(3, crate::character_motion::Clip::Walk, 0., now);
+                let encoded = bytes(&mut game);
+                let mut restored = app();
+                Snapshot::decode(&encoded)
+                    .unwrap()
+                    .restore(restored.world_mut());
+                assert_eq!(bytes(&mut restored), encoded);
+                assert_eq!(
+                    restored
+                        .world_mut()
+                        .query::<&Worker>()
+                        .iter(restored.world())
+                        .count(),
+                    3
+                );
+                let mut bad = Snapshot::decode(&encoded).unwrap();
+                bad.settlement.homestead.complete = false;
+                assert!(bad.encode().is_err());
+                captured = true;
+                break;
+            }
+        }
+        assert!(captured, "settler never carried actual harvested grain");
+    }
+    #[test]
+    fn legacy_snapshot_without_second_household_still_loads() {
+        let mut game = app();
+        let mut value = serde_json::to_value(Snapshot::capture(game.world_mut())).unwrap();
+        value["settlement"]
+            .as_object_mut()
+            .unwrap()
+            .remove("homestead");
+        value["settlement"]
+            .as_object_mut()
+            .unwrap()
+            .remove("forestry");
+        let payload = serde_json::to_string(&value).unwrap();
+        let file = SaveFile {
+            version: 1,
+            checksum: checksum(payload.as_bytes()),
+            payload,
+        };
+        let old = Snapshot::decode(&serde_json::to_vec(&file).unwrap()).unwrap();
+        assert!(!old.settlement.homestead.ordered);
+        assert_eq!(old.settlement.homestead.household.id, 2);
+        assert_eq!(old.workers.len(), 1);
+    }
+    #[test]
+    fn renewed_round_saves_real_cargo_and_regrowth_without_losing_history() {
+        use crate::{
+            fishing::FishLocation, livestock::WoolLocation, shipping::VoyagePhase,
+            trade::SaltLocation,
+        };
+        let mut s = Settlement::default();
+        s.calendar.advance(crate::calendar::YEAR_SECONDS);
+        s.voyage.phase = VoyagePhase::Completed;
+        s.flock.wool.fill(WoolLocation::Exported);
+        s.barter.salt.fill(SaltLocation::Consumed);
+        s.fishery.fish.fill(FishLocation::Eaten(1));
+        assert_eq!(s.request_shipment(), Ok(true));
+        let mut worker = Worker::default();
+        for _ in 0..1000 {
+            worker.advance(0.25, &mut s);
+            if worker.carrying_wool.is_some() {
+                break;
+            }
+        }
+        assert!(worker.carrying_wool.is_some());
+        let snapshot = Snapshot {
+            settlement: s,
+            workers: vec![worker],
+            seconds: 300.0,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let encoded = snapshot.encode().unwrap();
+        let restored = Snapshot::decode(&encoded).unwrap();
+        assert_eq!(encoded, restored.encode().unwrap());
+        assert_eq!(restored.settlement.shore_cycles.retired_rounds, 1);
+        assert!(
+            restored
+                .settlement
+                .flock
+                .regrowth_remaining
+                .iter()
+                .any(|&v| v > 0.0)
+        );
+        let mut bad = Snapshot::decode(&encoded).unwrap();
+        bad.settlement.flock.regrowth_remaining[0] = -1.0;
+        assert!(bad.encode().is_err());
+        bad.settlement.flock.regrowth_remaining[0] = 0.0;
+        bad.settlement.shore_cycles.last_started_year = u64::MAX;
+        assert!(bad.encode().is_err());
+    }
+    #[test]
+    fn snapshot_restores_mid_blend_and_accepts_legacy_payload_without_motion() {
+        use crate::character_motion::{Clip, MotionMemory};
+        let mut game = app();
+        game.world_mut().resource_mut::<SimulationClock>().0 = 12.14;
+        let mut memory = MotionMemory::default();
+        memory.update(1, Clip::Idle, 3.10, 12.);
+        memory.update(1, Clip::Walk, -3.10, 12.);
+        let expected = memory.update(1, Clip::Walk, -3.10, 12.14);
+        game.world_mut().insert_resource(memory);
+        let encoded = bytes(&mut game);
+        game.world_mut()
+            .resource_mut::<MotionMemory>()
+            .update(1, Clip::Work, 0., 18.);
+        Snapshot::decode(&encoded)
+            .unwrap()
+            .restore(game.world_mut());
+        assert_eq!(
+            game.world_mut()
+                .resource_mut::<MotionMemory>()
+                .update(1, Clip::Walk, -3.10, 12.14),
+            expected
+        );
+        assert_eq!(encoded, bytes(&mut game));
+
+        // Older version-one payloads predate the optional presentation state.
+        let mut envelope: SaveFile = serde_json::from_slice(&encoded).unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&envelope.payload).unwrap();
+        payload.as_object_mut().unwrap().remove("resident_motion");
+        envelope.payload = serde_json::to_string(&payload).unwrap();
+        envelope.checksum = checksum(envelope.payload.as_bytes());
+        let legacy = serde_json::to_vec(&envelope).unwrap();
+        let old = Snapshot::decode(&legacy).unwrap();
+        assert!(old.resident_motion.valid(old.seconds));
+        old.restore(game.world_mut());
+        assert!(game.world().resource::<Session>().paused);
+        assert!(
+            game.world_mut()
+                .resource_mut::<MotionMemory>()
+                .update(1, Clip::Idle, 0., 12.14)
+                .weights[0]
+                > 0.99
+        );
+    }
+
+    #[test]
+    fn roundtrip_busy_two_resident_chain_resumes_identically() {
+        let mut original = app();
+        {
+            let mut s = original.world_mut().resource_mut::<Settlement>();
+            s.request_helper();
+            s.fishery.request_fishing();
+            s.fishery.request_salting();
+            s.flock.request_shear();
+            s.barter.request();
+            s.voyage.request();
+            s.household.request_supply();
+            s.request_harvest(0);
+            s.request_harvest(1);
+            s.request_harvest(2);
+            s.request_build();
+            s.farm.request_sow();
+            s.farm.request_reserve();
+            s.household.hearth.request();
+        }
+        let mut seen_cargo = false;
+        let mut seen_salting = false;
+        let mut resumed = app();
+        for tick in 0..7500 {
+            original
+                .world_mut()
+                .resource_mut::<Settlement>()
+                .farm
+                .request_reap();
+            original.update();
+            let snap = Snapshot::capture(original.world_mut());
+            seen_cargo |= snap.workers.iter().any(|w| {
+                w.carrying.is_some()
+                    || w.carrying_fish.is_some()
+                    || w.carrying_wool.is_some()
+                    || w.carrying_salt.is_some()
+            });
+            seen_salting |= snap
+                .workers
+                .iter()
+                .any(|w| w.task == Task::Coastal(crate::fishing::CoastalTask::Salting));
+            if tick % 37 == 0 {
+                let encoded = snap.encode().unwrap();
+                Snapshot::decode(&encoded)
+                    .unwrap()
+                    .restore(resumed.world_mut());
+                assert!(resumed.world().resource::<Session>().paused);
+                assert_eq!(encoded, bytes(&mut resumed));
+                // Advance both from the exact same saved job, timer and cargo state.
+                resumed.world_mut().resource_mut::<Session>().paused = false;
+                resumed.update();
+                original.update();
+                assert_eq!(bytes(&mut original), bytes(&mut resumed));
+            }
+        }
+        assert!(seen_cargo && seen_salting);
+        assert_eq!(
+            original.world().resource::<Settlement>().voyage.phase,
+            crate::shipping::VoyagePhase::Completed
+        );
+        assert_eq!(
+            original
+                .world()
+                .resource::<Settlement>()
+                .household
+                .fish_used,
+            4
+        );
+    }
+    #[test]
+    fn pause_holds_work_and_environment_without_blocking_camera_changes() {
+        let mut app = app();
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .request_helper();
+        app.world_mut().resource_mut::<Session>().paused = true;
+        let before = bytes(&mut app);
+        for _ in 0..50 {
+            app.world_mut().resource_mut::<CameraRig>().toggle();
+            app.update();
+        }
+        assert_eq!(before, bytes(&mut app));
+        app.world_mut().resource_mut::<Session>().paused = false;
+        app.update();
+        assert_eq!(
+            app.world_mut().query::<&Worker>().iter(app.world()).count(),
+            2
+        );
+        assert_ne!(before, bytes(&mut app));
+    }
+    #[test]
+    fn restoring_roster_both_directions_reuses_primary_and_never_duplicates() {
+        let mut app = app();
+        let solo = bytes(&mut app);
+        let primary = app
+            .world_mut()
+            .query::<(Entity, &Worker)>()
+            .iter(app.world())
+            .next()
+            .unwrap()
+            .0;
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .request_helper();
+        app.update();
+        let crew = bytes(&mut app);
+        for _ in 0..3 {
+            Snapshot::decode(&solo).unwrap().restore(app.world_mut());
+            assert_eq!(
+                app.world_mut().query::<&Worker>().iter(app.world()).count(),
+                1
+            );
+            assert_eq!(app.world().get::<Worker>(primary).unwrap().id, 1);
+            Snapshot::decode(&crew).unwrap().restore(app.world_mut());
+            assert_eq!(
+                app.world_mut().query::<&Worker>().iter(app.world()).count(),
+                2
+            );
+        }
+    }
+    #[test]
+    fn session_keys_require_focus_and_work_with_released_first_person_mouse() {
+        let mut app = app();
+        app.init_resource::<ButtonInput<KeyCode>>();
+        let window = app
+            .world_mut()
+            .spawn((
+                Window {
+                    focused: false,
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::Space);
+        controls(app.world_mut());
+        assert!(!app.world().resource::<Session>().paused);
+        app.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        app.world_mut().resource_mut::<CameraRig>().toggle();
+        app.world_mut().resource_mut::<CameraRig>().captured = false;
+        controls(app.world_mut());
+        assert!(app.world().resource::<Session>().paused);
+    }
+    #[test]
+    fn restored_roster_removes_helper_body_and_children_then_recreates_once() {
+        let mut app = app();
+        app.init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<crate::orders::OrderState>()
+            .add_plugins(crate::presentation::PresentationPlugin);
+        app.update();
+        let solo = bytes(&mut app);
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .request_helper();
+        app.update();
+        app.update();
+        let crew = bytes(&mut app);
+        let helper = app
+            .world_mut()
+            .query::<(Entity, &Name)>()
+            .iter(app.world())
+            .find(|(_, name)| name.as_str() == "Resident 2 coastal worker")
+            .unwrap()
+            .0;
+        let children = app
+            .world()
+            .get::<Children>(helper)
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>();
+        Snapshot::decode(&solo).unwrap().restore(app.world_mut());
+        app.update();
+        assert!(app.world().get_entity(helper).is_err());
+        for child in children {
+            assert!(app.world().get_entity(child).is_err());
+        }
+        for _ in 0..3 {
+            Snapshot::decode(&crew).unwrap().restore(app.world_mut());
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world_mut()
+                    .query::<&Name>()
+                    .iter(app.world())
+                    .filter(|n| n.as_str() == "Resident 2 coastal worker")
+                    .count(),
+                1
+            );
+        }
+    }
+    #[test]
+    fn atomic_files_preserve_previous_save_on_failure_and_reject_damage() {
+        let mut app = app();
+        let directory = std::env::temp_dir().join(format!("hafthi-session-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("save.json");
+        let snapshot = Snapshot::capture(app.world_mut());
+        write_save(&path, &snapshot).unwrap();
+        let original = fs::read(&path).unwrap();
+        // Saves written before shipping retain the same version and load a default voyage.
+        let mut legacy: SaveFile = serde_json::from_slice(&original).unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&legacy.payload).unwrap();
+        payload["settlement"]
+            .as_object_mut()
+            .unwrap()
+            .remove("voyage");
+        legacy.payload = serde_json::to_string(&payload).unwrap();
+        legacy.checksum = checksum(legacy.payload.as_bytes());
+        assert_eq!(
+            Snapshot::decode(&serde_json::to_vec(&legacy).unwrap())
+                .unwrap()
+                .encode()
+                .unwrap(),
+            original
+        );
+
+        fs::write(directory.join("save.json.tmp"), b"occupied").unwrap();
+        assert!(write_save(&path, &snapshot).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_file(directory.join("save.json.tmp")).unwrap();
+        write_save(&path, &snapshot).unwrap();
+        assert_eq!(read_save(&path).unwrap().encode().unwrap(), original);
+        let before = bytes(&mut app);
+        for broken in [b"{".as_slice(), &original[..original.len() / 2]] {
+            assert!(Snapshot::decode(broken).is_err());
+        }
+        let mut file: SaveFile = serde_json::from_slice(&original).unwrap();
+        file.payload.push(' ');
+        assert!(Snapshot::decode(&serde_json::to_vec(&file).unwrap()).is_err());
+        file.version = 99;
+        assert!(Snapshot::decode(&serde_json::to_vec(&file).unwrap()).is_err());
+        assert_eq!(before, bytes(&mut app));
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

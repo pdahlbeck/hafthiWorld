@@ -7,7 +7,7 @@ pub const FIELD_WORK: Vec2 = Vec2::new(5.0, 3.8);
 pub const SEED_UNITS: usize = 4;
 pub const GRAIN_UNITS: usize = 4;
 pub const GROW_SECONDS: f64 = 30.0;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum CropPhase {
     #[default]
     Fallow,
@@ -27,14 +27,14 @@ impl CropPhase {
         }
     }
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SeedLocation {
     #[default]
     Stored,
     Carried,
     Sown,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GrainLocation {
     Unproduced,
     Ground,
@@ -44,7 +44,7 @@ pub enum GrainLocation {
     Consumed(u32),
     SavedSeed,
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Farm {
     pub phase: CropPhase,
     pub seeds: SeedLocation,
@@ -182,7 +182,7 @@ fn setup(
 ) {
     let soil = materials.add(Color::srgb(0.28, 0.19, 0.11));
     let furrow = materials.add(Color::srgb(0.39, 0.28, 0.15));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
     commands.spawn((
         Mesh3d(cube.clone()),
         MeshMaterial3d(soil),
@@ -241,6 +241,7 @@ fn setup(
             Transform::default(),
             Visibility::Hidden,
             FarmVisual::Grain(i),
+            Name::new(format!("Grain {}", i)),
         ));
     }
     commands.spawn((
@@ -264,9 +265,7 @@ fn sync(
     mut materials: Query<&mut MeshMaterial3d<StandardMaterial>>,
 ) {
     let farm = &settlement.farm;
-    let Ok(worker) = workers.single() else {
-        return;
-    };
+
     for (visual, mut transform, mut visible, children) in &mut visuals {
         match *visual {
             FarmVisual::Crop => {
@@ -299,9 +298,17 @@ fn sync(
                         *visible = Visibility::Hidden;
                         continue;
                     }
+                    GrainLocation::Home(2) => crate::homestead::pantry(i),
                     GrainLocation::Home(_) => crate::household::pantry_position(i),
                     GrainLocation::Ground => grain_position(i),
-                    GrainLocation::Carried => worker.position + Vec2::new(0.3, 0.0),
+                    GrainLocation::Carried => {
+                        let Some(worker) = workers.iter().find(|w| w.carrying_grain == Some(i))
+                        else {
+                            *visible = Visibility::Hidden;
+                            continue;
+                        };
+                        worker.position + Vec2::new(0.3, 0.0)
+                    }
                     GrainLocation::Stored => STOCKPILE + Vec2::new(-0.6 + i as f32 * 0.35, 0.8),
                 };
                 *visible = Visibility::Visible;
@@ -323,6 +330,10 @@ fn sync(
                     Visibility::Visible
                 };
                 let (p, y) = if farm.seeds == SeedLocation::Carried {
+                    let Some(worker) = workers.iter().find(|w| w.id == 1) else {
+                        *visible = Visibility::Hidden;
+                        continue;
+                    };
                     (worker.position + Vec2::new(0.3, 0.0), 1.0)
                 } else {
                     (STOCKPILE + Vec2::new(-0.7, -0.5), 0.43)
@@ -397,8 +408,10 @@ mod tests {
             GrainLocation::Stored,
             GrainLocation::Home(1),
         ] {
-            let mut f = Farm::default();
-            f.phase = CropPhase::Ripe;
+            let mut f = Farm {
+                phase: CropPhase::Ripe,
+                ..Default::default()
+            };
             f.grain[0] = location;
             assert!(!f.request_reap());
             f.harvest_ordered = true; // Even an obsolete order cannot bypass the safeguard.

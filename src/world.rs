@@ -1,18 +1,28 @@
 //! Seeded coastal scenery. Presentation never advances the settlement simulation.
-use crate::performance::VisualQuality;
+use crate::{calendar::Season, performance::VisualQuality, simulation::Settlement};
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
+
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct DaylightUpdate;
 
 pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Daylight>()
             .add_systems(Startup, setup)
-            .add_systems(Update, (animate_meadow, animate_shore, daylight));
+            .add_systems(
+                Update,
+                (
+                    animate_meadow,
+                    daylight.in_set(DaylightUpdate),
+                    seasonal_palette,
+                ),
+            );
     }
 }
 
 /// A deliberately slow presentation clock, unrelated to work durations.
-#[derive(Resource)]
+#[derive(Resource, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Daylight {
     pub hour: f32,
     pub running: bool,
@@ -20,7 +30,7 @@ pub struct Daylight {
 impl Default for Daylight {
     fn default() -> Self {
         Self {
-            hour: 16.0,
+            hour: 10.0,
             running: true,
         }
     }
@@ -29,225 +39,197 @@ impl Default for Daylight {
 struct Sun;
 #[derive(Component)]
 struct GrassPatch(f32);
-#[derive(Component)]
-struct ShoreRipple(f32);
-
 // Small deterministic hash: identical scenery on every platform, no RNG dependency.
-fn noise(index: u32) -> f32 {
+pub(crate) fn noise(index: u32) -> f32 {
     let mut n = index.wrapping_add(0x9e3779b9);
     n = (n ^ (n >> 16)).wrapping_mul(0x85ebca6b);
     n = (n ^ (n >> 13)).wrapping_mul(0xc2b2ae35);
     (n ^ (n >> 16)) as f32 / u32::MAX as f32
 }
 
-/// Flat playable meadow enclosed by an irregular limestone skirt. The existing
-/// original clearing and authored worker paths stay on the level top at y=.2.
-fn coast_point(i: usize, scale: f32) -> Vec3 {
-    let angle = i as f32 * std::f32::consts::TAU / 64.0;
-    let c = angle.cos();
-    let s = angle.sin();
-    let edge = 1.0 + 0.045 * (angle * 5.0).sin() + 0.025 * (angle * 11.0).cos();
-    Vec3::new(
-        c.signum() * c.abs().sqrt() * 11.2 * edge * scale,
-        0.2,
-        s.signum() * s.abs().sqrt() * 8.3 * edge * scale,
-    )
-}
-fn fan_mesh(scale: f32, height: f32) -> Mesh {
-    let mut points = Vec::with_capacity(64 * 3);
-    for i in 0..64 {
-        let a = coast_point(i, scale);
-        let b = coast_point((i + 1) % 64, scale);
-        points.extend([[0.0, height, 0.0], [b.x, height, b.z], [a.x, height, a.z]]);
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 64 * 3])
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 64 * 3])
-}
-fn grass_mesh() -> Mesh {
+pub(crate) fn grass_mesh() -> Mesh {
     let mut points = Vec::new();
-    // One mesh for a patch, shared by all patch entities; crossed tapered blades.
-    for i in 0..28 {
-        let x = (noise(i * 7) - 0.5) * 1.1;
-        let z = (noise(i * 7 + 1) - 0.5) * 1.1;
-        let h = 0.16 + noise(i * 7 + 2) * 0.26;
-        points.extend([
-            [x - 0.025, 0.0, z],
-            [x + 0.025, 0.0, z],
-            [x + 0.07, h, z],
-            [x, 0.0, z - 0.025],
-            [x, 0.0, z + 0.025],
-            [x + 0.07, h, z],
-        ]);
-    }
-    let count = points.len();
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
-}
-fn ripple_mesh(scale: f32) -> Mesh {
-    let mut points = Vec::new();
-    for i in 0..64 {
-        if noise(i as u32 + 500) < 0.35 {
-            continue;
-        }
-        let a = coast_point(i, scale);
-        let b = coast_point((i + 1) % 64, scale);
-        let c = coast_point(i, scale + 0.005);
-        let d = coast_point((i + 1) % 64, scale + 0.005);
-        for p in [a, b, c, b, d, c] {
-            points.push([p.x, 0.0, p.z]);
+    let mut normals = Vec::new();
+    let mut colors = Vec::new();
+    let mut uv = Vec::new();
+    for i in 0..56 {
+        let x = (noise(i * 7) - 0.5) * 1.3;
+        let z = (noise(i * 7 + 1) - 0.5) * 1.3;
+        let h = 0.12 + noise(i * 7 + 2) * 0.25;
+        let a = noise(i * 7 + 3) * std::f32::consts::TAU;
+        let side = Vec3::new(a.cos(), 0., a.sin());
+        let lean = Vec3::new(a.sin(), 0., -a.cos()) * (0.05 + noise(i + 600) * 0.12);
+        for k in 0..3 {
+            for (step, sign) in [
+                (0., -1.),
+                (1., -1.),
+                (1., 1.),
+                (0., -1.),
+                (1., 1.),
+                (0., 1.),
+            ] {
+                let t = (k as f32 + step) / 3.;
+                let p = Vec3::new(x, h * t, z) + lean * t * t + side * (sign * 0.014 * (1. - t));
+                points.push(p.to_array());
+                normals.push(
+                    (Vec3::Y * 0.35 + side.cross(Vec3::Y))
+                        .normalize()
+                        .to_array(),
+                );
+                let tint = 0.75 + noise(i + 900) * 0.22;
+                colors.push([tint * (0.68 + t * 0.25), tint, tint * 0.64, 1.]);
+                uv.push([sign * 0.5 + 0.5, t]);
+            }
         }
     }
-    let count = points.len();
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; count])
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; count])
-}
-fn animate_shore(time: Res<Time>, mut ripples: Query<(&ShoreRipple, &mut Transform)>) {
-    for (ripple, mut transform) in &mut ripples {
-        let wave = (time.elapsed_secs() * 0.55 + ripple.0).sin();
-        transform.scale = Vec3::new(1.0 + wave * 0.008, 1.0, 1.0 + wave * 0.008);
-        transform.translation.y = -0.32 + wave * 0.002;
-    }
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
 }
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     quality: Res<VisualQuality>,
+    server: Res<AssetServer>,
+    mut ground_materials: ResMut<Assets<crate::terrain_material::GroundMaterial>>,
 ) {
-    spawn_coast(&mut commands, &mut meshes, &mut materials);
-    spawn_farmstead(&mut commands, &mut meshes, &mut materials);
-    spawn_pines(&mut commands, &mut meshes, &mut materials);
+    let ground = crate::landscape::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &server,
+        *quality,
+        &mut ground_materials,
+    );
+    for entity in ground {
+        commands.entity(entity).insert(SeasonalSurface::Meadow);
+    }
+    spawn_farmstead(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        *quality,
+        &server,
+    );
+    spawn_pines(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        *quality,
+        &server,
+    );
     spawn_grass(&mut commands, &mut meshes, &mut materials, *quality);
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 11_000.0,
-            shadow_maps_enabled: quality.shadows(),
-            ..default()
-        },
-        Transform::default(),
-        Sun,
-    ));
+    let sun = commands
+        .spawn((
+            DirectionalLight {
+                illuminance: 11_000.0,
+                shadow_maps_enabled: quality.shadows(),
+                contact_shadows_enabled: *quality == VisualQuality::High,
+                ..default()
+            },
+            Transform::default(),
+            Sun,
+        ))
+        .id();
+    if *quality == VisualQuality::High {
+        commands.entity(sun).insert((
+            bevy::light::SunDisk::EARTH,
+            bevy::light::CascadeShadowConfigBuilder {
+                maximum_distance: 140.0,
+                first_cascade_far_bound: 12.0,
+                ..default()
+            }
+            .build(),
+        ));
+    }
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.73, 0.82, 0.94),
         brightness: 260.0,
         affects_lightmapped_meshes: true,
     });
 }
-fn spawn_coast(
-    commands: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let meadow = materials.add(Color::srgb(0.39, 0.49, 0.20));
-    let limestone = materials.add(Color::srgb(0.72, 0.70, 0.56));
-    let pale_stone = materials.add(Color::srgb(0.85, 0.82, 0.68));
-    let sea = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.055, 0.24, 0.31),
-        perceptual_roughness: 0.35,
-        ..default()
-    });
-    let shallows = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.12, 0.44, 0.45),
-        perceptual_roughness: 0.42,
-        ..default()
-    });
-    let nearshore = materials.add(Color::srgb(0.28, 0.54, 0.48));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(1200.0, 1200.0))),
-        MeshMaterial3d(sea),
-        Transform::from_xyz(0.0, -0.38, 0.0),
-    ));
-    for (scale, height, material) in [
-        (1.65, -0.36, shallows),
-        (1.25, -0.34, nearshore),
-        (1.07, -0.29, limestone.clone()),
-        (1.0, 0.2, meadow),
-    ] {
-        commands.spawn((
-            Mesh3d(meshes.add(fan_mesh(scale, height))),
-            MeshMaterial3d(material),
-            Transform::default(),
-        ));
-    }
-    let foam = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.46, 0.63, 0.57),
-        cull_mode: None,
-        perceptual_roughness: 0.6,
-        ..default()
-    });
-    for i in 0..3 {
-        commands.spawn((
-            Mesh3d(meshes.add(ripple_mesh(1.12 + i as f32 * 0.16))),
-            MeshMaterial3d(foam.clone()),
-            Transform::from_xyz(0.0, -0.32, 0.0),
-            ShoreRipple(i as f32 * 1.8),
-            bevy::light::NotShadowCaster,
-        ));
-    }
-    // Shared meshes/materials let Bevy batch repeated rocks and vegetation.
-    let rock = meshes.add(Sphere::new(1.0).mesh().ico(1).expect("valid icosphere"));
-    for i in 0..64 {
-        let p = coast_point(i, 1.01);
-        commands.spawn((
-            Mesh3d(rock.clone()),
-            MeshMaterial3d(if i % 3 == 0 {
-                pale_stone.clone()
-            } else {
-                limestone.clone()
-            }),
-            Transform::from_xyz(p.x, -0.10, p.z).with_scale(Vec3::new(
-                0.65 + noise(i as u32),
-                0.25 + noise(i as u32 + 80) * 0.2,
-                0.5,
-            )),
-        ));
-    }
-    // Existing limestone obstacle retains its collision footprint.
-    commands.spawn((
-        Mesh3d(rock.clone()),
-        MeshMaterial3d(pale_stone),
-        Transform::from_xyz(-7.0, 0.4, 1.0).with_scale(Vec3::new(1.5, 0.45, 0.6)),
-    ));
-}
-
 fn spawn_farmstead(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    _quality: VisualQuality,
+    server: &AssetServer,
 ) {
-    let timber = materials.add(Color::srgb(0.27, 0.17, 0.10));
-    let warm_wood = materials.add(Color::srgb(0.42, 0.28, 0.14));
-    let thatch = materials.add(Color::srgb(0.49, 0.39, 0.21));
-    // A modest timber farm building, inside the old house collision footprint.
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let timber = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.72, 0.72, 0.72),
+        perceptual_roughness: 0.95,
+        ..crate::coast::material(server, "wood")
+    });
+    let warm_wood = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 1.0, 1.0),
+        perceptual_roughness: 0.95,
+        ..crate::coast::material(server, "wood")
+    });
+    let thatch = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.92, 0.92, 0.90),
+        base_color_texture: Some(crate::coast::texture(server, "thatch-color", true)),
+        normal_map_texture: Some(crate::coast::texture(server, "thatch-normal", false)),
+        cull_mode: None,
+        double_sided: true,
+        perceptual_roughness: 1.0,
+        ..default()
+    });
+    // Earth-toned infill and weathered posts retain the owned home's exact footprint.
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
+    let infill = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.68, 0.65, 0.55),
+        perceptual_roughness: 1.,
+        ..crate::coast::material(server, "limestone")
+    });
     commands.spawn((
         Mesh3d(cube.clone()),
-        MeshMaterial3d(timber.clone()),
-        Transform::from_xyz(2.0, 1.25, 0.0).with_scale(Vec3::new(3.5, 2.1, 5.0)),
+        MeshMaterial3d(infill),
+        Transform::from_xyz(2., 1.25, 0.).with_scale(Vec3::new(3.5, 2.1, 5.)),
     ));
-    // Board rhythm, posts and a recessed dark doorway read at walking distance.
-    for i in 0..18 {
-        let z = -2.4 + i as f32 * 0.28;
-        for x in [0.24, 3.76] {
+    let foundation = materials.add(crate::coast::material(server, "limestone"));
+    for x in [0.27, 3.73] {
+        commands.spawn((
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(foundation.clone()),
+            Transform::from_xyz(x, 0.36, 0.).with_scale(Vec3::new(0.27, 0.32, 5.15)),
+        ));
+        for z in [-2.5, -0.83, 0.83, 2.5] {
             commands.spawn((
                 Mesh3d(cube.clone()),
-                MeshMaterial3d(warm_wood.clone()),
-                Transform::from_xyz(x, 1.25, z).with_scale(Vec3::new(0.05, 2.08, 0.20)),
+                MeshMaterial3d(timber.clone()),
+                Transform::from_xyz(x, 1.34, z).with_scale(Vec3::new(0.13, 1.95, 0.14)),
+            ));
+        }
+        for y in [0.51, 2.20] {
+            commands.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(timber.clone()),
+                Transform::from_xyz(x, y, 0.).with_scale(Vec3::new(0.15, 0.12, 5.1)),
+            ));
+        }
+        for z in [-1.65, 1.65] {
+            commands.spawn((
+                Mesh3d(meshes.add(crate::art::tube(
+                    &[Vec3::new(x, 0.55, z - 0.70), Vec3::new(x, 2.15, z + 0.70)],
+                    0.052,
+                ))),
+                MeshMaterial3d(timber.clone()),
+                Transform::default(),
+            ));
+        }
+    }
+    for z in [-2.52, 2.52] {
+        for x in [0.28, 1.50, 2.50, 3.72] {
+            commands.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(timber.clone()),
+                Transform::from_xyz(x, 1.32, z).with_scale(Vec3::new(0.13, 1.95, 0.14)),
             ));
         }
     }
@@ -257,16 +239,56 @@ fn spawn_farmstead(
         MeshMaterial3d(dark),
         Transform::from_xyz(2.0, 0.99, 2.51).with_scale(Vec3::new(0.85, 1.58, 0.02)),
     ));
-    // Two pitched roof planes plus original triangular gable meshes.
-    for sign in [-1.0, 1.0] {
+    // Continuous bowed thatch, an uneven eave fringe and a bound rounded ridge.
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::thatch_roof())),
+        MeshMaterial3d(thatch.clone()),
+        Transform::from_xyz(2., 0., 0.),
+    ));
+    let ridge: Vec<_> = (0..33)
+        .map(|i| {
+            let z = -2.88 + i as f32 * 0.18;
+            Vec3::new(2., 3.52 - 0.07 * (z / 2.85).powi(2), z)
+        })
+        .collect();
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::tube(&ridge, 0.045))),
+        MeshMaterial3d(thatch.clone()),
+        Transform::default(),
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::thatch_ends())),
+        MeshMaterial3d(thatch.clone()),
+        Transform::from_xyz(2.0, 0.0, 0.0),
+    ));
+    // Bent ridge spars and roof battens cast real shadows rather than painted bands.
+    for i in 0..7 {
+        let z = -2.65 + i as f32 * 0.88;
+        let path: Vec<_> = (0..25)
+            .map(|j| {
+                let x = -2.10 + j as f32 * 4.20 / 24.0;
+                Vec3::new(x + 2.0, crate::art::roof_height(x, z) + 0.08, z)
+            })
+            .collect();
         commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(thatch.clone()),
-            Transform::from_xyz(2.0 + sign * 0.99, 2.74, 0.0)
-                .with_rotation(Quat::from_rotation_z(-sign * 0.58))
-                .with_scale(Vec3::new(2.48, 0.18, 5.6)),
+            Mesh3d(meshes.add(crate::art::tube(&path, 0.032))),
+            MeshMaterial3d(timber.clone()),
+            Transform::default(),
         ));
     }
+    let post = meshes.add(Cylinder::new(0.085, 1.7).mesh().resolution(12));
+    for x in [1.52, 2.48] {
+        commands.spawn((
+            Mesh3d(post.clone()),
+            MeshMaterial3d(warm_wood.clone()),
+            Transform::from_xyz(x, 1.03, 2.57),
+        ));
+    }
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::softened_box(Vec3::new(1.15, 0.16, 0.20), 0.04))),
+        MeshMaterial3d(warm_wood.clone()),
+        Transform::from_xyz(2., 1.86, 2.57),
+    ));
     let gable = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -277,6 +299,17 @@ fn spawn_farmstead(
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3])
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3]);
+    for z in [-2.52, 2.52] {
+        for i in 0..15 {
+            let x = 0.32 + i as f32 * 0.24;
+            let h = (1.05 - (x - 2.).abs() * 0.60).max(0.04);
+            commands.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(timber.clone()),
+                Transform::from_xyz(x, 2.3 + h * 0.5, z).with_scale(Vec3::new(0.025, h, 0.025)),
+            ));
+        }
+    }
     let gable = meshes.add(gable);
     for (z, angle) in [(2.5, 0.0), (-2.5, std::f32::consts::PI)] {
         commands.spawn((
@@ -291,26 +324,70 @@ fn spawn_pines(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    quality: VisualQuality,
+    server: &AssetServer,
 ) {
-    let timber = materials.add(Color::srgb(0.27, 0.17, 0.10));
+    let timber = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.72, 0.72, 0.72),
+        perceptual_roughness: 0.95,
+        ..crate::coast::material(server, "wood")
+    });
     // Shared pine positions also define trunk clearance for first-person walking.
-    let foliage = materials.add(Color::srgb(0.12, 0.25, 0.16));
-    let pine = meshes.add(Cone::new(0.85, 1.7));
-    let trunk = meshes.add(Cylinder::new(0.13, 2.4));
+    let foliage = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.9, 0.94, 0.85),
+        base_color_texture: Some(crate::coast::texture(server, "pine-bough", true)),
+        alpha_mode: AlphaMode::Mask(0.35),
+        cull_mode: None,
+        double_sided: true,
+        diffuse_transmission: 0.35,
+        perceptual_roughness: 1.0,
+        ..default()
+    });
+    let pine = meshes.add(crate::art::foliage());
+    let trunk = meshes.add(Cone::new(0.16, 5.4));
+    let branch = meshes.add(crate::art::tube(
+        &[
+            Vec3::ZERO,
+            Vec3::new(0.4, -0.03, 0.),
+            Vec3::new(0.8, -0.10, 0.),
+        ],
+        0.018,
+    ));
     for i in 0..9 {
         let Vec2 { x, y: z } = pine_position(i);
         commands.spawn((
             Mesh3d(trunk.clone()),
             MeshMaterial3d(timber.clone()),
-            Transform::from_xyz(x, 1.2, z),
+            Transform::from_xyz(x, 2.90, z),
         ));
-        for layer in 0..3 {
-            let scale = (1.0 - layer as f32 * 0.20) * (0.85 + noise(i + 300) * 0.35);
-            commands.spawn((
-                Mesh3d(pine.clone()),
-                MeshMaterial3d(foliage.clone()),
-                Transform::from_xyz(x, 1.7 + layer as f32 * 0.7, z).with_scale(Vec3::splat(scale)),
-            ));
+        for layer in 0..5 {
+            let h = 2.75 + layer as f32 * 0.52;
+            let width = (1.35 - layer as f32 * 0.20) * (0.90 + noise(i + 300) * 0.2);
+            let branches = if quality == VisualQuality::High { 5 } else { 3 };
+            for bough in 0..branches {
+                let angle = bough as f32 * std::f32::consts::TAU / branches as f32
+                    + layer as f32 * 0.71
+                    + i as f32;
+                commands.spawn((
+                    Mesh3d(branch.clone()),
+                    MeshMaterial3d(timber.clone()),
+                    Transform::from_xyz(x, h, z)
+                        .with_rotation(Quat::from_rotation_y(-angle))
+                        .with_scale(Vec3::splat(width)),
+                ));
+                let offset = Vec2::new(angle.cos(), angle.sin()) * width * 0.40;
+                commands.spawn((
+                    Mesh3d(pine.clone()),
+                    MeshMaterial3d(foliage.clone()),
+                    Transform::from_xyz(
+                        x + offset.x,
+                        h + noise(i * 31 + layer * 5 + bough) * 0.16,
+                        z + offset.y,
+                    )
+                    .with_rotation(Quat::from_rotation_y(angle))
+                    .with_scale(Vec3::new(width * 0.86, 0.8, width * 0.72)),
+                ));
+            }
         }
     }
 }
@@ -323,8 +400,10 @@ fn spawn_grass(
 ) {
     let grass = meshes.add(grass_mesh());
     let grass_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.47, 0.53, 0.23),
+        base_color: Color::srgb(0.61, 0.66, 0.43),
         cull_mode: None,
+        double_sided: true,
+        diffuse_transmission: 0.35,
         perceptual_roughness: 1.0,
         ..default()
     });
@@ -334,7 +413,7 @@ fn spawn_grass(
         // Keep house, work sites and the south stockpile approach visually clear.
         let field = crate::farming::FIELD_CENTER;
         if !walkable(Vec2::new(x, z))
-            || (x < -1.0 && z > 0.0)
+            || (x < -5.8 && z > 4.5)
             || ((x - field.x).abs() < 2.1 && (z - field.y).abs() < 1.5)
         {
             continue;
@@ -344,6 +423,7 @@ fn spawn_grass(
             MeshMaterial3d(grass_mat.clone()),
             Transform::from_xyz(x, 0.21, z),
             GrassPatch(noise(i * 3 + 2) * 6.0),
+            SeasonalSurface::Grass,
             bevy::light::NotShadowCaster,
         ));
     }
@@ -368,15 +448,26 @@ fn sun_at(hour: f32) -> (Quat, f32) {
         700.0 + elevation.max(0.0) * 13_000.0,
     )
 }
+#[derive(bevy::ecs::system::SystemParam)]
+struct DaylightEnvironment<'w, 's> {
+    ambient: ResMut<'w, GlobalAmbientLight>,
+    sky: ResMut<'w, ClearColor>,
+    quality: Res<'w, VisualQuality>,
+    fog: Query<'w, 's, &'static mut DistanceFog>,
+}
 fn daylight(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut day: ResMut<Daylight>,
     mut suns: Query<(&mut Transform, &mut DirectionalLight), With<Sun>>,
-    mut ambient: ResMut<GlobalAmbientLight>,
-    mut sky: ResMut<ClearColor>,
-    mut fog: Query<&mut DistanceFog>,
+    environment: DaylightEnvironment,
 ) {
+    let DaylightEnvironment {
+        mut ambient,
+        mut sky,
+        quality,
+        mut fog,
+    } = environment;
     if keys.just_pressed(KeyCode::KeyT) {
         day.running = !day.running;
     }
@@ -384,7 +475,7 @@ fn daylight(
         day.hour = (day.hour + 3.0).rem_euclid(24.0);
     }
     if day.running {
-        day.hour = (day.hour + time.delta_secs() / 30.0).rem_euclid(24.0);
+        day.hour = (day.hour + time.delta_secs() / 150.0).rem_euclid(24.0);
     }
     let elevation = ((day.hour - 6.0) / 24.0 * std::f32::consts::TAU).sin();
     let daylight = ((elevation + 0.15) / 0.4).clamp(0.0, 1.0);
@@ -393,13 +484,28 @@ fn daylight(
     for mut fog in &mut fog {
         fog.color = sky.0;
     }
-    ambient.brightness = 60.0 + daylight * 200.0;
+    let physical = *quality == VisualQuality::High;
+    ambient.brightness = if physical {
+        crate::rendering::solar_frame(day.hour).ambient
+    } else {
+        60.0 + daylight * 200.0
+    };
     let (rotation, illuminance) = sun_at(day.hour);
     for (mut transform, mut light) in &mut suns {
-        transform.rotation = rotation;
-        light.illuminance = illuminance;
-        light.color = if (6.0..9.0).contains(&day.hour) || (16.0..20.0).contains(&day.hour) {
-            Color::srgb(1.0, 0.80, 0.59)
+        transform.rotation = if physical {
+            crate::rendering::solar_frame(day.hour).rotation
+        } else {
+            rotation
+        };
+        light.illuminance = if physical {
+            bevy::light::light_consts::lux::RAW_SUNLIGHT
+        } else {
+            illuminance
+        };
+        light.color = if physical {
+            Color::WHITE
+        } else if (6.0..9.0).contains(&day.hour) || (16.0..20.0).contains(&day.hour) {
+            Color::srgb(1.0, 0.90, 0.77)
         } else {
             Color::srgb(0.91, 0.94, 1.0)
         };
@@ -408,15 +514,7 @@ fn daylight(
 
 // The movement shore follows the actual mesh, with a small dry-land setback.
 fn inside_shore(p: Vec2) -> bool {
-    let mut inside = false;
-    for i in 0..64 {
-        let a = coast_point(i, 0.94);
-        let b = coast_point((i + 1) % 64, 0.94);
-        if (a.z > p.y) != (b.z > p.y) && p.x < (b.x - a.x) * (p.y - a.z) / (b.z - a.z) + a.x {
-            inside = !inside;
-        }
-    }
-    inside
+    crate::landscape::dry(p)
 }
 fn pine_position(i: u32) -> Vec2 {
     Vec2::new(
@@ -426,6 +524,9 @@ fn pine_position(i: u32) -> Vec2 {
 }
 pub fn walkable(p: Vec2) -> bool {
     inside_shore(p)
+        && !crate::homestead::blocks(p)
+        && !crate::landscape::tree_blocks(p)
+        && !crate::landscape::wall_blocks(p)
         && !crate::livestock::fence_blocks(p)
         && !(p.x > -0.10 && p.x < 4.10 && p.y.abs() < 2.85)
         && !(p.x > -8.85 && p.x < -5.15 && p.y > 0.05 && p.y < 1.95)
@@ -454,10 +555,12 @@ mod tests {
     #[test]
     fn coast_and_pine_collision_match_rendered_scenery() {
         assert!(inside_shore(Vec2::ZERO));
-        for i in 0..64 {
-            let outer = coast_point(i, 1.08);
-            assert!(!walkable(Vec2::new(outer.x, outer.z)));
+        for p in [Vec2::new(-18., 13.), Vec2::new(0., 15.), Vec2::new(70., 0.)] {
+            assert!(!walkable(p));
         }
+        assert!(
+            walkable(Vec2::new(0., -20.)) || crate::landscape::tree_blocks(Vec2::new(0., -20.))
+        );
         for i in 0..9 {
             assert!(!walkable(pine_position(i)));
         }
@@ -479,11 +582,136 @@ mod tests {
         for (start, movement) in [
             (Vec2::new(-2.0, 0.0), Vec2::new(10.0, 0.0)),
             (Vec2::new(-7.0, -2.0), Vec2::new(0.0, 8.0)),
-            (Vec2::new(-3.0, 4.0), Vec2::new(-20.0, 0.0)),
+            (Vec2::new(-3.0, 4.0), Vec2::new(-80.0, 0.0)),
         ] {
             let end = slide(start, movement);
             assert!(walkable(end));
             assert!(end.distance(start) < movement.length());
         }
+    }
+}
+
+#[derive(Component)]
+pub(crate) enum SeasonalSurface {
+    Meadow,
+    Grass,
+}
+fn seasonal_palette(
+    settlement: Option<Res<Settlement>>,
+    surfaces: Query<(&SeasonalSurface, &MeshMaterial3d<StandardMaterial>)>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut last: Local<Option<Season>>,
+    mut ground: Option<ResMut<Assets<crate::terrain_material::GroundMaterial>>>,
+) {
+    let Some(settlement) = settlement else {
+        return;
+    };
+    let season = settlement.calendar.season();
+    if *last == Some(season) {
+        return;
+    }
+    let (meadow, grass) = match season {
+        Season::Spring => (Color::srgb(0.39, 0.49, 0.20), Color::srgb(0.47, 0.53, 0.23)),
+        Season::Summer => (Color::srgb(0.44, 0.48, 0.20), Color::srgb(0.56, 0.54, 0.25)),
+        Season::Autumn => (Color::srgb(0.47, 0.38, 0.21), Color::srgb(0.63, 0.46, 0.25)),
+        Season::Winter => (Color::srgb(0.42, 0.44, 0.36), Color::srgb(0.52, 0.51, 0.40)),
+    };
+    for (surface, handle) in &surfaces {
+        if let Some(mut material) = materials.get_mut(&handle.0) {
+            material.base_color = match surface {
+                SeasonalSurface::Meadow => {
+                    let c = meadow.to_srgba();
+                    Color::srgb(
+                        0.80 + c.red * 0.4,
+                        0.80 + c.green * 0.4,
+                        0.80 + c.blue * 0.4,
+                    )
+                }
+                SeasonalSurface::Grass => grass,
+            };
+        }
+    }
+    if let Some(ground) = ground.as_mut() {
+        let c = meadow.to_srgba();
+        let tint = Vec4::new(
+            0.80 + c.red * 0.4,
+            0.80 + c.green * 0.4,
+            0.80 + c.blue * 0.4,
+            1.,
+        );
+        for (_, material) in ground.iter_mut() {
+            material.base.base_color = Color::srgb(tint.x, tint.y, tint.z);
+            material.extension.tint = tint;
+        }
+    }
+    *last = Some(season);
+}
+
+#[cfg(test)]
+mod seasonal_tests {
+    use super::*;
+    #[test]
+    fn seasonal_colors_reuse_existing_meshes_and_materials() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Settlement>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, seasonal_palette);
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(Color::WHITE);
+        let entity = app
+            .world_mut()
+            .spawn((
+                SeasonalSurface::Meadow,
+                MeshMaterial3d(handle.clone()),
+                Transform::from_xyz(1.0, 2.0, 3.0),
+            ))
+            .id();
+        app.update();
+        let spring = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&handle)
+            .unwrap()
+            .base_color;
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .calendar
+            .advance(360.0);
+        app.update();
+        let winter = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&handle)
+            .unwrap()
+            .base_color;
+        assert_ne!(spring, winter);
+        assert_eq!(
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(entity)
+                .unwrap()
+                .0,
+            handle
+        );
+        assert_eq!(
+            app.world().get::<Transform>(entity).unwrap().translation,
+            Vec3::new(1.0, 2.0, 3.0)
+        );
+        assert_eq!(app.world().resource::<Assets<StandardMaterial>>().len(), 1);
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .calendar
+            .advance(120.0);
+        app.update();
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&handle)
+                .unwrap()
+                .base_color,
+            spring
+        );
     }
 }

@@ -6,14 +6,16 @@ pub const HOME_ID: u32 = 1;
 pub const HOME_DELIVERY: Vec2 = Vec2::new(2.0, 3.35);
 pub const PANTRY: Vec2 = Vec2::new(1.4, 3.05);
 pub const RATION_SECONDS: f64 = 40.0;
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Household {
     pub id: u32,
     pub supply_ordered: bool,
     pub started: bool,
     pub food_used: u64,
+    pub fish_used: u64,
     pub missed_rations: u64,
     pub hungry: bool,
+    pub hearth: crate::hearth::Hearth,
     elapsed: f64,
 }
 impl Default for Household {
@@ -23,8 +25,10 @@ impl Default for Household {
             supply_ordered: false,
             started: false,
             food_used: 0,
+            fish_used: 0,
             missed_rations: 0,
             hungry: false,
+            hearth: crate::hearth::Hearth::default(),
             elapsed: 0.0,
         }
     }
@@ -37,12 +41,23 @@ impl Household {
         self.supply_ordered = true;
         true
     }
+    #[cfg(test)]
     pub fn advance(&mut self, seconds: f64, grain: &mut [GrainLocation]) {
+        self.advance_food(seconds, grain, &mut []);
+    }
+    pub fn advance_food(
+        &mut self,
+        seconds: f64,
+        grain: &mut [GrainLocation],
+        fish: &mut [crate::fishing::FishLocation],
+    ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
         if !self.started {
-            if !grain.contains(&GrainLocation::Home(self.id)) {
+            if !grain.contains(&GrainLocation::Home(self.id))
+                && !fish.contains(&crate::fishing::FishLocation::Home(self.id))
+            {
                 return;
             }
             self.started = true;
@@ -58,6 +73,13 @@ impl Household {
             if used < due && *unit == GrainLocation::Home(self.id) {
                 *unit = GrainLocation::Consumed(self.id);
                 used += 1;
+            }
+        }
+        for unit in fish {
+            if used < due && *unit == crate::fishing::FishLocation::Home(self.id) {
+                *unit = crate::fishing::FishLocation::Eaten(self.id);
+                used += 1;
+                self.fish_used = self.fish_used.saturating_add(1);
             }
         }
         self.food_used = self.food_used.saturating_add(used);
@@ -99,7 +121,7 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let wood = materials.add(Color::srgb(0.36, 0.25, 0.14));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
     let home = HouseholdHome(settlement.household.id);
     let name = Name::new(format!("Home {} pantry", home.0));
     commands

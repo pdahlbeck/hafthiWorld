@@ -1,4 +1,4 @@
-//! One finite shore offer: physically deliver wool, then carry paid salt home.
+//! A finite offer per coastal round: deliver wool, then carry paid salt home.
 use crate::{
     livestock::WoolLocation,
     simulation::{STOCKPILE, Settlement, Worker},
@@ -9,14 +9,16 @@ pub const TRADER_POSITION: Vec2 = Vec2::new(-6.3, 4.4);
 pub const TRADE_WORK: Vec2 = Vec2::new(-5.65, 4.4);
 pub const WOOL_PRICE: usize = 2;
 pub const SALT_UNITS: usize = 2;
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaltLocation {
     Offered,
     Paid,
     Carried,
     Stored,
+    AtSalting,
+    Consumed,
 }
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Barter {
     pub ordered: bool,
     pub salt: [SaltLocation; SALT_UNITS],
@@ -101,12 +103,19 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let tunic = materials.add(Color::srgb(0.30, 0.34, 0.43));
-    let skin = materials.add(Color::srgb(0.68, 0.48, 0.34));
-    let leather = materials.add(Color::srgb(0.25, 0.18, 0.12));
+    let tunic = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.30, 0.34, 0.43),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
+    let skin = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.68, 0.48, 0.34),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
     let cloth = materials.add(Color::srgb(0.75, 0.69, 0.51));
     let pale = materials.add(Color::srgb(0.85, 0.83, 0.74));
-    let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
     commands
         .spawn((
             ShoreTrader,
@@ -115,28 +124,16 @@ fn setup(
             Visibility::Inherited,
         ))
         .with_children(|trader| {
-            trader.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(tunic),
-                Transform::from_xyz(0.0, 0.8, 0.0).with_scale(Vec3::new(0.48, 0.85, 0.36)),
-            ));
-            trader.spawn((
-                Mesh3d(meshes.add(Sphere::new(0.19))),
-                MeshMaterial3d(skin),
-                Transform::from_xyz(0.0, 1.42, 0.0),
-            ));
-            trader.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(leather.clone()),
-                Transform::from_xyz(0.0, 0.64, 0.0).with_scale(Vec3::new(0.5, 0.06, 0.38)),
-            ));
-            for x in [-0.13, 0.13] {
-                trader.spawn((
-                    Mesh3d(cube.clone()),
-                    MeshMaterial3d(leather.clone()),
-                    Transform::from_xyz(x, 0.25, 0.0).with_scale(Vec3::new(0.14, 0.5, 0.18)),
-                ));
-            }
+            trader
+                .spawn((
+                    crate::resident::StaticHuman(5),
+                    Mesh3d(meshes.add(crate::art::tunic())),
+                    MeshMaterial3d(tunic.clone()),
+                    Transform::from_xyz(0., 0.7, 0.),
+                ))
+                .with_children(|body| {
+                    crate::art::human_parts(body, &mut meshes, &mut materials, tunic, skin);
+                });
         });
     // A small cloth spread identifies the visitor's stock without a fictional harbour build.
     commands.spawn((
@@ -149,24 +146,37 @@ fn setup(
     for i in 0..SALT_UNITS {
         commands.spawn((
             SaltVisual(i),
+            Name::new(format!("Salt pouch {}", i + 1)),
             Mesh3d(pouch.clone()),
             MeshMaterial3d(pale.clone()),
             Transform::default(),
+            Visibility::Visible,
         ));
     }
 }
 fn sync(
     settlement: Res<Settlement>,
     workers: Query<&Worker>,
-    mut salt: Query<(&SaltVisual, &mut Transform)>,
+    mut salt: Query<(&SaltVisual, &mut Transform, &mut Visibility)>,
 ) {
-    let Ok(worker) = workers.single() else {
-        return;
-    };
-    for (visual, mut transform) in &mut salt {
+    for (visual, mut transform, mut visibility) in &mut salt {
+        if settlement.barter.salt[visual.0] == SaltLocation::Consumed {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
+        *visibility = Visibility::Visible;
         let (p, y) = match settlement.barter.salt[visual.0] {
+            SaltLocation::Consumed => unreachable!(),
+            SaltLocation::AtSalting => (crate::fishing::SALTING_TABLE + Vec2::new(0.45, 0.0), 1.0),
             SaltLocation::Offered | SaltLocation::Paid => (salt_position(visual.0), 0.4),
-            SaltLocation::Carried => (worker.position + Vec2::new(0.3, 0.0), 1.0),
+            SaltLocation::Carried => {
+                let Some(worker) = workers.iter().find(|w| w.carrying_salt == Some(visual.0))
+                else {
+                    *visibility = Visibility::Hidden;
+                    continue;
+                };
+                (worker.position + Vec2::new(0.3, 0.0), 1.0)
+            }
             SaltLocation::Stored => (STOCKPILE + Vec2::new(visual.0 as f32 * 0.45, 1.25), 0.4),
         };
         transform.translation = Vec3::new(p.x, y, p.y);

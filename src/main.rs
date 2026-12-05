@@ -1,13 +1,34 @@
 //! One world and simulation, observed through two camera modes.
+mod art;
+mod art_assets;
+mod calendar;
 mod camera;
+mod character_motion;
+mod cinematic;
+mod coast;
 mod farming;
+mod fishing;
+mod forestry;
+mod hearth;
+mod homestead;
 mod household;
+mod inspection;
+mod landscape;
 mod livestock;
+mod motion;
 mod orders;
 mod performance;
 mod presentation;
+mod rendering;
+mod resident;
+mod session;
+mod shipping;
+mod shore_cycles;
 mod simulation;
+mod surfaces;
+mod terrain_material;
 mod trade;
+mod water;
 mod world;
 use bevy::prelude::*;
 
@@ -53,10 +74,24 @@ fn main() -> AppExit {
             orders::OrdersPlugin,
             presentation::PresentationPlugin,
             farming::FarmingPlugin,
+            fishing::FishingPlugin,
             livestock::LivestockPlugin,
             household::HouseholdPlugin,
+            hearth::HearthPlugin,
             trade::TradePlugin,
             performance::PerformancePlugin,
+            session::SessionPlugin,
+            shipping::ShippingPlugin,
+            inspection::InspectionPlugin,
+        ))
+        .add_plugins((
+            homestead::HomesteadPlugin,
+            resident::ResidentPlugin,
+            rendering::CoastalRendererPlugin,
+            water::WaterPlugin,
+            cinematic::CinematicPlugin,
+            surfaces::SurfacePlugin,
+            terrain_material::GroundPlugin,
         ))
         .run()
 }
