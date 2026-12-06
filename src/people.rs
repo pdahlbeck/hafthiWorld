@@ -1,0 +1,114 @@
+//! Persistent person records, independent of work, cargo and camera entities.
+use std::collections::BTreeMap;
+
+pub type PersonId = u32;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Person {
+    pub name: String,
+    // Year 1 is the first gameplay year. Founding adults were born before it.
+    pub birth_year: i64,
+    pub sibling: Option<PersonId>,
+}
+impl Person {
+    pub fn age(&self, year: u64) -> u64 {
+        // Use a signed wide intermediate: valid starting birth years may precede year 1.
+        (i128::from(year) - i128::from(self.birth_year)).clamp(0, i128::from(u64::MAX)) as u64
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct People(BTreeMap<PersonId, Person>);
+
+impl People {
+    pub fn founder() -> Self {
+        let mut people = Self::default();
+        people.register(1);
+        people
+    }
+
+    pub fn register(&mut self, id: PersonId) {
+        // Name forms are from Pilgårds (G 280). These people, birth years and
+        // their kinship are fictional; no roster entry exists before arrival.
+        let (name, birth_year) = match id {
+            1 => ("Hegbjarn", -34),
+            2 => ("Austain", -25),
+            3 => ("Rodvisl", -30),
+            _ => return,
+        };
+        self.0.entry(id).or_insert_with(|| Person {
+            name: name.into(),
+            birth_year,
+            sibling: None,
+        });
+        if self.0.contains_key(&1) && self.0.contains_key(&3) {
+            self.0.get_mut(&1).unwrap().sibling = Some(3);
+            self.0.get_mut(&3).unwrap().sibling = Some(1);
+        }
+    }
+
+    pub fn get(&self, id: PersonId) -> Option<&Person> {
+        self.0.get(&id)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    // Until births/deaths arrive, there is exactly one record per arrived resident.
+    pub fn valid_for(&self, year: u64, ids: impl Iterator<Item = PersonId>) -> bool {
+        let mut ids: Vec<_> = ids.collect();
+        ids.sort_unstable();
+        self.0.keys().copied().eq(ids)
+            && self.0.iter().all(|(&id, person)| {
+                let name = person.name.trim();
+                !name.is_empty()
+                    && name.chars().count() <= 32
+                    && !name.chars().any(char::is_control)
+                    && i128::from(person.birth_year) <= i128::from(year)
+                    && person.sibling.is_none_or(|other| {
+                        other != id && self.get(other).is_some_and(|p| p.sibling == Some(id))
+                    })
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::{Calendar, YEAR_SECONDS};
+
+    #[test]
+    fn arrival_is_idempotent_and_records_only_real_residents_and_kin() {
+        let mut roster = People::founder();
+        assert_eq!(roster.get(1).unwrap().sibling, None);
+        assert!(roster.get(2).is_none());
+        assert!(roster.get(3).is_none());
+        roster.register(3);
+        assert!(roster.valid_for(1, [1, 3].into_iter()));
+        assert!(roster.get(2).is_none());
+        assert_eq!(roster.get(1).unwrap().sibling, Some(3));
+        assert_eq!(roster.get(3).unwrap().sibling, Some(1));
+        roster.register(2);
+        let same = roster.clone();
+        roster.register(2);
+        roster.register(3);
+        assert_eq!(roster, same);
+        assert_eq!(roster.get(2).unwrap().sibling, None);
+        assert!(!roster.valid_for(1, [1, 2, 2, 3].into_iter()));
+        assert!(!roster.valid_for(1, [1, 2].into_iter()));
+    }
+
+    #[test]
+    fn age_follows_calendar_year_and_not_arrival_or_wall_time() {
+        let mut calendar = Calendar::default();
+        let roster = People::founder();
+        let founder = roster.get(1).unwrap();
+        assert_eq!(founder.age(calendar.year), 35);
+        calendar.advance(YEAR_SECONDS - 1.0);
+        assert_eq!(founder.age(calendar.year), 35);
+        calendar.advance(1.0);
+        assert_eq!(founder.age(calendar.year), 36);
+    }
+}

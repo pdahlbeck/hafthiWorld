@@ -2,6 +2,24 @@
 
 Rust + Bevy 0.20 settlement simulation inspired by Viking Age Gotland. The second scoped milestone from [issue #1](https://github.com/pdahlbeck/hafthiWorld/issues/1) adds a playable resource chain: **order tree felling → carry logs to storage → carry stored timber to a construction site → finish a timber rack**. Strategy and first person observe the same running ECS world. Milestone 3 adds an original procedural coastal visual pass and portable performance instrumentation. The following small slices add a crop/seed loop, a two-sheep fleece chain and a first owned household pantry and a finite shore barter offer, using the same worker and storage. The founder, optional coastal helper, three finite trees and material-backed timber rack remain the same shared simulation in both views. A fresh session is solo; **N** invites the second resident and assigns coastal work, as described below. Earlier smoke tests assume N is omitted.
 
+## Named residents
+
+Press **I** in either view to cycle through the living residents who have arrived.
+In strategy, use the resident buttons (**R1**, **R2**, **R3**) or click a resident.
+The panel displays a persistent ID, name, age, household, known sibling in the
+settlement, job and carried item. If the second farmstead’s resident arrives
+before the coastal worker, I still reaches that resident. Household membership
+is not itself a family relationship.
+
+Ages increase when the simulation calendar enters a new year, not when the
+sunlight or camera changes. Loading a version-one save from before person
+records were added assigns the same authored identities to the residents who
+were already present, without replacing their jobs, cargo or household ties.
+Their names, inspired by [Pilgårds G 280, Boge, dated 950–1000](https://runor.raa.se/inscription?id=7354fa45-142e-48f8-a87d-a4fba19932ac),
+are used for fictional residents, not reconstructions of the people on the stone.
+Ages and kinship are authored; births, deaths, inheritance and reputation are
+not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
+
 ## Faster playtesting
 
 Click **Test speed: 1x / 4x** above the pause/save panel, or press **F7**, to
@@ -81,7 +99,7 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | Tab | Enter first person | Restore the previous strategy view |
 | T / Y | Pause/resume sunlight / advance three hours | Same presentation controls |
 | F2 | Toggle full settlement statistics | Same control, also with mouse released |
-| I | Cycle inspection: home, residents, boat, closed | Same control, also with mouse released |
+| I | Cycle inspection: home, present residents, boat, closed | Same control, also with mouse released |
 | F3 | Hide/show performance panel | Same panel |
 | Space | Pause/resume the settlement | Same control, also with mouse released |
 | F7 / Test speed button | Toggle simulation between 1x and 4x | F7 works while captured; release mouse for the button |

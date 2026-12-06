@@ -42,12 +42,20 @@ impl Default for Inspection {
     }
 }
 impl Inspection {
-    fn cycle(&mut self, helper: bool) {
+    fn cycle(&mut self, live_ids: impl Iterator<Item = u32>) {
         self.subject = match self.subject {
             None => Some(Subject::Home),
-            Some(Subject::Home) => Some(Subject::Resident(1)),
-            Some(Subject::Resident(1)) if helper => Some(Subject::Resident(2)),
-            Some(Subject::Resident(_)) => Some(Subject::Boat),
+            Some(Subject::Home | Subject::Resident(_)) => {
+                let current = match self.subject {
+                    Some(Subject::Resident(id)) => id,
+                    _ => 0,
+                };
+                live_ids
+                    .filter(|&id| id > current)
+                    .min()
+                    .map(Subject::Resident)
+                    .or(Some(Subject::Boat))
+            }
             Some(Subject::Boat | Subject::NewHome | Subject::Timber) => None,
         };
     }
@@ -124,7 +132,7 @@ fn input(
         state.details = !state.details;
     }
     if input.keys.just_pressed(KeyCode::KeyI) {
-        state.cycle(workers.iter().any(|w| w.id == 2));
+        state.cycle(workers.iter().map(|w| w.id));
     }
     if input.rig.mode != CameraMode::Strategy {
         return;
@@ -380,8 +388,22 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let Some(w) = workers.iter().find(|w| w.id == id) else {
                 return "Resident unavailable".into();
             };
+            let person = s.people.get(id);
+            let name = person.map_or("Resident", |p| p.name.as_str());
+            let age =
+                person.map_or_else(|| "unknown".into(), |p| p.age(s.calendar.year).to_string());
+            let sibling = person
+                .and_then(|p| p.sibling)
+                .and_then(|id| s.people.get(id))
+                .map_or("none in settlement", |p| p.name.as_str());
+            let coastal_owner = s
+                .coastal_owner
+                .and_then(|id| s.people.get(id))
+                .map_or("nobody", |p| p.name.as_str());
             format!(
-                "RESIDENT {id}\nRole: {}\nHome: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {}",
+                "{name} (#{})\nAge: {age} | Household: {}\nSibling: {sibling}\nRole: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {coastal_owner}",
+                w.id,
+                w.home_id,
                 if w.role == crate::simulation::WorkerRole::Coastal {
                     "coastal worker"
                 } else if w.home_id == 2 {
@@ -389,11 +411,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 } else {
                     "founder / general work"
                 },
-                w.home_id,
                 job(w.task),
                 cargo(w, s),
-                s.coastal_owner
-                    .map_or("nobody".into(), |id| format!("resident {id}"))
             )
         }
         Subject::Home => {
@@ -482,6 +501,7 @@ fn setup(mut commands: Commands) {
                         ("H2", Some(Subject::NewHome)),
                         ("R1", Some(Subject::Resident(1))),
                         ("R2", Some(Subject::Resident(2))),
+                        ("R3", Some(Subject::Resident(3))),
                         ("Boat", Some(Subject::Boat)),
                         ("Close", None),
                     ] {
@@ -491,7 +511,7 @@ fn setup(mut commands: Commands) {
                             Hovered::default(),
                             InspectButton(subject),
                             Node {
-                                padding: UiRect::axes(px(8), px(5)),
+                                padding: UiRect::axes(px(6), px(5)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgb(0.25, 0.28, 0.23)),
@@ -766,6 +786,35 @@ mod tests {
             .press(MouseButton::Left);
         app.update();
         assert!(app.world().resource::<Inspection>().claimed_click);
+    }
+    #[test]
+    fn both_views_can_reach_resident_three_without_resident_two() {
+        let mut app = app();
+        let mut neighbor = Worker::for_home(2);
+        neighbor.id = 3;
+        app.world_mut().spawn(neighbor);
+        app.world_mut()
+            .resource_mut::<Settlement>()
+            .people
+            .register(3);
+        for mode in [CameraMode::Strategy, CameraMode::FirstPerson] {
+            app.world_mut().resource_mut::<CameraRig>().mode = mode;
+            app.world_mut().resource_mut::<Inspection>().subject = Some(Subject::Home);
+            for subject in [Subject::Resident(1), Subject::Resident(3), Subject::Boat] {
+                key(&mut app, KeyCode::KeyI);
+                assert_eq!(app.world().resource::<Inspection>().subject, Some(subject));
+            }
+        }
+        let world = app.world_mut();
+        let mut query = world.query::<&Worker>();
+        let text = description(
+            Subject::Resident(3),
+            world.resource::<Settlement>(),
+            &query.iter(world).collect::<Vec<_>>(),
+        );
+        assert!(text.contains("Rodvisl (#3)"));
+        assert!(text.contains("Age: 31 | Household: 2"));
+        assert!(text.contains("Sibling: Hegbjarn"));
     }
     #[test]
     fn descriptions_follow_actual_owned_food_and_the_current_cargo_slot() {

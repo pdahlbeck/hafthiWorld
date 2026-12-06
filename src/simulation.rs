@@ -75,6 +75,8 @@ pub struct Settlement {
     pub flock: Flock,
     pub household: Household,
     #[serde(default)]
+    pub people: crate::people::People,
+    #[serde(default)]
     pub homestead: crate::homestead::Homestead,
     pub barter: Barter,
     pub calendar: Calendar,
@@ -97,6 +99,7 @@ impl Default for Settlement {
             farm: Farm::default(),
             flock: Flock::default(),
             household: Household::default(),
+            people: crate::people::People::founder(),
             homestead: crate::homestead::Homestead::default(),
             barter: Barter::default(),
             calendar: Calendar::default(),
@@ -278,7 +281,7 @@ pub enum WorkerRole {
 }
 #[derive(Component, Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Worker {
-    pub id: u32,
+    pub id: crate::people::PersonId,
     pub role: WorkerRole,
     #[serde(with = "crate::session::vector")]
     pub position: Vec2,
@@ -934,6 +937,7 @@ fn invite_helper(mut commands: Commands, mut settlement: ResMut<Settlement>) {
         helper.role = WorkerRole::Coastal;
         helper.position = TRADE_WORK;
         helper.start(Task::FromHome); // Walk the clear shore-to-store approach before taking work.
+        settlement.people.register(helper.id);
         commands.spawn(helper);
         settlement.coastal_assigned = true;
     }
