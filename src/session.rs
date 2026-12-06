@@ -122,6 +122,12 @@ impl Snapshot {
         {
             return Err("The saved session has invalid residents or time.".into());
         }
+        if !s
+            .people
+            .valid_for(s.calendar.year, self.workers.iter().map(|w| w.id))
+        {
+            return Err("The saved session has inconsistent person records.".into());
+        }
         // Every physical carried item must belong to exactly one resident.
         let cargo = [
             (
@@ -200,8 +206,13 @@ impl Snapshot {
         if checksum(file.payload.as_bytes()) != file.checksum {
             return Err("The save file is damaged.".into());
         }
-        let snapshot: Self = serde_json::from_str(&file.payload)
+        let mut snapshot: Self = serde_json::from_str(&file.payload)
             .map_err(|_| "The saved session is unreadable.".to_string())?;
+        if snapshot.settlement.people.is_empty() {
+            for worker in &snapshot.workers {
+                snapshot.settlement.people.register(worker.id);
+            }
+        }
         snapshot.validate()?;
         Ok(snapshot)
     }
@@ -666,6 +677,19 @@ mod tests {
                         .count(),
                     3
                 );
+                // Version-one saves before this slice have no person ledger.
+                let mut old_file: SaveFile = serde_json::from_slice(&encoded).unwrap();
+                let mut old_payload: serde_json::Value =
+                    serde_json::from_str(&old_file.payload).unwrap();
+                old_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("people");
+                old_file.payload = serde_json::to_string(&old_payload).unwrap();
+                old_file.checksum = checksum(old_file.payload.as_bytes());
+                let migrated = Snapshot::decode(&serde_json::to_vec(&old_file).unwrap()).unwrap();
+                assert_eq!(migrated.settlement.people.get(3).unwrap().sibling, Some(1));
+                assert_eq!(migrated.encode().unwrap(), encoded);
                 let mut bad = Snapshot::decode(&encoded).unwrap();
                 bad.settlement.homestead.complete = false;
                 assert!(bad.encode().is_err());
@@ -683,10 +707,9 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("homestead");
-        value["settlement"]
-            .as_object_mut()
-            .unwrap()
-            .remove("forestry");
+        let settlement = value["settlement"].as_object_mut().unwrap();
+        settlement.remove("forestry");
+        settlement.remove("people");
         let payload = serde_json::to_string(&value).unwrap();
         let file = SaveFile {
             version: 1,
@@ -697,6 +720,9 @@ mod tests {
         assert!(!old.settlement.homestead.ordered);
         assert_eq!(old.settlement.homestead.household.id, 2);
         assert_eq!(old.workers.len(), 1);
+        assert!(old.settlement.people.valid_for(1, [1].into_iter()));
+        assert!(old.settlement.people.get(2).is_none());
+        assert!(old.settlement.people.get(3).is_none());
     }
     #[test]
     fn renewed_round_saves_real_cargo_and_regrowth_without_losing_history() {

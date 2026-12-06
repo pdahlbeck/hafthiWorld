@@ -17,6 +17,7 @@ mod landscape;
 mod livestock;
 mod motion;
 mod orders;
+mod people;
 mod performance;
 mod presentation;
 mod rendering;

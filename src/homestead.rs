@@ -303,6 +303,7 @@ pub(crate) fn spawn_resident(mut commands: Commands, mut s: ResMut<Settlement>) 
         let mut w = Worker::for_home(2);
         w.id = 3;
         w.position = DOOR;
+        s.people.register(w.id);
         commands.spawn(w);
         s.homestead.arrived = true;
         s.homestead.household.supply_ordered = true;
