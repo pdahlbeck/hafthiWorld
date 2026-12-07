@@ -13,8 +13,8 @@ pub enum DeedKind {
 impl DeedKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FinishedSecondFarmstead => "Finished the second farmstead",
-            Self::DeliveredSalt => "Brought traded salt to storage",
+            Self::FinishedSecondFarmstead => "Finished farmstead 2",
+            Self::DeliveredSalt => "Delivered traded salt",
         }
     }
 }
