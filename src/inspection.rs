@@ -14,6 +14,7 @@ use bevy::{
     ui_widgets::{Activate, ActivateOnPress, Button},
     window::PrimaryWindow,
 };
+use std::fmt::Write;
 
 const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
@@ -400,7 +401,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .coastal_owner
                 .and_then(|id| s.people.get(id))
                 .map_or("nobody", |p| p.name.as_str());
-            format!(
+            let mut text = format!(
                 "{name} (#{})\nAge: {age} | Household: {}\nSibling: {sibling}\nRole: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {coastal_owner}",
                 w.id,
                 w.home_id,
@@ -413,7 +414,23 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 },
                 job(w.task),
                 cargo(w, s),
-            )
+            );
+            let deeds = person.map_or(&[][..], |p| p.deeds.as_slice());
+            if deeds.is_empty() {
+                text.push_str("\n\nNo deeds recorded yet");
+            } else {
+                let _ = write!(text, "\n\nRecent deeds ({})", deeds.len());
+                for deed in deeds.iter().rev().take(2) {
+                    let _ = write!(
+                        text,
+                        "\nY{} {}: {}",
+                        deed.date.year,
+                        deed.date.season().label(),
+                        deed.kind.label(),
+                    );
+                }
+            }
+            text
         }
         Subject::Home => {
             let id = s.household.id;

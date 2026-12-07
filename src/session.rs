@@ -125,6 +125,7 @@ impl Snapshot {
         if !s
             .people
             .valid_for(s.calendar.year, self.workers.iter().map(|w| w.id))
+            || !s.people.valid_history(s.calendar.date())
         {
             return Err("The saved session has inconsistent person records.".into());
         }
@@ -583,6 +584,38 @@ mod tests {
             game.world().resource::<Session>().fast && game.world().resource::<Session>().paused
         );
     }
+    #[test]
+    fn pre_history_save_does_not_invent_deeds_for_completed_work() {
+        use crate::people::DeedKind;
+        let mut game = app();
+        let mut snap = Snapshot::capture(game.world_mut());
+        snap.settlement.homestead.ordered = true;
+        snap.settlement.homestead.complete = true;
+        snap.settlement.logs[0] = crate::simulation::LogLocation::Homestead;
+        snap.settlement.logs[1] = crate::simulation::LogLocation::Homestead;
+        let old = snap.encode().unwrap(); // Empty histories are absent in the v1 JSON.
+        let restored = Snapshot::decode(&old).unwrap();
+        assert!(restored.settlement.homestead.complete);
+        assert!(restored.settlement.people.get(1).unwrap().deeds.is_empty());
+        snap.settlement.people.record(
+            1,
+            snap.settlement.calendar.date(),
+            DeedKind::FinishedSecondFarmstead,
+        );
+        let data = snap.encode().unwrap();
+        let mut restored = Snapshot::decode(&data).unwrap();
+        assert_eq!(restored.encode().unwrap(), data);
+        restored.settlement.people.record(
+            1,
+            crate::calendar::Date { year: 2, second: 0 },
+            DeedKind::DeliveredSalt,
+        );
+        assert!(
+            restored.encode().is_err(),
+            "save must reject deeds from the future"
+        );
+    }
+
     #[test]
     fn forestry_snapshots_preserve_growth_new_log_ids_and_timber_priority() {
         let mut s = Settlement::default();
