@@ -1,7 +1,28 @@
 //! Persistent person records, independent of work, cargo and camera entities.
+use crate::calendar::Date;
 use std::collections::BTreeMap;
 
 pub type PersonId = u32;
+
+// Shared facts about completed work, not an opinion, title or reputation score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DeedKind {
+    FinishedSecondFarmstead,
+    DeliveredSalt,
+}
+impl DeedKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FinishedSecondFarmstead => "Finished farmstead 2",
+            Self::DeliveredSalt => "Delivered traded salt",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Deed {
+    pub date: Date,
+    pub kind: DeedKind,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Person {
@@ -9,6 +30,8 @@ pub struct Person {
     // Year 1 is the first gameplay year. Founding adults were born before it.
     pub birth_year: i64,
     pub sibling: Option<PersonId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deeds: Vec<Deed>,
 }
 impl Person {
     pub fn age(&self, year: u64) -> u64 {
@@ -41,6 +64,7 @@ impl People {
             name: name.into(),
             birth_year,
             sibling: None,
+            deeds: Vec::new(),
         });
         if self.0.contains_key(&1) && self.0.contains_key(&3) {
             self.0.get_mut(&1).unwrap().sibling = Some(3);
@@ -50,6 +74,25 @@ impl People {
 
     pub fn get(&self, id: PersonId) -> Option<&Person> {
         self.0.get(&id)
+    }
+
+    pub fn record(&mut self, id: PersonId, date: Date, kind: DeedKind) {
+        if let Some(person) = self.0.get_mut(&id) {
+            person.deeds.push(Deed { date, kind });
+        }
+    }
+
+    pub fn valid_history(&self, current: Date) -> bool {
+        self.0.values().all(|person| {
+            person
+                .deeds
+                .iter()
+                .all(|deed| deed.date.valid_through(current))
+                && person
+                    .deeds
+                    .windows(2)
+                    .all(|pair| pair[0].date <= pair[1].date)
+        })
     }
 
     pub fn is_empty(&self) -> bool {

@@ -18,6 +18,30 @@ impl Season {
         }
     }
 }
+/// The simulation date, with second checked against the length of a game year.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct Date {
+    pub year: u64,
+    pub second: u16,
+}
+impl Date {
+    pub fn season(self) -> Season {
+        season_at(self.second.into())
+    }
+    pub fn valid_through(self, current: Self) -> bool {
+        self.year > 0 && f64::from(self.second) < YEAR_SECONDS && self <= current
+    }
+}
+fn season_at(elapsed: f64) -> Season {
+    match (elapsed / SEASON_SECONDS) as u32 {
+        0 => Season::Spring,
+        1 => Season::Summer,
+        2 => Season::Autumn,
+        _ => Season::Winter,
+    }
+}
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Calendar {
     pub year: u64,
@@ -33,11 +57,12 @@ impl Default for Calendar {
 }
 impl Calendar {
     pub fn season(&self) -> Season {
-        match (self.elapsed / SEASON_SECONDS) as u32 {
-            0 => Season::Spring,
-            1 => Season::Summer,
-            2 => Season::Autumn,
-            _ => Season::Winter,
+        season_at(self.elapsed)
+    }
+    pub fn date(&self) -> Date {
+        Date {
+            year: self.year,
+            second: self.elapsed as u16,
         }
     }
     pub fn can_sow(&self) -> bool {

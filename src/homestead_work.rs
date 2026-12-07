@@ -188,8 +188,13 @@ impl Worker {
                 self.house_start(job, Phase::ReturnGate);
             }
             Phase::Assemble => {
-                if s.homestead_timbers() == TIMBER_COST {
+                if !s.homestead.complete && s.homestead_timbers() == TIMBER_COST {
                     s.homestead.complete = true;
+                    s.people.record(
+                        self.id,
+                        s.calendar.date(),
+                        crate::people::DeedKind::FinishedSecondFarmstead,
+                    );
                 }
                 self.house_start(job, Phase::ReturnGate);
             }

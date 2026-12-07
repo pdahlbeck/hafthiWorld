@@ -125,6 +125,7 @@ impl Snapshot {
         if !s
             .people
             .valid_for(s.calendar.year, self.workers.iter().map(|w| w.id))
+            || !s.people.valid_history(s.calendar.date())
         {
             return Err("The saved session has inconsistent person records.".into());
         }
@@ -584,6 +585,38 @@ mod tests {
         );
     }
     #[test]
+    fn pre_history_save_does_not_invent_deeds_for_completed_work() {
+        use crate::people::DeedKind;
+        let mut game = app();
+        let mut snap = Snapshot::capture(game.world_mut());
+        snap.settlement.homestead.ordered = true;
+        snap.settlement.homestead.complete = true;
+        snap.settlement.logs[0] = crate::simulation::LogLocation::Homestead;
+        snap.settlement.logs[1] = crate::simulation::LogLocation::Homestead;
+        let old = snap.encode().unwrap(); // Empty histories are absent in the v1 JSON.
+        let restored = Snapshot::decode(&old).unwrap();
+        assert!(restored.settlement.homestead.complete);
+        assert!(restored.settlement.people.get(1).unwrap().deeds.is_empty());
+        snap.settlement.people.record(
+            1,
+            snap.settlement.calendar.date(),
+            DeedKind::FinishedSecondFarmstead,
+        );
+        let data = snap.encode().unwrap();
+        let mut restored = Snapshot::decode(&data).unwrap();
+        assert_eq!(restored.encode().unwrap(), data);
+        restored.settlement.people.record(
+            1,
+            crate::calendar::Date { year: 2, second: 0 },
+            DeedKind::DeliveredSalt,
+        );
+        assert!(
+            restored.encode().is_err(),
+            "save must reject deeds from the future"
+        );
+    }
+
+    #[test]
     fn forestry_snapshots_preserve_growth_new_log_ids_and_timber_priority() {
         let mut s = Settlement::default();
         let mut w = Worker::default();
@@ -689,7 +722,23 @@ mod tests {
                 old_file.checksum = checksum(old_file.payload.as_bytes());
                 let migrated = Snapshot::decode(&serde_json::to_vec(&old_file).unwrap()).unwrap();
                 assert_eq!(migrated.settlement.people.get(3).unwrap().sibling, Some(1));
-                assert_eq!(migrated.encode().unwrap(), encoded);
+                // The old save carries the same workers and cargo, but cannot
+                // recreate deeds that were never recorded.
+                let migrated_payload = serde_json::to_value(&migrated).unwrap();
+                let mut current_payload =
+                    serde_json::to_value(Snapshot::decode(&encoded).unwrap()).unwrap();
+                for person in current_payload["settlement"]["people"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                {
+                    person.as_object_mut().unwrap().remove("deeds");
+                }
+                // Compare like-for-like typed snapshots, including active cargo and person IDs.
+                assert!(
+                    migrated_payload == current_payload,
+                    "legacy migration differs beyond new deeds"
+                );
                 let mut bad = Snapshot::decode(&encoded).unwrap();
                 bad.settlement.homestead.complete = false;
                 assert!(bad.encode().is_err());

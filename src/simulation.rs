@@ -802,7 +802,13 @@ impl Worker {
                                 .carrying_salt
                                 .take()
                                 .expect("salt delivery requires cargo");
+                            debug_assert_eq!(settlement.barter.salt[salt], SaltLocation::Carried);
                             settlement.barter.salt[salt] = SaltLocation::Stored;
+                            settlement.people.record(
+                                self.id,
+                                settlement.calendar.date(),
+                                crate::people::DeedKind::DeliveredSalt,
+                            );
                             self.start(Task::Idle);
                         }
                         Task::PreparingSeeds => {
@@ -964,6 +970,51 @@ fn simulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn actual_completions_credit_the_worker_once_and_never_credit_orders() {
+        use crate::people::DeedKind::{DeliveredSalt, FinishedSecondFarmstead};
+        let mut s = Settlement::default();
+        let mut worker = Worker::default();
+        s.people.register(2);
+        s.order_homestead();
+        s.barter.request();
+        s.flock.request_shear();
+        s.request_harvest(0);
+        assert!(s.people.get(1).unwrap().deeds.is_empty());
+        // Drive the same completed jobs and transitions as the runtime.
+        for _ in 0..1100 {
+            worker.advance(0.5, &mut s);
+            assert_eq!(
+                s.people
+                    .get(1)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeliveredSalt)
+                    .count(),
+                s.barter.count(SaltLocation::Stored)
+            );
+            assert_eq!(
+                s.people
+                    .get(1)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == FinishedSecondFarmstead)
+                    .count(),
+                usize::from(s.homestead.complete)
+            );
+        }
+        let deeds = &s.people.get(1).unwrap().deeds;
+        assert_eq!(deeds.len(), 3); // One finished house and two physically delivered pouches.
+        assert!(s.people.valid_history(s.calendar.date()));
+        assert!(s.people.get(2).unwrap().deeds.is_empty());
+        let before = deeds.clone();
+        s.order_homestead(); // Invitation is not construction.
+        worker.advance(60., &mut s);
+        assert_eq!(s.people.get(1).unwrap().deeds, before);
+    }
+
     fn assert_balance(s: &Settlement, w: &Worker) {
         assert_eq!(
             s.count(LogLocation::Carried),

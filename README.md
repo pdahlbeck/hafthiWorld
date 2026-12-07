@@ -20,6 +20,17 @@ are used for fictional residents, not reconstructions of the people on the stone
 Ages and kinship are authored; births, deaths, inheritance and reputation are
 not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
 
+## Resident deeds
+
+The resident inspector (**I** in either view) shows the two latest dated deeds
+and a total. A deed belongs to the worker who actually finishes assembling the
+second farmstead or delivers traded salt to storage. Ordering a job, carrying
+a pouch that has not arrived, and inviting someone to the finished farmstead
+do not record deeds. The date comes from the game calendar, not real time.
+Deeds survive saving and loading. Earlier saves without history start with no
+recorded deeds, while in-progress work can record a deed when it finishes.
+This first record of actual work is not a reputation or prestige score.
+
 ## Faster playtesting
 
 Click **Test speed: 1x / 4x** above the pause/save panel, or press **F7**, to
