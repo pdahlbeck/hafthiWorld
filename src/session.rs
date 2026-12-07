@@ -722,7 +722,25 @@ mod tests {
                 old_file.checksum = checksum(old_file.payload.as_bytes());
                 let migrated = Snapshot::decode(&serde_json::to_vec(&old_file).unwrap()).unwrap();
                 assert_eq!(migrated.settlement.people.get(3).unwrap().sibling, Some(1));
-                assert_eq!(migrated.encode().unwrap(), encoded);
+                // The old save carries the same workers and cargo, but cannot
+                // recreate deeds that were never recorded.
+                let mut migrated_payload = serde_json::to_value(&migrated).unwrap();
+                let mut current_payload =
+                    serde_json::to_value(Snapshot::decode(&encoded).unwrap()).unwrap();
+                for person in current_payload["settlement"]["people"]
+                    .as_object_mut()
+                    .unwrap()
+                    .values_mut()
+                {
+                    person.as_object_mut().unwrap().remove("deeds");
+                }
+                // Compare the entire save, including active cargo and person IDs.
+                assert_eq!(migrated_payload, current_payload);
+                migrated_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("people");
+                assert_eq!(migrated_payload, old_payload);
                 let mut bad = Snapshot::decode(&encoded).unwrap();
                 bad.settlement.homestead.complete = false;
                 assert!(bad.encode().is_err());
