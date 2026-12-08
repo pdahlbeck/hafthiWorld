@@ -61,10 +61,16 @@ impl Fishery {
         self.fish.iter().position(|&f| f == location)
     }
     pub fn catch(&mut self, index: usize) -> bool {
+        self.take_catch(index, FishLocation::FreshAtShore)
+    }
+    pub fn catch_aboard(&mut self, index: usize) -> bool {
+        self.take_catch(index, FishLocation::CarriedRaw)
+    }
+    fn take_catch(&mut self, index: usize, destination: FishLocation) -> bool {
         if !self.fishing_ordered || self.fish.get(index) != Some(&FishLocation::Uncaught) {
             return false;
         }
-        self.fish[index] = FishLocation::FreshAtShore;
+        self.fish[index] = destination;
         true
     }
     pub fn salting_salt(&self, salt: &[SaltLocation]) -> Option<usize> {
@@ -109,6 +115,13 @@ pub enum CoastalTask {
     UnloadingExportWool,
     ReturnFromBoat,
     ToFishingSpot,
+    ToFishingPier,
+    BoardFishingBoat,
+    RowOut,
+    FishingAfloat,
+    RowBack,
+    LandCatch,
+    // These two phases are retained so version-one saves can finish old work.
     Fishing,
     LoadingFresh,
     ReturningFresh,
@@ -156,7 +169,9 @@ fn fish_position(location: FishLocation, index: usize, carrier: Vec2) -> (Vec2, 
 pub struct FishingPlugin;
 impl Plugin for FishingPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, sync);
+        app.add_plugins(crate::fishing_boat::FishingBoatPlugin)
+            .add_systems(Startup, setup)
+            .add_systems(Update, sync);
     }
 }
 #[derive(Component)]
@@ -172,7 +187,6 @@ fn setup(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let wood = materials.add(Color::srgb(0.37, 0.25, 0.15));
-    let rope = materials.add(Color::srgb(0.64, 0.58, 0.39));
     let fresh = materials.add(Color::srgb(0.47, 0.63, 0.64));
     let preserved = materials.add(Color::srgb(0.65, 0.48, 0.29));
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
@@ -196,31 +210,6 @@ fn setup(
                 ));
             }
         });
-    // A simple original net frame signals the authored fishing spot, not a reconstructed fishing technology.
-    for x in [-0.5, 0.5] {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(wood.clone()),
-            Transform::from_xyz(FISHING_SPOT.x + x, 0.8, FISHING_SPOT.y + 0.6)
-                .with_scale(Vec3::new(0.06, 1.2, 0.06)),
-        ));
-    }
-    for height in [0.5, 0.8, 1.1] {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(rope.clone()),
-            Transform::from_xyz(FISHING_SPOT.x, height, FISHING_SPOT.y + 0.6)
-                .with_scale(Vec3::new(1.0, 0.02, 0.02)),
-        ));
-    }
-    for x in [-0.3, 0.0, 0.3] {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(rope.clone()),
-            Transform::from_xyz(FISHING_SPOT.x + x, 0.8, FISHING_SPOT.y + 0.6)
-                .with_scale(Vec3::new(0.02, 0.6, 0.02)),
-        ));
-    }
     let body = meshes.add(Sphere::new(1.0).mesh().ico(1).expect("valid fish mesh"));
     let tail = meshes.add(Cone::new(0.65, 0.7));
     for i in 0..FISH_UNITS {
@@ -247,6 +236,7 @@ fn setup(
 fn sync(
     s: Res<Settlement>,
     workers: Query<&Worker>,
+    clock: Res<crate::simulation::SimulationClock>,
     colors: Res<FishColors>,
     mut visuals: Query<(
         &FishVisual,
@@ -262,15 +252,26 @@ fn sync(
             continue;
         }
         *visibility = Visibility::Visible;
-        let (p, y) = fish_position(
-            location,
-            visual.0,
-            workers
-                .iter()
-                .find(|w| w.carrying_fish == Some(visual.0))
-                .map_or(STOCKPILE, |w| w.position),
-        );
-        transform.translation = Vec3::new(p.x, y, p.y);
+        let carrier = workers.iter().find(|w| w.carrying_fish == Some(visual.0));
+        transform.translation =
+            if let Some(w) = carrier.filter(|w| crate::fishing_boat::shipboard(w.task)) {
+                crate::fishing_boat::stowed_catch(w, clock.0)
+            } else {
+                let (p, y) = fish_position(
+                    location,
+                    visual.0,
+                    carrier.map_or(STOCKPILE, |w| w.position),
+                );
+                Vec3::new(
+                    p.x,
+                    if let Some(w) = carrier.filter(|w| crate::fishing_boat::wharf_task(w.task)) {
+                        crate::fishing_boat::worker_height(w, clock.0) + 0.1
+                    } else {
+                        y
+                    },
+                    p.y,
+                )
+            };
         transform.scale = Vec3::new(0.12, 0.07, 0.30);
         let handle = if matches!(
             location,
@@ -371,7 +372,8 @@ mod tests {
                 <= 1
         );
         assert!(
-            crate::world::walkable(w.position),
+            crate::world::walkable(w.position)
+                || crate::fishing_boat::valid_route(w.task, w.position),
             "blocked {:?} at {:?}",
             w.task,
             w.position
@@ -665,6 +667,13 @@ mod tests {
             .collect();
         assert_eq!(fish.len(), FISH_UNITS);
         assert_eq!(salt.len(), SALT_UNITS);
+        let boat = app
+            .world_mut()
+            .query::<(Entity, &Name)>()
+            .iter(app.world())
+            .find_map(|(id, name)| (name.as_str() == "Fishing rowboat").then_some(id))
+            .unwrap();
+        let mut row_in_views = [false; 2];
         let count = app.world().entities().len();
         order_chain(&mut app.world_mut().resource_mut::<Settlement>());
         for frame in 0..6500 {
@@ -672,11 +681,20 @@ mod tests {
                 app.world_mut().resource_mut::<CameraRig>().toggle();
             }
             app.update();
+            let resident = app.world().get::<Worker>(worker).unwrap();
+            if crate::fishing_boat::rowing(resident.task) {
+                let transform = app.world().get::<Transform>(boat).unwrap();
+                assert_eq!(transform.translation.xz(), resident.position);
+                let first_person = app.world().resource::<CameraRig>().mode
+                    == crate::camera::CameraMode::FirstPerson;
+                row_in_views[usize::from(first_person)] = true;
+            }
             balance(
                 app.world().resource::<Settlement>(),
                 app.world().get::<Worker>(worker).unwrap(),
             );
         }
+        assert_eq!(row_in_views, [true; 2]);
         assert_eq!(app.world().resource::<Settlement>().household.fish_used, 4);
         assert_eq!(
             app.world()

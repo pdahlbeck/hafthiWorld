@@ -690,7 +690,8 @@ mod tests {
                 );
                 for worker in &workers {
                     assert!(
-                        crate::world::walkable(worker.position),
+                        crate::world::walkable(worker.position)
+                            || crate::fishing_boat::valid_route(worker.task, worker.position),
                         "{:?} at {:?}",
                         worker.task,
                         worker.position

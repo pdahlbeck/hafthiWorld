@@ -393,6 +393,34 @@ impl Worker {
                 <= 1
     }
 
+    pub fn valid_fishing_boat_snapshot(&self, s: &Settlement) -> bool {
+        use CoastalTask as C;
+        if !crate::fishing_boat::shipboard(self.task) && !crate::fishing_boat::wharf_task(self.task)
+        {
+            return true;
+        }
+        let Some(location) = s.fishery.fish.get(self.target) else {
+            return false;
+        };
+        s.coastal_owner == Some(self.id)
+            && s.fishery.fishing_ordered
+            && crate::fishing_boat::valid_route(self.task, self.position)
+            && match self.task {
+                Task::Coastal(C::RowBack | C::LandCatch) => {
+                    self.carrying_fish == Some(self.target) && *location == FishLocation::CarriedRaw
+                }
+                _ => {
+                    self.carrying.is_none()
+                        && self.carrying_fish.is_none()
+                        && self.carrying_grain.is_none()
+                        && self.carrying_wool.is_none()
+                        && self.carrying_salt.is_none()
+                        && *location == FishLocation::Uncaught
+                        && (self.task != Task::Coastal(C::FishingAfloat) || self.handling <= 8.0)
+                }
+            }
+    }
+
     pub fn for_home(home_id: u32) -> Self {
         Self {
             home_id,
@@ -1164,7 +1192,8 @@ mod tests {
                     <= 1
             );
             assert!(
-                crate::world::walkable(w.position),
+                crate::world::walkable(w.position)
+                    || crate::fishing_boat::valid_route(w.task, w.position),
                 "blocked {:?} at {:?}",
                 w.task,
                 w.position
@@ -1269,7 +1298,7 @@ mod tests {
     #[test]
     fn coastal_handoff_finishes_existing_catch_ingredients_processing_and_meal_transport() {
         for handoff in [
-            CoastalTask::Fishing,
+            CoastalTask::FishingAfloat,
             CoastalTask::ToTableWithRaw,
             CoastalTask::Salting,
             CoastalTask::ToFishHome,

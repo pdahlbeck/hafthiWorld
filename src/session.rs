@@ -118,7 +118,10 @@ impl Snapshot {
                     .any(|w| w.id == 3 && w.home_id == 2 && w.role == WorkerRole::General))
             || s.coastal_owner
                 .is_some_and(|id| !self.workers.iter().any(|w| w.id == id))
-            || self.workers.iter().any(|w| !w.valid_snapshot(s.logs.len()))
+            || self
+                .workers
+                .iter()
+                .any(|w| !w.valid_snapshot(s.logs.len()) || !w.valid_fishing_boat_snapshot(s))
         {
             return Err("The saved session has invalid residents or time.".into());
         }
@@ -481,6 +484,77 @@ mod tests {
     fn bytes(app: &mut App) -> Vec<u8> {
         Snapshot::capture(app.world_mut()).encode().unwrap()
     }
+    #[test]
+    fn rowing_snapshot_preserves_position_and_real_catch_without_duplication() {
+        use crate::fishing::{CoastalTask as C, FishLocation as F};
+        let mut s = Settlement::default();
+        let mut w = Worker::default();
+        assert!(s.fishery.request_fishing());
+        for _ in 0..600 {
+            w.advance(0.125, &mut s);
+            if w.task == Task::Coastal(C::RowBack)
+                && w.position.y < crate::fishing_boat::GROUNDS.y - 0.3
+            {
+                break;
+            }
+        }
+        let original = Snapshot {
+            settlement: s,
+            workers: vec![w],
+            seconds: 60.,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let bytes = original.encode().unwrap();
+        let mut loaded = Snapshot::decode(&bytes).unwrap();
+        assert_eq!(loaded.workers[0].position, original.workers[0].position);
+        assert_eq!(loaded.workers[0].carrying_fish, Some(0));
+        assert_eq!(
+            loaded.settlement.fishery.fish,
+            [F::CarriedRaw, F::Uncaught, F::Uncaught, F::Uncaught]
+        );
+        loaded.workers[0].advance(25., &mut loaded.settlement);
+        assert_eq!(loaded.settlement.fishery.fish[0], F::RawStored);
+        let mut invalid = Snapshot::decode(&bytes).unwrap();
+        invalid.workers[0].position = Vec2::new(0.0, 0.0);
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn a_legacy_shore_catch_resumes_and_new_trips_use_the_boat() {
+        use crate::fishing::{CoastalTask as C, FishLocation as F};
+        let mut s = Settlement::default();
+        s.fishery.request_fishing();
+        s.coastal_owner = Some(1);
+        let mut worker = Worker::default();
+        worker.position = crate::fishing::FISHING_SPOT;
+        worker.task = Task::Coastal(C::Fishing);
+        let legacy = Snapshot {
+            settlement: s,
+            workers: vec![worker],
+            seconds: 12.,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let mut loaded = Snapshot::decode(&legacy.encode().unwrap()).unwrap();
+        loaded.workers[0].advance(8.25, &mut loaded.settlement);
+        assert_eq!(loaded.settlement.fishery.fish[0], F::FreshAtShore);
+        let mut took_boat = false;
+        for _ in 0..400 {
+            let w = &mut loaded.workers[0];
+            w.advance(0.125, &mut loaded.settlement);
+            if w.task == Task::Coastal(C::RowOut) {
+                took_boat = true;
+                break;
+            }
+        }
+        assert!(took_boat);
+        assert_eq!(
+            loaded.settlement.fishery.fish,
+            [F::RawStored, F::Uncaught, F::Uncaught, F::Uncaught]
+        );
+    }
+
     #[test]
     fn four_times_speed_matches_four_normal_steps_and_leaves_camera_time_alone() {
         let mut normal = app();

@@ -3,16 +3,20 @@ use super::{
     HANDLING_SECONDS, HOME_DELIVERY, SPEED, STOCKPILE, SaltLocation, Settlement, Task, Worker,
 };
 use crate::fishing::{BATCH_SIZE, CoastalTask as C, FISHING_SPOT, FishLocation as F, SALTING_WORK};
+use crate::fishing_boat as boat;
 use bevy::prelude::Vec2;
 impl Worker {
     fn coastal_start(&mut self, task: C) {
         self.start(Task::Coastal(task));
     }
     fn coastal_move(&mut self, seconds: &mut f32, goal: Vec2, next: C) {
+        self.coastal_move_at(seconds, goal, next, SPEED);
+    }
+    fn coastal_move_at(&mut self, seconds: &mut f32, goal: Vec2, next: C, speed: f32) {
         let delta = goal - self.position;
-        let travel = delta.length() / SPEED;
+        let travel = delta.length() / speed;
         if *seconds < travel {
-            self.position += delta.normalize_or_zero() * SPEED * *seconds;
+            self.position += delta.normalize_or_zero() * speed * *seconds;
             *seconds = 0.0;
         } else {
             self.position = goal;
@@ -40,7 +44,23 @@ impl Worker {
                 return;
             }
 
-            C::ToFishingSpot => return self.coastal_move(seconds, FISHING_SPOT, C::Fishing),
+            C::ToFishingSpot => return self.coastal_move(seconds, FISHING_SPOT, C::ToFishingPier),
+            C::ToFishingPier => {
+                return self.coastal_move(seconds, boat::PIER_START, C::BoardFishingBoat);
+            }
+            C::BoardFishingBoat => return self.coastal_move(seconds, boat::BERTH, C::RowOut),
+            C::RowOut => {
+                return self.coastal_move_at(
+                    seconds,
+                    boat::GROUNDS,
+                    C::FishingAfloat,
+                    boat::ROW_SPEED,
+                );
+            }
+            C::RowBack => {
+                return self.coastal_move_at(seconds, boat::BERTH, C::LandCatch, boat::ROW_SPEED);
+            }
+            C::LandCatch => return self.coastal_move(seconds, boat::PIER_START, C::ReturningFresh),
             C::ReturningFresh => return self.coastal_move(seconds, STOCKPILE, C::StoringFresh),
             C::ToBrineStore => return self.coastal_move(seconds, STOCKPILE, C::LoadingBrineSalt),
             C::ToTableWithSalt => return self.coastal_move(seconds, SALTING_WORK, C::DepositSalt),
@@ -57,7 +77,7 @@ impl Worker {
             _ => {}
         }
         let duration = match task {
-            C::Fishing => 8.0,
+            C::Fishing | C::FishingAfloat => 8.0,
             C::Salting => 6.0,
             _ => HANDLING_SECONDS,
         };
@@ -81,6 +101,11 @@ impl Worker {
                 let wool = self.carrying_wool.take().expect("outbound wool cargo");
                 s.flock.wool[wool] = crate::livestock::WoolLocation::Aboard;
                 self.coastal_start(C::ReturnFromBoat);
+            }
+            C::FishingAfloat => {
+                assert!(s.fishery.catch_aboard(self.target));
+                self.carrying_fish = Some(self.target);
+                self.coastal_start(C::RowBack);
             }
             C::Fishing => {
                 assert!(s.fishery.catch(self.target));
