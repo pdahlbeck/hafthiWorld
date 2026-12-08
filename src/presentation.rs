@@ -343,7 +343,11 @@ fn sync_worker(
             continue;
         };
         t.rotation = Quat::from_rotation_y(w.facing);
-        t.translation = Vec3::new(w.position.x, 0.9, w.position.y);
+        t.translation = Vec3::new(
+            w.position.x,
+            crate::fishing_boat::worker_height(w, clock.0),
+            w.position.y,
+        );
     }
     let Some(w) = workers.iter().find(|w| w.id == 1) else {
         return;
@@ -996,8 +1000,16 @@ mod tests {
                 .iter(app.world())
                 .map(|(n, t)| (n.as_str().to_owned(), t.translation))
                 .collect();
+            let clock = app.world().resource::<SimulationClock>().0;
+            let crew: Vec<_> = app
+                .world_mut()
+                .query::<&Worker>()
+                .iter(app.world())
+                .cloned()
+                .collect();
             for w in &workers {
-                assert!(crate::world::walkable(w.1));
+                let worker = crew.iter().find(|r| r.id == w.0).unwrap();
+                assert!(crate::world::walkable(w.1) || crate::fishing_boat::valid_route(w.2, w.1));
                 let cargo = [w.3, w.4, w.5, w.6, w.7];
                 assert!(cargo.iter().flatten().count() <= 1);
                 for (kind, slot) in cargo.iter().enumerate() {
@@ -1016,6 +1028,14 @@ mod tests {
                             .expect("persistent cargo visual");
                         let expected = if kind == 0 {
                             Vec3::new(w.1.x, 1.15, w.1.y + 0.32)
+                        } else if kind == 4 && crate::fishing_boat::shipboard(w.2) {
+                            crate::fishing_boat::stowed_catch(worker, clock)
+                        } else if kind == 4 && crate::fishing_boat::wharf_task(w.2) {
+                            Vec3::new(
+                                w.1.x + 0.3,
+                                crate::fishing_boat::worker_height(worker, clock) + 0.1,
+                                w.1.y,
+                            )
                         } else {
                             Vec3::new(w.1.x + 0.3, 1.0, w.1.y)
                         };
@@ -1033,7 +1053,15 @@ mod tests {
                 .iter(app.world())
             {
                 let w = workers.iter().find(|w| w.0 == visual.0).unwrap();
-                assert_eq!(transform.translation, Vec3::new(w.1.x, 0.9, w.1.y));
+                let worker = crew.iter().find(|r| r.id == w.0).unwrap();
+                assert_eq!(
+                    transform.translation,
+                    Vec3::new(
+                        w.1.x,
+                        crate::fishing_boat::worker_height(worker, clock),
+                        w.1.y
+                    )
+                );
             }
             let s = app.world().resource::<Settlement>();
             assert_eq!(

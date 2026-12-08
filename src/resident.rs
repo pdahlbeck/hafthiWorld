@@ -299,7 +299,9 @@ fn clip_for(w: &Worker) -> Clip {
             | Task::Shearing
             | Task::Planting
             | Task::PreparingSeeds => Clip::Work,
-            Task::Coastal(CoastalTask::Salting | CoastalTask::Fishing) => Clip::Table,
+            Task::Coastal(
+                CoastalTask::Salting | CoastalTask::Fishing | CoastalTask::FishingAfloat,
+            ) => Clip::Table,
             _ => Clip::Idle,
         }
     }
@@ -324,7 +326,12 @@ fn drive_graph(
             };
             let sample = memory.update(owner, clip_for(worker), worker.facing, clock.0);
             if let Ok(mut root) = roots.get_mut(character.actor) {
-                root.rotation = Quat::from_rotation_y(sample.heading);
+                root.rotation =
+                    Quat::from_rotation_y(if crate::fishing_boat::shipboard(worker.task) {
+                        crate::fishing_boat::seated_facing(worker.task)
+                    } else {
+                        sample.heading
+                    });
             }
             sample.weights
         } else {
@@ -437,6 +444,7 @@ fn solve_chain(
 }
 fn contact_ik(
     library: Res<Library>,
+    clock: Res<SimulationClock>,
     settlement: Res<Settlement>,
     workers: Query<&Worker>,
     characters: Query<&Character>,
@@ -454,6 +462,52 @@ fn contact_ik(
             continue;
         };
         let rotation = actor.to_scale_rotation_translation().1;
+        if crate::fishing_boat::shipboard(worker.task) {
+            for (i, chain) in character.legs.iter().enumerate() {
+                if let Some(chain) = chain {
+                    let side = if i == 0 { 1. } else { -1. };
+                    let foot = crate::fishing_boat::foot(worker, side, clock.0);
+                    solve_chain(
+                        *chain,
+                        foot,
+                        foot + rotation * Vec3::new(side * 0.10, 0.45, 0.52),
+                        1.,
+                        &mut transforms,
+                        &parents,
+                    );
+                }
+            }
+            if crate::fishing_boat::rowing(worker.task) {
+                for (i, chain) in character.arms.iter().enumerate() {
+                    if let Some(chain) = chain {
+                        let side = if i == 0 { 1. } else { -1. };
+                        let grip = crate::fishing_boat::grip(worker, side, clock.0);
+                        solve_chain(
+                            *chain,
+                            grip,
+                            grip + rotation * Vec3::new(side * 0.35, -0.25, -0.3),
+                            1.,
+                            &mut transforms,
+                            &parents,
+                        );
+                    }
+                }
+            }
+            if worker.task == Task::Coastal(CoastalTask::FishingAfloat)
+                && let Some(chain) = character.arms[1]
+            {
+                let grip = crate::fishing_boat::fishing_hand(worker, clock.0);
+                solve_chain(
+                    chain,
+                    grip,
+                    grip + rotation * Vec3::new(-0.2, -0.3, -0.2),
+                    1.,
+                    &mut transforms,
+                    &parents,
+                );
+            }
+            continue;
+        }
         for (side, chain) in character.legs.iter().enumerate() {
             let Some(chain) = chain else {
                 continue;
@@ -463,7 +517,12 @@ fn contact_ik(
             };
             let position = foot.w_axis.truncate();
             let p = Vec2::new(position.x, position.z);
-            let y = crate::landscape::height(p) + library.foot_height[side];
+            let floor = if crate::fishing_boat::wharf_task(worker.task) {
+                crate::fishing_boat::worker_height(worker, clock.0) - 0.70
+            } else {
+                crate::landscape::height(p)
+            };
+            let y = floor + library.foot_height[side];
             let lift = position.y - y;
             let weight = (1. - ((lift - 0.02) / 0.08).clamp(0., 1.)).clamp(0., 1.);
             solve_chain(

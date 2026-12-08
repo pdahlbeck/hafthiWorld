@@ -114,7 +114,7 @@ fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
         }
         OrderButton::Fish => {
             ui.feedback = if settlement.fishery.request_fishing() {
-                "Fishing ordered: the worker catches and stores up to four real fish at the shore."
+                "Fishing ordered: the worker rows out and brings up to four fish back to storage."
             } else {
                 "Fishing already ordered or this coastal round's four-fish catch is exhausted."
             };
