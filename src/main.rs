@@ -54,6 +54,11 @@ fn main() -> AppExit {
         .insert_resource(options.quality)
         .insert_resource(options)
         .insert_resource(rig)
+        .insert_resource(if benchmark {
+            simulation::Settlement::default()
+        } else {
+            simulation::Settlement::playable()
+        })
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "hafthiWorld — Gotland, c. 900".into(),

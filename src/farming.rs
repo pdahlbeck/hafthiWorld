@@ -108,17 +108,22 @@ impl Farm {
         true
     }
     pub fn seed_candidate(&self) -> Option<usize> {
-        if !self.reserve_ordered
-            || self.harvests == 0
-            || self.seed_saved_this_harvest
-            || self.seeds != SeedLocation::Sown
-        {
+        self.reserve_ordered
+            .then(|| self.available_seed_sack())
+            .flatten()
+    }
+    pub(super) fn available_seed_sack(&self) -> Option<usize> {
+        if self.harvests == 0 || self.seed_saved_this_harvest || self.seeds != SeedLocation::Sown {
             return None;
         }
         self.grain.iter().position(|&g| g == GrainLocation::Stored)
     }
+    #[cfg(test)]
     pub fn save_seed(&mut self, index: usize) -> bool {
-        if self.seed_candidate() != Some(index) {
+        self.reserve_ordered && self.save_committed_seed(index)
+    }
+    pub(super) fn save_committed_seed(&mut self, index: usize) -> bool {
+        if self.available_seed_sack() != Some(index) {
             return false;
         }
         self.grain[index] = GrainLocation::SavedSeed;

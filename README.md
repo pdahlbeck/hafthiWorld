@@ -2,6 +2,20 @@
 
 Rust + Bevy 0.20 settlement simulation inspired by Viking Age Gotland. The second scoped milestone from [issue #1](https://github.com/pdahlbeck/hafthiWorld/issues/1) adds a playable resource chain: **order tree felling → carry logs to storage → carry stored timber to a construction site → finish a timber rack**. Strategy and first person observe the same running ECS world. Milestone 3 adds an original procedural coastal visual pass and portable performance instrumentation. The following small slices add a crop/seed loop, a two-sheep fleece chain and a first owned household pantry and a finite shore barter offer, using the same worker and storage. The founder, optional coastal helper, three finite trees and material-backed timber rack remain the same shared simulation in both views. A fresh session is solo; **N** invites the second resident and assigns coastal work, as described below. Earlier smoke tests assume N is omitted.
 
+## Household routine
+
+In a fresh game, the founder sows when the season allows, reaps ripe crops,
+saves one sack for seed, and carries stored food to an empty pantry. The
+second farmstead also fetches real food once its resident has arrived. These
+are normal worker jobs, not passive production. Already ordered construction,
+forestry, and trading still use their existing routes and priorities.
+
+**F8** toggles the routine in either camera view. Switching it off does not
+cancel work already under way or clear manually placed orders. The setting is
+saved; saves from before the routine was added start in manual mode to
+preserve their planned work. Fishing, shearing and other production still
+require their existing orders in this slice.
+
 ## Named residents
 
 Press **I** in either view to cycle through the living residents who have arrived.
