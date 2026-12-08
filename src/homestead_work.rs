@@ -26,12 +26,14 @@ impl Worker {
         if !s.homestead.arrived {
             return false;
         }
-        let job = if crate::homestead::food(s, 2) == 0 && s.homestead.household.supply_ordered {
+        let job = if crate::homestead::food(s, 2) == 0
+            && s.needs_pantry_delivery(&s.homestead.household)
+        {
             s.farm
                 .grain
                 .iter()
                 .enumerate()
-                .find(|(i, g)| **g == GrainLocation::Stored && s.farm.seed_candidate() != Some(*i))
+                .find(|(i, g)| **g == GrainLocation::Stored && s.wanted_seed_sack() != Some(*i))
                 .map(|(i, _)| (Job::Grain, i))
                 .or_else(|| {
                     s.fishery
@@ -141,7 +143,7 @@ impl Worker {
                     }
                     Job::Grain => {
                         if s.farm.grain[self.target] != GrainLocation::Stored
-                            || s.farm.seed_candidate() == Some(self.target)
+                            || s.wanted_seed_sack() == Some(self.target)
                         {
                             false
                         } else {

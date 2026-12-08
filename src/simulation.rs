@@ -88,6 +88,8 @@ pub struct Settlement {
     pub helper_requested: bool,
     pub coastal_assigned: bool,
     pub coastal_owner: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub household_routine: bool,
 }
 impl Default for Settlement {
     fn default() -> Self {
@@ -109,10 +111,32 @@ impl Default for Settlement {
             helper_requested: false,
             coastal_assigned: false,
             coastal_owner: None,
+            household_routine: false,
         }
     }
 }
 impl Settlement {
+    pub fn playable() -> Self {
+        Self {
+            household_routine: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn wanted_seed_sack(&self) -> Option<usize> {
+        self.farm.seed_candidate().or_else(|| {
+            if self.household_routine {
+                self.farm.available_seed_sack()
+            } else {
+                None
+            }
+        })
+    }
+
+    pub(super) fn needs_pantry_delivery(&self, home: &Household) -> bool {
+        home.supply_ordered
+            || (self.household_routine && crate::homestead::food(self, home.id) == 0)
+    }
     pub fn request_helper(&mut self) -> bool {
         if self.helper_requested {
             return false;
@@ -392,7 +416,7 @@ impl Worker {
     fn choose_coastal_supply(&mut self, s: &mut Settlement) -> bool {
         if self.can_take_coastal(s)
             && s.first_home_food_room()
-            && s.household.supply_ordered
+            && s.needs_pantry_delivery(&s.household)
             && self.home_id == s.household.id
             && let Some(fish) = s.fishery.first(FishLocation::PreservedStored)
         {
@@ -467,12 +491,12 @@ impl Worker {
             self.start(Task::ToFuelStore);
             return true;
         }
-        if let Some(grain) = settlement.farm.seed_candidate() {
+        if let Some(grain) = settlement.wanted_seed_sack() {
             self.target = grain;
             self.start(Task::ToSeedStore);
             return true;
         }
-        if settlement.household.supply_ordered
+        if settlement.needs_pantry_delivery(&settlement.household)
             && settlement.first_home_food_room()
             && self.home_id == settlement.household.id
             && let Some(grain) = settlement
@@ -534,11 +558,26 @@ impl Worker {
         } else if farm.phase == CropPhase::Ripe && farm.harvest_ordered {
             self.farm_job = FarmJob::Reap;
         } else {
-            return self.choose_sheep_task(settlement);
+            return self.choose_sheep_task(settlement) || self.choose_household_field(settlement);
         }
         self.start(Task::ToFarmGateway);
         true
     }
+    fn choose_household_field(&mut self, s: &mut Settlement) -> bool {
+        if !s.household_routine {
+            return false;
+        }
+        if s.farm.request_reap() {
+            self.farm_job = FarmJob::Reap;
+        } else if s.calendar.can_sow() && s.farm.request_sow() {
+            self.farm_job = FarmJob::Sow;
+        } else {
+            return false;
+        }
+        self.start(Task::ToFarmGateway);
+        true
+    }
+
     fn choose_rack(&mut self, s: &Settlement) -> bool {
         if !s.construction.ordered || s.construction.complete {
             return false;
@@ -812,7 +851,7 @@ impl Worker {
                             self.start(Task::Idle);
                         }
                         Task::PreparingSeeds => {
-                            settlement.farm.save_seed(self.target);
+                            settlement.farm.save_committed_seed(self.target);
                             self.start(Task::Idle);
                         }
                         Task::LoadingFood => {
@@ -970,6 +1009,64 @@ fn simulate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fresh_household_works_the_field_and_eats_without_orders() {
+        let mut s = Settlement::playable();
+        let mut worker = Worker::default();
+        for _ in 0..(300 * 16) {
+            worker.advance(1.0 / 16.0, &mut s);
+            if s.household.food_used > 0 && s.farm.harvests >= 2 {
+                break;
+            }
+        }
+        assert!(s.household.food_used > 0);
+        assert!(s.farm.harvests >= 2);
+        assert!(s.farm.seed_batches_saved >= 1);
+        assert!(!s.household.supply_ordered);
+        assert!(!s.farm.reserve_ordered);
+    }
+
+    #[test]
+    fn routine_waits_for_sowing_season_and_preserves_a_manual_timber_order() {
+        let mut s = Settlement::playable();
+        let mut w = Worker::default();
+        s.calendar.advance(360.0);
+        w.advance(1.0, &mut s);
+        assert_eq!(w.task, Task::Idle);
+        assert_eq!(s.farm.phase, CropPhase::Fallow);
+        s.calendar.advance(120.0);
+        assert!(s.request_harvest(0));
+        w.advance(1.0, &mut s);
+        assert_eq!(w.task, Task::ToTree);
+        assert_eq!(s.farm.phase, CropPhase::Fallow);
+    }
+
+    #[test]
+    fn routine_setting_round_trips_and_old_saves_keep_manual_orders() {
+        let mut legacy = Settlement::default();
+        legacy.household.request_supply();
+        let doc = serde_json::to_value(&legacy).unwrap();
+        assert!(doc.get("household_routine").is_none());
+        let restored: Settlement = serde_json::from_value(doc).unwrap();
+        assert!(!restored.household_routine);
+        assert!(restored.household.supply_ordered);
+        let fresh: Settlement =
+            serde_json::from_value(serde_json::to_value(Settlement::playable()).unwrap()).unwrap();
+        assert!(fresh.household_routine);
+    }
+
+    #[test]
+    fn disabling_routine_finishes_committed_sowing_but_starts_no_reaping() {
+        let mut s = Settlement::playable();
+        let mut w = Worker::default();
+        w.advance(0.25, &mut s);
+        assert_eq!(s.farm.phase, CropPhase::SowOrdered);
+        s.household_routine = false;
+        w.advance(95.0, &mut s);
+        assert_eq!(s.farm.phase, CropPhase::Ripe);
+        assert_eq!(w.task, Task::Idle);
+    }
+
     #[test]
     fn actual_completions_credit_the_worker_once_and_never_credit_orders() {
         use crate::people::DeedKind::{DeliveredSalt, FinishedSecondFarmstead};

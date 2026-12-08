@@ -304,6 +304,14 @@ fn issue_orders(
         apply(OrderButton::TimberPriority, &mut ui, &mut settlement);
         input.inspection.subject = Some(crate::inspection::Subject::Timber);
     }
+    if input.keys.just_pressed(KeyCode::F8) {
+        settlement.household_routine = !settlement.household_routine;
+        ui.feedback = if settlement.household_routine {
+            "Household routine on: residents tend the field, save seed and supply empty pantries."
+        } else {
+            "Household routine off: work in progress finishes; new jobs need orders."
+        };
+    }
     if input.keys.just_pressed(KeyCode::KeyG) {
         apply(OrderButton::Homestead, &mut ui, &mut settlement);
         input.inspection.subject = Some(crate::inspection::Subject::NewHome);
