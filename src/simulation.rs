@@ -615,6 +615,7 @@ impl Worker {
         if settlement.forestry.woodland.order == crate::woodland::Order::Gather {
             if settlement.timber_space() < LOGS_PER_TREE || !settlement.harvest_room() {
                 settlement.forestry.woodland.order = crate::woodland::Order::Full;
+                settlement.forestry.woodland.worked.clear();
             } else if let Some((tree, route)) = settlement.forestry.woodland.nearest(self.position)
             {
                 settlement.forestry.woodland.target = Some(tree);
@@ -624,6 +625,7 @@ impl Worker {
                 return true;
             } else {
                 settlement.forestry.woodland.order = crate::woodland::Order::NoRoute;
+                settlement.forestry.woodland.worked.clear();
             }
         }
         let farm = &settlement.farm;

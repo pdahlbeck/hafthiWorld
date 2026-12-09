@@ -7,7 +7,7 @@ use crate::{
 };
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 pub const FIRST_TREE: usize = TREE_POSITIONS.len();
 pub const TIMBER_CAPACITY: usize = 18;
@@ -38,11 +38,17 @@ pub struct Woodland {
     pub target: Option<usize>,
     /// Missing entries are full-grown. A new cut starts at zero.
     cuts: BTreeMap<usize, f64>,
+    /// Spread one assignment across the woods even if its first trees regrow.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub worked: BTreeSet<usize>,
 }
 
 impl Woodland {
     pub fn is_default(&self) -> bool {
-        self.order == Order::Off && self.target.is_none() && self.cuts.is_empty()
+        self.order == Order::Off
+            && self.target.is_none()
+            && self.cuts.is_empty()
+            && self.worked.is_empty()
     }
 
     pub fn growth(&self, index: usize) -> Option<f32> {
@@ -53,6 +59,7 @@ impl Woodland {
 
     pub fn fell(&mut self, index: usize) {
         self.cuts.insert(index, 0.0);
+        self.worked.insert(index);
     }
 
     pub fn advance(&mut self, seconds: f64) {
@@ -69,16 +76,17 @@ impl Woodland {
             };
             index < TREE_COUNT
                 && !self.cuts.contains_key(&index)
+                && !self.worked.contains(&index)
                 && matches!(self.order, Order::Gather | Order::Off)
-        }) && self
-            .cuts
-            .iter()
-            .all(|(&index, &growth)| index < TREE_COUNT && (0.0..GROW_SECONDS).contains(&growth))
+        }) && self.worked.iter().all(|&index| index < TREE_COUNT)
+            && self.cuts.iter().all(|(&index, &growth)| {
+                index < TREE_COUNT && (0.0..GROW_SECONDS).contains(&growth)
+            })
     }
 
     pub fn nearest(&self, start: Vec2) -> Option<(usize, Route)> {
         let mut candidates: Vec<_> = (0..TREE_COUNT)
-            .filter(|i| !self.cuts.contains_key(i))
+            .filter(|i| !self.cuts.contains_key(i) && !self.worked.contains(i))
             .map(|i| (i, tree(i as u32).0))
             .collect();
         candidates.sort_by(|(ai, a), (bi, b)| {

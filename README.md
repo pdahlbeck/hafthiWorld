@@ -18,16 +18,17 @@ require their existing orders in this slice.
 
 ## Standing woodland work
 
-Press **K** once to send the founder to the nearest reachable mature woodland
+Press **Z** once to send the founder to the nearest reachable mature woodland
 trees. The founder fells a visible tree, then hauls its two actual logs home
 one at a time. The order continues without further input. It stops when the
 18-log stockpile cannot accept another full tree; uncollected, carried and
 already committed logs count toward that capacity. The separate cap on live
-timber identities still applies. Press **K** again to stop; felled timber is
+timber identities still applies. Press **Z** again to stop; felled timber is
 still brought in. The timber inspector reports why an order stopped.
 
 Felled trees leave low stumps you can step over in first person. They regrow
-over two growing seasons (winter pauses growth). The three planted plots
+over two growing seasons (winter pauses growth). A single order works outwards
+instead of cutting recently regrown trees again. The three planted plots
 still use **1–3**, **F** and **X**. Building and winter reserves still follow
 **M** priority. The two camera views share tree, stock, route and work state;
 **F5/F9** preserves an underway trip and pauses upon loading. Old saves start
@@ -155,7 +156,7 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | Left click | Select a tree crown/stump, or use the order buttons | Capture mouse after release/focus loss |
 | 1 / 2 / 3 | Select tree | Select tree while mouse is captured |
 | F | Order the selected plot felled | Same order while mouse is captured |
-| K | Start or stop the standing woodland order | Same order while mouse is captured |
+| Z | Start or stop the standing woodland order | Same order while mouse is captured |
 | O / R | Order sowing / reap the ripe field | Same orders while mouse is captured |
 | C | Order both sheep clipped | Same order while mouse is captured |
 | H | Order stored grain or salted fish supplied to the home | Same order while mouse is captured |

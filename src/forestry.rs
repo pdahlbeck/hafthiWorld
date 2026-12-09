@@ -132,6 +132,7 @@ impl Settlement {
     }
     pub fn toggle_woodland(&mut self) -> bool {
         let stand = &mut self.forestry.woodland;
+        stand.worked.clear();
         stand.order = if stand.order == Order::Gather {
             Order::Off
         } else {

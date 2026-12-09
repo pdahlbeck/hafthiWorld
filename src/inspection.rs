@@ -365,7 +365,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
     match subject {
         Subject::Timber => {
             format!(
-                "TIMBER PLANNING\nPriority: {}\nStored {}/{} | unreserved {}\nWoodland: {}\nBuild reserve {} | winter deficit {}\n\nPlot 1: {}\nPlot 2: {}\nPlot 3: {}\n\nK: start/stop woodland\nM: priority | X: plant\nF: harvest a planted plot\nGrowth pauses in winter.",
+                "TIMBER PLANNING\nPriority: {}\nStored {}/{} | unreserved {}\nWoodland: {}\nBuild reserve {} | winter deficit {}\n\nPlot 1: {}\nPlot 2: {}\nPlot 3: {}\n\nZ: start/stop woodland\nM: priority | X: plant\nF: harvest a planted plot\nGrowth pauses in winter.",
                 s.forestry.priority.label(),
                 s.stored(),
                 crate::woodland::TIMBER_CAPACITY,
