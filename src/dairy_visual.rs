@@ -431,3 +431,83 @@ fn sync(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::CameraRig;
+
+    #[test]
+    fn one_vessel_survives_the_trip_and_camera_change() {
+        let mut app = App::new();
+        app.init_resource::<CameraRig>()
+            .init_resource::<SimulationClock>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .insert_resource(Settlement::playable())
+            .add_plugins(DairyVisualPlugin);
+        app.update();
+        let advance = |app: &mut App, seconds: f64, allow: bool| {
+            app.world_mut()
+                .resource_mut::<Settlement>()
+                .dairy
+                .as_mut()
+                .unwrap()
+                .advance(seconds, allow);
+            app.world_mut().resource_mut::<SimulationClock>().0 += seconds;
+            app.update();
+        };
+        let vessel = app
+            .world_mut()
+            .query::<(Entity, &Piece)>()
+            .iter(app.world())
+            .find_map(|(e, p)| matches!(p, Piece::Vessel(0)).then_some(e))
+            .unwrap();
+        let milk_mesh = app
+            .world_mut()
+            .query::<(Entity, &Piece)>()
+            .iter(app.world())
+            .find_map(|(e, p)| matches!(p, Piece::Liquid(0)).then_some(e))
+            .unwrap();
+        assert_eq!(
+            *app.world().get::<Visibility>(vessel).unwrap(),
+            Visibility::Hidden
+        );
+        advance(&mut app, 10., true);
+        let empty = app.world().get::<Transform>(vessel).unwrap().translation;
+        assert_eq!(
+            *app.world().get::<Visibility>(vessel).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(milk_mesh).unwrap(),
+            Visibility::Hidden
+        );
+        advance(&mut app, 22., true);
+        let carry = *app.world().get::<Transform>(vessel).unwrap();
+        assert!(carry.translation.distance(empty) > 5.);
+        assert_eq!(
+            *app.world().get::<Visibility>(milk_mesh).unwrap(),
+            Visibility::Inherited
+        );
+        app.world_mut().resource_mut::<CameraRig>().toggle();
+        app.update();
+        assert_eq!(*app.world().get::<Transform>(vessel).unwrap(), carry);
+        advance(&mut app, 36., false);
+        assert_eq!(
+            app.world()
+                .resource::<Settlement>()
+                .dairy
+                .as_ref()
+                .unwrap()
+                .milk[0],
+            Milk::Pantry(0)
+        );
+        let p = app.world().get::<Transform>(vessel).unwrap().translation;
+        assert!(p.distance(land(SHELF)) < 0.3);
+        assert_eq!(
+            *app.world().get::<Visibility>(milk_mesh).unwrap(),
+            Visibility::Inherited
+        );
+    }
+}

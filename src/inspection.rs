@@ -110,7 +110,7 @@ struct Controls<'w> {
     rig: Res<'w, CameraRig>,
 }
 fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) -> bool {
-    workers.iter().any(|w| w.id == id) || settlement.chore_residents().any(|child| child == id)
+    workers.iter().any(|w| w.id == id) || settlement.chore_residents().any(|member| member == id)
 }
 
 fn input(
@@ -534,7 +534,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 )
             });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\n\nH: supply food | K: supply fuel",
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
                 workers.iter().filter(|w| w.home_id == id).count() + s.chore_residents().count(),
                 s.household
                     .status(grain + fish + eggs + s.dairy.as_ref().map_or(0, |d| d.pantry())),
