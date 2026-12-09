@@ -315,7 +315,8 @@ fn issue_orders(
     if input.keys.just_pressed(KeyCode::F8) {
         settlement.household_routine = !settlement.household_routine;
         ui.feedback = if settlement.household_routine {
-            "Household routine on: residents tend the field, save seed and supply empty pantries."
+            settlement.establish_poultry();
+            "Household routine on: field, pantry and egg-gathering jobs start on their own."
         } else {
             "Household routine off: work in progress finishes; new jobs need orders."
         };

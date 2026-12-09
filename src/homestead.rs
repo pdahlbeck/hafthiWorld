@@ -77,15 +77,23 @@ pub fn fuel(slot: usize) -> Vec3 {
         );
     Vec3::new(p.x, 0.43, p.y)
 }
-pub fn food(s: &Settlement, id: u32) -> usize {
+pub fn delivered_food(s: &Settlement, id: u32) -> usize {
     s.farm.count(GrainLocation::Home(id)) + s.fishery.count(FishLocation::Home(id))
+}
+pub fn food(s: &Settlement, id: u32) -> usize {
+    delivered_food(s, id)
+        + if id == crate::household::HOME_ID {
+            s.poultry.as_ref().map_or(0, |p| p.pantry())
+        } else {
+            0
+        }
 }
 impl Settlement {
     pub fn homestead_timbers(&self) -> usize {
         self.count(LogLocation::Homestead)
     }
     pub fn first_home_food_room(&self) -> bool {
-        !self.homestead.arrived || food(self, 1) == 0
+        !self.homestead.arrived || delivered_food(self, 1) == 0
     }
     pub fn first_home_fuel_limit(&self) -> usize {
         if self.homestead.arrived && self.count(LogLocation::Home(2)) == 0 {

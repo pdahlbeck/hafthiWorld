@@ -13,11 +13,17 @@ pub struct Household {
     pub started: bool,
     pub food_used: u64,
     pub fish_used: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub eggs_used: u64,
     pub missed_rations: u64,
     pub hungry: bool,
     pub hearth: crate::hearth::Hearth,
     elapsed: f64,
 }
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
 impl Default for Household {
     fn default() -> Self {
         Self {
@@ -26,6 +32,7 @@ impl Default for Household {
             started: false,
             food_used: 0,
             fish_used: 0,
+            eggs_used: 0,
             missed_rations: 0,
             hungry: false,
             hearth: crate::hearth::Hearth::default(),
@@ -51,12 +58,22 @@ impl Household {
         grain: &mut [GrainLocation],
         fish: &mut [crate::fishing::FishLocation],
     ) {
+        self.advance_food_with_eggs(seconds, grain, fish, None);
+    }
+    pub fn advance_food_with_eggs(
+        &mut self,
+        seconds: f64,
+        grain: &mut [GrainLocation],
+        fish: &mut [crate::fishing::FishLocation],
+        poultry: Option<&mut crate::poultry::Poultry>,
+    ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
         if !self.started {
             if !grain.contains(&GrainLocation::Home(self.id))
                 && !fish.contains(&crate::fishing::FishLocation::Home(self.id))
+                && !poultry.as_ref().is_some_and(|p| p.pantry() > 0)
             {
                 return;
             }
@@ -81,6 +98,11 @@ impl Household {
                 used += 1;
                 self.fish_used = self.fish_used.saturating_add(1);
             }
+        }
+        if let Some(poultry) = poultry {
+            let eggs = poultry.eat(due - used);
+            used += eggs;
+            self.eggs_used = self.eggs_used.saturating_add(eggs);
         }
         self.food_used = self.food_used.saturating_add(used);
         self.missed_rations = self.missed_rations.saturating_add(due - used);

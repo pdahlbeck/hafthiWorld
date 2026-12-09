@@ -109,6 +109,10 @@ struct Controls<'w> {
     mouse: Res<'w, ButtonInput<MouseButton>>,
     rig: Res<'w, CameraRig>,
 }
+fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) -> bool {
+    workers.iter().any(|w| w.id == id) || settlement.poultry_child().any(|child| child == id)
+}
+
 fn input(
     input: Controls,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -121,7 +125,7 @@ fn input(
     state.claimed_click = false;
     let actions = std::mem::take(&mut pending.0);
     if let Some(Subject::Resident(id)) = state.subject
-        && !workers.iter().any(|w| w.id == id)
+        && !resident_present(id, &settlement, &workers)
     {
         state.subject = Some(Subject::Home);
     }
@@ -133,7 +137,12 @@ fn input(
         state.details = !state.details;
     }
     if input.keys.just_pressed(KeyCode::KeyI) {
-        state.cycle(workers.iter().map(|w| w.id));
+        state.cycle(
+            workers
+                .iter()
+                .map(|w| w.id)
+                .chain(settlement.poultry_child()),
+        );
     }
     if input.rig.mode != CameraMode::Strategy {
         return;
@@ -141,7 +150,7 @@ fn input(
     let has_actions = !actions.is_empty();
     for subject in actions {
         if let Some(Subject::Resident(id)) = subject
-            && !workers.iter().any(|w| w.id == id)
+            && !resident_present(id, &settlement, &workers)
         {
             continue;
         }
@@ -212,6 +221,17 @@ fn pick_subject<'a>(
             Vec3::new(0.4, 0.85, 0.4),
         ) {
             hits.push((Subject::Resident(worker.id), distance));
+        }
+    }
+    if let Some(poultry) = &s.poultry {
+        let p = poultry.child.position;
+        if let Some(distance) = ray_box(
+            origin,
+            direction,
+            Vec3::new(p.x, crate::landscape::height(p) + 0.48, p.y),
+            Vec3::new(0.26, 0.50, 0.26),
+        ) {
+            hits.push((Subject::Resident(crate::poultry::CHILD), distance));
         }
     }
     if let Some(distance) = ray_box(
@@ -394,6 +414,28 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 h.household.hearth.burned
             )
         }
+        Subject::Resident(id) if id == crate::poultry::CHILD => {
+            let (Some(p), Some(person)) = (&s.poultry, s.people.get(id)) else {
+                return "Resident unavailable".into();
+            };
+            let parent = person
+                .parent
+                .and_then(|id| s.people.get(id))
+                .map_or("unknown", |p| &p.name);
+            let held = p
+                .child
+                .egg
+                .filter(|&i| p.eggs[i] == crate::poultry::Egg::Carried);
+            let cargo = held.map_or_else(|| "empty basket".into(), |i| format!("egg #{}", i + 1));
+            format!(
+                "{} (#{id})\nAge: {} | Household: {}\nParent: {parent}\nRole: household child\n\n{}\nCarrying: {cargo}\nEggs brought home: {}",
+                person.name,
+                person.age(s.calendar.year),
+                s.household.id,
+                p.child.phase.label(),
+                p.delivered
+            )
+        }
         Subject::Resident(id) => {
             let Some(w) = workers.iter().find(|w| w.id == id) else {
                 return "Resident unavailable".into();
@@ -445,10 +487,14 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let id = s.household.id;
             let grain = s.farm.count(GrainLocation::Home(id));
             let fish = s.fishery.count(FishLocation::Home(id));
+            let eggs = s.poultry.as_ref().map_or(0, |p| p.pantry());
+            let poultry_text = s.poultry.as_ref().map_or(String::new(), |p| {
+                format!("\nEggs: {eggs} in pantry | {} gathered", p.delivered)
+            });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\n\nH: supply food | K: supply fuel",
-                workers.iter().filter(|w| w.home_id == id).count(),
-                s.household.status(grain + fish),
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\n\nH: supply food | K: supply fuel",
+                workers.iter().filter(|w| w.home_id == id).count() + s.poultry_child().count(),
+                s.household.status(grain + fish + eggs),
                 s.household.food_used,
                 s.household.missed_rations,
                 if s.household.started {
@@ -517,7 +563,7 @@ fn setup(mut commands: Commands) {
                 .spawn((
                     InspectorNavigation,
                     Node {
-                        column_gap: px(6),
+                        column_gap: px(4),
                         ..default()
                     },
                 ))
@@ -528,6 +574,7 @@ fn setup(mut commands: Commands) {
                         ("R1", Some(Subject::Resident(1))),
                         ("R2", Some(Subject::Resident(2))),
                         ("R3", Some(Subject::Resident(3))),
+                        ("R4", Some(Subject::Resident(crate::poultry::CHILD))),
                         ("Boat", Some(Subject::Boat)),
                         ("Close", None),
                     ] {
@@ -537,7 +584,7 @@ fn setup(mut commands: Commands) {
                             Hovered::default(),
                             InspectButton(subject),
                             Node {
-                                padding: UiRect::axes(px(6), px(5)),
+                                padding: UiRect::axes(px(4), px(5)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgb(0.25, 0.28, 0.23)),
@@ -598,12 +645,13 @@ fn refresh(
 
 fn sync_buttons(
     state: Res<Inspection>,
+    s: Res<Settlement>,
     workers: Query<&Worker>,
     mut buttons: Query<(&InspectButton, &Hovered, &mut BackgroundColor)>,
 ) {
     for (button, hovered, mut color) in &mut buttons {
         let absent =
-            matches!(button.0,Some(Subject::Resident(id)) if !workers.iter().any(|w|w.id==id));
+            matches!(button.0,Some(Subject::Resident(id)) if !resident_present(id, &s, &workers));
         color.0 = if absent {
             Color::srgb(0.13, 0.16, 0.15)
         } else if button.0 == state.subject {

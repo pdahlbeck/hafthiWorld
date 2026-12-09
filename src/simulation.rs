@@ -90,6 +90,8 @@ pub struct Settlement {
     pub coastal_owner: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub household_routine: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poultry: Option<crate::poultry::Poultry>,
 }
 impl Default for Settlement {
     fn default() -> Self {
@@ -112,15 +114,30 @@ impl Default for Settlement {
             coastal_assigned: false,
             coastal_owner: None,
             household_routine: false,
+            poultry: None,
         }
     }
 }
 impl Settlement {
     pub fn playable() -> Self {
-        Self {
+        let mut settlement = Self {
             household_routine: true,
             ..Self::default()
+        };
+        settlement.establish_poultry();
+        settlement
+    }
+
+    /// Fresh worlds have poultry. Older saves opt in without rewriting their existing people.
+    pub fn establish_poultry(&mut self) {
+        if self.poultry.is_none() {
+            self.poultry = Some(default());
+            self.people.register_poultry_child(self.calendar.year);
         }
+    }
+
+    pub fn poultry_child(&self) -> impl Iterator<Item = u32> {
+        self.poultry.iter().map(|_| crate::poultry::CHILD)
     }
 
     pub(super) fn wanted_seed_sack(&self) -> Option<usize> {
@@ -135,7 +152,7 @@ impl Settlement {
 
     pub(super) fn needs_pantry_delivery(&self, home: &Household) -> bool {
         home.supply_ordered
-            || (self.household_routine && crate::homestead::food(self, home.id) == 0)
+            || (self.household_routine && crate::homestead::delivered_food(self, home.id) == 0)
     }
     pub fn request_helper(&mut self) -> bool {
         if self.helper_requested {
@@ -168,8 +185,15 @@ impl Settlement {
             );
         }
         self.flock.graze(seconds);
-        self.household
-            .advance_food(seconds, &mut self.farm.grain, &mut self.fishery.fish);
+        if let Some(poultry) = &mut self.poultry {
+            poultry.advance(seconds, self.household_routine);
+        }
+        self.household.advance_food_with_eggs(
+            seconds,
+            &mut self.farm.grain,
+            &mut self.fishery.fish,
+            self.poultry.as_mut(),
+        );
     }
     pub fn count(&self, location: LogLocation) -> usize {
         self.logs.iter().filter(|&&v| v == location).count()
