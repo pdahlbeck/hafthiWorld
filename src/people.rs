@@ -30,6 +30,8 @@ pub struct Person {
     // Year 1 is the first gameplay year. Founding adults were born before it.
     pub birth_year: i64,
     pub sibling: Option<PersonId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<PersonId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deeds: Vec<Deed>,
 }
@@ -52,8 +54,8 @@ impl People {
     }
 
     pub fn register(&mut self, id: PersonId) {
-        // Name forms are from Pilgårds (G 280). These people, birth years and
-        // their kinship are fictional; no roster entry exists before arrival.
+        // Name forms are from Pilgårds (G 280). These people, birth years
+        // and their kinship are fictional; no record exists before arrival.
         let (name, birth_year) = match id {
             1 => ("Hegbjarn", -34),
             2 => ("Austain", -25),
@@ -64,12 +66,26 @@ impl People {
             name: name.into(),
             birth_year,
             sibling: None,
+            parent: None,
             deeds: Vec::new(),
         });
         if self.0.contains_key(&1) && self.0.contains_key(&3) {
             self.0.get_mut(&1).unwrap().sibling = Some(3);
             self.0.get_mut(&3).unwrap().sibling = Some(1);
         }
+    }
+
+    pub fn register_poultry_child(&mut self, year: u64) {
+        // Name form from Tjängvide (G 110), not the historical person on the stone.
+        self.0
+            .entry(crate::poultry::CHILD)
+            .or_insert_with(|| Person {
+                name: "Hjorulf".into(),
+                birth_year: i64::try_from(year).unwrap_or(i64::MAX).saturating_sub(8),
+                sibling: None,
+                parent: Some(1),
+                deeds: Vec::new(),
+            });
     }
 
     pub fn get(&self, id: PersonId) -> Option<&Person> {
@@ -110,6 +126,11 @@ impl People {
                     && name.chars().count() <= 32
                     && !name.chars().any(char::is_control)
                     && i128::from(person.birth_year) <= i128::from(year)
+                    && person.parent == (id == crate::poultry::CHILD).then_some(1)
+                    && person.parent.is_none_or(|parent| {
+                        self.get(parent)
+                            .is_some_and(|p| p.birth_year < person.birth_year)
+                    })
                     && person.sibling.is_none_or(|other| {
                         other != id && self.get(other).is_some_and(|p| p.sibling == Some(id))
                     })

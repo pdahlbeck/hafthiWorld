@@ -20,6 +20,8 @@ mod motion;
 mod orders;
 mod people;
 mod performance;
+mod poultry;
+mod poultry_visual;
 mod presentation;
 mod rendering;
 mod resident;
@@ -93,6 +95,7 @@ fn main() -> AppExit {
             inspection::InspectionPlugin,
         ))
         .add_plugins((
+            poultry_visual::PoultryVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,
             rendering::CoastalRendererPlugin,

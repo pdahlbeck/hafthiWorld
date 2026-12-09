@@ -99,7 +99,11 @@ impl Snapshot {
             || !s.forestry.valid(&s.logs, &s.trees)
             || !s.homestead_valid()
             || s.household.id != 1
-            || s.household.fish_used > s.household.food_used
+            || s.household.fish_used.saturating_add(s.household.eggs_used) > s.household.food_used
+            || s.homestead.household.eggs_used != 0
+            || s.poultry.as_ref().map_or(s.household.eggs_used != 0, |p| {
+                !p.valid(s.household.eggs_used)
+            })
             || self.workers.len()
                 != 1 + usize::from(s.coastal_assigned) + usize::from(s.homestead.arrived)
             || !self
@@ -126,10 +130,10 @@ impl Snapshot {
         {
             return Err("The saved session has invalid residents or time.".into());
         }
-        if !s
-            .people
-            .valid_for(s.calendar.year, self.workers.iter().map(|w| w.id))
-            || !s.people.valid_history(s.calendar.date())
+        if !s.people.valid_for(
+            s.calendar.year,
+            self.workers.iter().map(|w| w.id).chain(s.poultry_child()),
+        ) || !s.people.valid_history(s.calendar.date())
         {
             return Err("The saved session has inconsistent person records.".into());
         }
@@ -688,6 +692,55 @@ mod tests {
         assert!(
             restored.encode().is_err(),
             "save must reject deeds from the future"
+        );
+    }
+
+    #[test]
+    fn poultry_snapshot_preserves_child_position_and_exact_carried_egg() {
+        use crate::poultry::{CHILD, Egg};
+        let mut settlement = Settlement::playable();
+        let mut worker = Worker::default();
+        let mut seconds = 0.0;
+        while seconds < 80.0
+            && !settlement
+                .poultry
+                .as_ref()
+                .unwrap()
+                .eggs
+                .contains(&Egg::Carried)
+        {
+            worker.advance(0.125, &mut settlement);
+            seconds += 0.125;
+        }
+        let p = settlement.poultry.as_ref().unwrap();
+        let id = p.child.egg.expect("collecting a real egg");
+        assert_eq!(p.eggs[id], Egg::Carried);
+        let snapshot = Snapshot {
+            settlement,
+            workers: vec![worker],
+            seconds,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let encoded = snapshot.encode().unwrap();
+        let mut restored = Snapshot::decode(&encoded).unwrap();
+        assert_eq!(restored.encode().unwrap(), encoded);
+        assert_eq!(restored.workers.len(), 1);
+        assert!(restored.settlement.people.get(CHILD).is_some());
+        restored
+            .settlement
+            .poultry
+            .as_mut()
+            .unwrap()
+            .advance(10., false);
+        let p = restored.settlement.poultry.as_ref().unwrap();
+        assert_eq!(p.eggs[id], Egg::Pantry);
+        assert_eq!(p.delivered, 1);
+        assert!(restored.encode().is_ok());
+        restored.settlement.poultry = None;
+        assert!(
+            restored.encode().is_err(),
+            "no phantom child without the corresponding chore state"
         );
     }
 

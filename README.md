@@ -16,6 +16,30 @@ saved; saves from before the routine was added start in manual mode to
 preserve their planned work. Fishing, shearing and other production still
 require their existing orders in this slice.
 
+## Hens and eggs
+
+Start a fresh game and look beside the longhouse, on the field side. Two
+hens walk between feeding patches, peck and settle in individual straw
+nests. When an egg is actually laid, **Hjorulf** goes there on his own,
+picks up that same egg and carries it in a basket to the pantry. The four
+pantry slots fill only from real deliveries; the household can eat the eggs
+after grain and preserved fish. Eggs don't add an adult worker or replace
+the regular grain and fish supply jobs.
+
+**I** cycles to Hjorulf in either view (**R4** or click him in strategy).
+**Space** pauses hen and child movement and the pantry clock together.
+**F5/F9** preserves the flock, egg slots and the child's current chore. Older
+saves load without changing existing people or stock. Turn the household
+routine on with **F8** to introduce the poultry and child to an older save
+(if the routine is already on, turn it off and back on). Switching it off
+stops new collection trips, but a trip already under way finishes.
+
+[Faunal material from Fröjel/Ridanäs](https://www.gotland-fieldschool.com/GwenBakke.pdf#page=39)
+includes chicken remains. [Tjängvide G 110](https://gotlandicpicturestones.se/s/index/item/2052)
+inspired the fictional child's name. His kinship, the division of chores,
+hen colors, nest construction and compressed cycle are game choices rather
+than archaeological reconstructions.
+
 ## Standing woodland work
 
 Press **Z** once to send the founder to the nearest reachable mature woodland
