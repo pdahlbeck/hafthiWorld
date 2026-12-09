@@ -297,6 +297,14 @@ fn issue_orders(
     if input.keys.just_pressed(KeyCode::KeyF) {
         apply(OrderButton::Harvest, &mut ui, &mut settlement);
     }
+    if input.keys.just_pressed(KeyCode::KeyK) {
+        ui.feedback = if settlement.toggle_woodland() {
+            "Woodland order: fell and haul from the nearest reachable woods."
+        } else {
+            "Woodland order stopped. The worker will still haul already felled timber."
+        };
+        input.inspection.subject = Some(crate::inspection::Subject::Timber);
+    }
     if input.keys.just_pressed(KeyCode::KeyX) {
         apply(OrderButton::Plant, &mut ui, &mut settlement);
     }

@@ -182,10 +182,15 @@ impl Settlement {
     }
     pub fn request_harvest(&mut self, tree: usize) -> bool {
         let room = self.harvest_room();
+        let space = self.timber_space();
         let Some(t) = self.trees.get_mut(tree) else {
             return false;
         };
-        if t.ordered || t.felled || (self.forestry.plots[tree].generation > 0 && !room) {
+        if t.ordered
+            || t.felled
+            || space < LOGS_PER_TREE
+            || (self.forestry.plots[tree].generation > 0 && !room)
+        {
             return false;
         }
         t.ordered = true;
@@ -214,6 +219,7 @@ pub enum Task {
     ToCrewRest,
     Idle,
     ToTree,
+    FromWoodland,
     Felling,
     ToLog,
     Loading,
@@ -323,6 +329,8 @@ pub struct Worker {
     target: usize,
     handling: f32,
     building_delivery: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    woodland_route: Option<crate::woodland::Route>,
 }
 impl Default for Worker {
     fn default() -> Self {
@@ -343,6 +351,7 @@ impl Default for Worker {
             target: 0,
             handling: 0.0,
             building_delivery: false,
+            woodland_route: None,
         }
     }
 }
@@ -352,7 +361,8 @@ impl Worker {
             Task::NewHome(crate::homestead::Job::Grain | crate::homestead::Job::Fish, _) => {
                 crate::farming::GRAIN_UNITS
             }
-            Task::ToTree | Task::Felling | Task::ToPlant | Task::Planting => TREE_POSITIONS.len(),
+            Task::ToTree | Task::Felling => TREE_POSITIONS.len() + crate::landscape::TREE_COUNT,
+            Task::ToPlant | Task::Planting => TREE_POSITIONS.len(),
             Task::ToSheep | Task::Shearing => crate::livestock::SHEEP_COUNT,
             Task::LoadingSalt => crate::trade::SALT_UNITS,
             Task::Coastal(
@@ -393,6 +403,24 @@ impl Worker {
                 <= 1
     }
 
+    pub fn valid_woodland_snapshot(&self, s: &Settlement) -> bool {
+        let felling = matches!(self.task, Task::ToTree | Task::Felling)
+            && self.target >= crate::woodland::FIRST_TREE;
+        let requires_route = match self.task {
+            Task::ToTree => felling,
+            Task::FromWoodland => true,
+            Task::ToLog => !self.building_delivery && s.woodland_log(self.target),
+            Task::ToStockpile => self.carrying.is_some_and(|i| s.woodland_log(i)),
+            _ => false,
+        };
+        (felling == (self.id == 1 && s.forestry.woodland.target.is_some()))
+            && (!felling || s.forestry.woodland.target == Some(self.target))
+            && match &self.woodland_route {
+                Some(route) => requires_route && self.id == 1 && route.valid(),
+                None => !requires_route,
+            }
+    }
+
     pub fn valid_fishing_boat_snapshot(&self, s: &Settlement) -> bool {
         use CoastalTask as C;
         if !crate::fishing_boat::shipboard(self.task) && !crate::fishing_boat::wharf_task(self.task)
@@ -430,6 +458,7 @@ impl Worker {
     fn start(&mut self, task: Task) {
         self.task = task;
         self.handling = 0.0;
+        self.woodland_route = None;
     }
     fn can_take_coastal(&self, s: &Settlement) -> bool {
         (!s.coastal_assigned || self.role == WorkerRole::Coastal)
@@ -554,14 +583,23 @@ impl Worker {
         if self.choose_rack(settlement) {
             return true;
         }
-        if let Some(log) = settlement
-            .logs
-            .iter()
-            .position(|&v| v == LogLocation::Ground)
-        {
+        for (log, &location) in settlement.logs.iter().enumerate() {
+            if location != LogLocation::Ground {
+                continue;
+            }
+            let route = if settlement.woodland_log(log) {
+                let goal = settlement.woodland_approach(log);
+                let Some(route) = crate::woodland::Route::plan(self.position, goal) else {
+                    continue;
+                };
+                Some(route)
+            } else {
+                None
+            };
             self.target = log;
             self.building_delivery = false;
             self.start(Task::ToLog);
+            self.woodland_route = route;
             return true;
         }
         if let Some(tree) = settlement.forestry.plots.iter().position(|p| p.ordered) {
@@ -573,6 +611,20 @@ impl Worker {
             self.target = tree;
             self.start(Task::ToTree);
             return true;
+        }
+        if settlement.forestry.woodland.order == crate::woodland::Order::Gather {
+            if settlement.timber_space() < LOGS_PER_TREE || !settlement.harvest_room() {
+                settlement.forestry.woodland.order = crate::woodland::Order::Full;
+            } else if let Some((tree, route)) = settlement.forestry.woodland.nearest(self.position)
+            {
+                settlement.forestry.woodland.target = Some(tree);
+                self.target = tree;
+                self.start(Task::ToTree);
+                self.woodland_route = Some(route);
+                return true;
+            } else {
+                settlement.forestry.woodland.order = crate::woodland::Order::NoRoute;
+            }
         }
         let farm = &settlement.farm;
         if let Some(grain) = farm.grain.iter().position(|&g| g == GrainLocation::Ground) {
@@ -680,6 +732,19 @@ impl Worker {
             return;
         }
         while seconds > 0.0 {
+            if matches!(self.task, Task::ToTree | Task::Felling)
+                && self.target >= crate::woodland::FIRST_TREE
+                && settlement.forestry.woodland.order != crate::woodland::Order::Gather
+            {
+                settlement.forestry.woodland.target = None;
+                if let Some(route) = crate::woodland::Route::plan(self.position, STOCKPILE) {
+                    self.target = 0;
+                    self.start(Task::FromWoodland);
+                    self.woodland_route = Some(route);
+                } else {
+                    self.start(Task::Idle);
+                }
+            }
             match self.task {
                 Task::NewHome(job, phase) => {
                     self.advance_new_home(&mut seconds, settlement, job, phase)
@@ -692,6 +757,7 @@ impl Worker {
                 }
                 Task::ToCrewRest
                 | Task::ToTree
+                | Task::FromWoodland
                 | Task::ToPlant
                 | Task::ToLog
                 | Task::ToStockpile
@@ -717,34 +783,40 @@ impl Worker {
                 | Task::ToFoodStore
                 | Task::ToHome
                 | Task::FromHome => {
-                    let goal = match self.task {
-                        Task::ToCrewRest => COASTAL_REST,
-                        Task::ToTradeStore | Task::FromTrader => STOCKPILE,
-                        Task::ToTrader => TRADE_WORK,
-                        Task::ToSeedStore | Task::ToFoodStore | Task::FromHome => STOCKPILE,
-                        Task::ToFuelStore => STOCKPILE,
-                        Task::ToHome | Task::ToFuelHome => HOME_DELIVERY,
-                        Task::ToPastureGateway | Task::DeliveringWool => STOCKPILE,
-                        Task::ToPastureEdge | Task::FromPastureEdge => FIELD_WORK,
-                        Task::ToPasture | Task::FromPasture => PASTURE_GATE,
-                        Task::ToSheep => {
-                            settlement.flock.sheep[self.target].position + Vec2::new(0.0, 0.75)
+                    let goal = if let Some(goal) =
+                        self.woodland_route.as_ref().and_then(|r| r.next())
+                    {
+                        goal
+                    } else {
+                        match self.task {
+                            Task::ToCrewRest => COASTAL_REST,
+                            Task::ToTradeStore | Task::FromTrader => STOCKPILE,
+                            Task::ToTrader => TRADE_WORK,
+                            Task::ToSeedStore | Task::ToFoodStore | Task::FromHome => STOCKPILE,
+                            Task::ToFuelStore => STOCKPILE,
+                            Task::ToHome | Task::ToFuelHome => HOME_DELIVERY,
+                            Task::ToPastureGateway | Task::DeliveringWool => STOCKPILE,
+                            Task::ToPastureEdge | Task::FromPastureEdge => FIELD_WORK,
+                            Task::ToPasture | Task::FromPasture => PASTURE_GATE,
+                            Task::ToSheep => {
+                                settlement.flock.sheep[self.target].position + Vec2::new(0.0, 0.75)
+                            }
+                            Task::ToWool => settlement.flock.ground[self.target],
+                            Task::ToTree | Task::ToPlant => {
+                                TREE_POSITIONS[self.target] + Vec2::new(0.65, 0.45)
+                            }
+                            Task::ToLog if self.building_delivery => STOCKPILE,
+                            Task::ToLog => settlement.log_ground_position(self.target),
+                            Task::ToStockpile
+                            | Task::ToFarmGateway
+                            | Task::DeliveringGrain
+                            | Task::FromField => STOCKPILE,
+                            Task::ToField if matches!(self.farm_job, FarmJob::Haul) => {
+                                grain_position(self.target)
+                            }
+                            Task::ToField => FIELD_WORK,
+                            _ => BUILD_WORK,
                         }
-                        Task::ToWool => settlement.flock.ground[self.target],
-                        Task::ToTree | Task::ToPlant => {
-                            TREE_POSITIONS[self.target] + Vec2::new(0.65, 0.45)
-                        }
-                        Task::ToLog if self.building_delivery => STOCKPILE,
-                        Task::ToLog => settlement.log_ground_position(self.target),
-                        Task::ToStockpile
-                        | Task::ToFarmGateway
-                        | Task::DeliveringGrain
-                        | Task::FromField => STOCKPILE,
-                        Task::ToField if matches!(self.farm_job, FarmJob::Haul) => {
-                            grain_position(self.target)
-                        }
-                        Task::ToField => FIELD_WORK,
-                        _ => BUILD_WORK,
                     };
                     let delta = goal - self.position;
                     let travel = delta.length() / SPEED;
@@ -754,8 +826,14 @@ impl Worker {
                     }
                     self.position = goal;
                     seconds -= travel;
+                    if let Some(route) = &mut self.woodland_route {
+                        route.arrive();
+                        if route.next().is_some() {
+                            continue;
+                        }
+                    }
                     self.start(match self.task {
-                        Task::ToCrewRest => Task::Idle,
+                        Task::ToCrewRest | Task::FromWoodland => Task::Idle,
                         Task::ToTradeStore => Task::LoadingTradeWool,
                         Task::ToTrader => Task::HandingTradeWool,
                         Task::FromTrader if self.carrying_salt.is_some() => Task::StoringSalt,
@@ -954,7 +1032,18 @@ impl Worker {
                             self.start(Task::Idle);
                         }
                         Task::Felling => {
-                            settlement.fell(self.target);
+                            if self.target < crate::woodland::FIRST_TREE {
+                                settlement.fell(self.target);
+                            } else {
+                                let next_log = settlement.logs.len();
+                                settlement.fell_woodland(self.target);
+                                if settlement.logs.len() > next_log {
+                                    self.target = next_log;
+                                    self.building_delivery = false;
+                                    self.start(Task::Loading);
+                                    continue;
+                                }
+                            }
                             self.start(Task::Idle);
                         }
                         Task::Loading => {
@@ -969,6 +1058,19 @@ impl Worker {
                                 self.start(Task::Idle);
                                 continue;
                             }
+                            let route = if !self.building_delivery
+                                && settlement.woodland_log(self.target)
+                            {
+                                let Some(route) =
+                                    crate::woodland::Route::plan(self.position, STOCKPILE)
+                                else {
+                                    self.start(Task::Idle);
+                                    break;
+                                };
+                                Some(route)
+                            } else {
+                                None
+                            };
                             settlement.logs[self.target] = LogLocation::Carried;
                             self.carrying = Some(self.target);
                             self.start(if self.building_delivery {
@@ -976,6 +1078,7 @@ impl Worker {
                             } else {
                                 Task::ToStockpile
                             });
+                            self.woodland_route = route;
                         }
                         Task::Unloading | Task::Installing => {
                             let log = self

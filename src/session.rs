@@ -118,10 +118,11 @@ impl Snapshot {
                     .any(|w| w.id == 3 && w.home_id == 2 && w.role == WorkerRole::General))
             || s.coastal_owner
                 .is_some_and(|id| !self.workers.iter().any(|w| w.id == id))
-            || self
-                .workers
-                .iter()
-                .any(|w| !w.valid_snapshot(s.logs.len()) || !w.valid_fishing_boat_snapshot(s))
+            || self.workers.iter().any(|w| {
+                !w.valid_snapshot(s.logs.len())
+                    || !w.valid_fishing_boat_snapshot(s)
+                    || !w.valid_woodland_snapshot(s)
+            })
         {
             return Err("The saved session has invalid residents or time.".into());
         }
@@ -688,6 +689,48 @@ mod tests {
             restored.encode().is_err(),
             "save must reject deeds from the future"
         );
+    }
+
+    #[test]
+    fn woodland_snapshot_preserves_route_reserved_tree_and_carried_log() {
+        let mut s = Settlement::default();
+        let mut w = Worker::default();
+        let make = |settlement: &Settlement, worker: &Worker| Snapshot {
+            settlement: settlement.clone(),
+            workers: vec![worker.clone()],
+            seconds: 100.,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        s.toggle_woodland();
+        w.advance(1., &mut s);
+        assert!(s.forestry.woodland.target.is_some());
+        let outbound = make(&s, &w).encode().unwrap();
+        assert_eq!(
+            Snapshot::decode(&outbound).unwrap().encode().unwrap(),
+            outbound
+        );
+        let mut bad = Snapshot::decode(&outbound).unwrap();
+        bad.settlement.forestry.woodland.target = None;
+        assert!(bad.encode().is_err());
+        for _ in 0..1000 {
+            w.advance(0.25, &mut s);
+            if w.carrying.is_some() {
+                break;
+            }
+        }
+        let log = w
+            .carrying
+            .expect("the worker is walking home with real timber");
+        let inbound = make(&s, &w).encode().unwrap();
+        let loaded = Snapshot::decode(&inbound).unwrap();
+        assert_eq!(loaded.encode().unwrap(), inbound);
+        let (mut resumed, mut worker) = (loaded.settlement, loaded.workers[0].clone());
+        resumed.toggle_woodland();
+        worker.advance(100., &mut resumed);
+        assert_eq!(resumed.logs[log], crate::simulation::LogLocation::Stored);
+        assert_eq!(resumed.logs.len(), crate::simulation::TOTAL_LOGS + 2);
+        assert_eq!(resumed.stored(), 2);
     }
 
     #[test]

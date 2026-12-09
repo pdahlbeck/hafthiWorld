@@ -16,6 +16,7 @@ impl Plugin for WorldPlugin {
                     animate_meadow,
                     daylight.in_set(DaylightUpdate),
                     seasonal_palette,
+                    crate::landscape::sync_woodland,
                 ),
             );
     }
@@ -523,27 +524,42 @@ fn pine_position(i: u32) -> Vec2 {
     )
 }
 pub fn walkable(p: Vec2) -> bool {
+    walkable_with(p, None)
+}
+fn walkable_with(p: Vec2, woodland: Option<&crate::woodland::Woodland>) -> bool {
     inside_shore(p)
         && !crate::homestead::blocks(p)
-        && !crate::landscape::tree_blocks(p)
+        && !match woodland {
+            Some(woods) => crate::landscape::tree_blocks_with(p, Some(woods)),
+            None => crate::landscape::tree_blocks(p),
+        }
         && !crate::landscape::wall_blocks(p)
         && !crate::livestock::fence_blocks(p)
         && !(p.x > -0.10 && p.x < 4.10 && p.y.abs() < 2.85)
         && !(p.x > -8.85 && p.x < -5.15 && p.y > 0.05 && p.y < 1.95)
         && !(0..9).any(|i| p.distance_squared(pine_position(i)) < 0.35_f32.powi(2))
 }
+#[cfg(test)]
 pub fn slide(position: Vec2, displacement: Vec2) -> Vec2 {
+    slide_with(position, displacement, None)
+}
+
+pub fn slide_with(
+    position: Vec2,
+    displacement: Vec2,
+    woodland: Option<&crate::woodland::Woodland>,
+) -> Vec2 {
     let mut p = position;
     // Substeps prevent crossing a footprint or shore after a long frame.
     let steps = (displacement.length() / 0.10).ceil().max(1.0) as u32;
     let step = displacement / steps as f32;
     for _ in 0..steps {
         let next = p + Vec2::new(step.x, 0.0);
-        if walkable(next) {
+        if walkable_with(next, woodland) {
             p = next;
         }
         let next = p + Vec2::new(0.0, step.y);
-        if walkable(next) {
+        if walkable_with(next, woodland) {
             p = next;
         }
     }

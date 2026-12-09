@@ -1,5 +1,5 @@
 //! Shared height field, render chunks and original scenic vegetation for the coastal hinterland.
-//! Workers keep their existing level clearing; the observer can walk into the surrounding hills.
+//! The same hinterland trees are navigable and can be harvested in the shared simulation.
 use crate::{coast, performance::VisualQuality, world::noise};
 use bevy::{
     asset::RenderAssetUsages,
@@ -103,7 +103,9 @@ pub fn chunk(origin: Vec2, steps: u32) -> Mesh {
     m.generate_tangents().expect("height field UVs");
     m
 }
-/// Deterministic scenic trees, distinct from the three finite harvestable trees.
+pub const TREE_COUNT: usize = 180;
+
+/// The original woodland positions are stable IDs, separate from the three planted plots.
 pub fn tree(i: u32) -> (Vec2, f32) {
     let p = Vec2::new(
         -53. + noise(i * 5 + 2000) * 106.,
@@ -112,11 +114,59 @@ pub fn tree(i: u32) -> (Vec2, f32) {
     (p, 3.2 + noise(i * 5 + 2002) * 4.5)
 }
 pub fn tree_blocks(p: Vec2) -> bool {
-    (0..180).any(|i| {
-        let (q, h) = tree(i);
-        p.distance_squared(q) < (h * 0.0195 + 0.12).powi(2)
+    tree_blocks_with(p, None)
+}
+
+pub fn tree_blocks_with(p: Vec2, woods: Option<&crate::woodland::Woodland>) -> bool {
+    (0..TREE_COUNT).any(|i| {
+        let (q, h) = tree(i as u32);
+        let growth = woods.and_then(|w| w.growth(i)).unwrap_or(1.0);
+        // A low stump is traversable; larger saplings gain a trunk footprint.
+        growth >= 0.25 && p.distance_squared(q) < (h * growth * 0.0195 + 0.12).powi(2)
     })
 }
+#[derive(Component)]
+pub(crate) struct WoodlandPart {
+    index: usize,
+    crown: bool,
+}
+
+fn trunk_transform(p: Vec2, h: f32, growth: f32) -> Transform {
+    let len = (h * 0.8 * growth).max(0.25);
+    let width = h * 0.15 * growth.max(0.28);
+    Transform::from_xyz(p.x, height(p) + len * 0.5, p.y).with_scale(Vec3::new(width, len, width))
+}
+
+pub(crate) fn sync_woodland(
+    settlement: Res<crate::simulation::Settlement>,
+    mut pieces: Query<(&WoodlandPart, &mut Visibility, &mut Transform)>,
+) {
+    for (part, mut visibility, mut transform) in &mut pieces {
+        let (p, h) = tree(part.index as u32);
+        let growth = settlement
+            .forestry
+            .woodland
+            .growth(part.index)
+            .unwrap_or(1.0);
+        let shown = if part.crown && growth == 0.0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        if *visibility != shown {
+            *visibility = shown;
+        }
+        let desired = if part.crown {
+            Transform::from_xyz(p.x, height(p), p.y).with_scale(Vec3::splat(h * growth))
+        } else {
+            trunk_transform(p, h, growth)
+        };
+        if *transform != desired {
+            *transform = desired;
+        }
+    }
+}
+
 const WALLS: [(Vec2, Vec2); 4] = [
     (Vec2::new(11., -6.), Vec2::new(11., -17.)),
     (Vec2::new(11., -17.), Vec2::new(26., -21.)),
@@ -384,17 +434,17 @@ pub fn spawn(
         }
         pine_crowns.push(meshes.add(merged.expect("pine branch crown")));
     }
-    for i in 0..180 {
-        let (p, h) = tree(i);
+    for i in 0..TREE_COUNT {
+        let (p, h) = tree(i as u32);
         let base = height(p);
         commands.spawn((
             Mesh3d(trunk.clone()),
             MeshMaterial3d(bark.clone()),
-            Transform::from_xyz(p.x, base + h * 0.40, p.y).with_scale(Vec3::new(
-                h * 0.15,
-                h * 0.8,
-                h * 0.15,
-            )),
+            WoodlandPart {
+                index: i,
+                crown: false,
+            },
+            trunk_transform(p, h, 1.0),
         ));
         commands.spawn((
             Mesh3d(if i % 3 == 0 {
@@ -407,6 +457,10 @@ pub fn spawn(
             } else {
                 pine_material.clone()
             }),
+            WoodlandPart {
+                index: i,
+                crown: true,
+            },
             Transform::from_xyz(p.x, base, p.y).with_scale(Vec3::splat(h)),
         ));
     }
