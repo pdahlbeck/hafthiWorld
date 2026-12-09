@@ -92,6 +92,8 @@ pub struct Settlement {
     pub household_routine: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poultry: Option<crate::poultry::Poultry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dairy: Option<crate::dairy::Dairy>,
 }
 impl Default for Settlement {
     fn default() -> Self {
@@ -115,6 +117,7 @@ impl Default for Settlement {
             coastal_owner: None,
             household_routine: false,
             poultry: None,
+            dairy: None,
         }
     }
 }
@@ -124,7 +127,7 @@ impl Settlement {
             household_routine: true,
             ..Self::default()
         };
-        settlement.establish_poultry();
+        settlement.establish_yard();
         settlement
     }
 
@@ -136,8 +139,19 @@ impl Settlement {
         }
     }
 
-    pub fn poultry_child(&self) -> impl Iterator<Item = u32> {
-        self.poultry.iter().map(|_| crate::poultry::CHILD)
+    pub fn establish_yard(&mut self) {
+        self.establish_poultry();
+        if self.dairy.is_none() {
+            self.dairy = Some(default());
+            self.people.register_dairy_resident(self.calendar.year);
+        }
+    }
+
+    pub fn chore_residents(&self) -> impl Iterator<Item = u32> {
+        self.poultry
+            .iter()
+            .map(|_| crate::poultry::CHILD)
+            .chain(self.dairy.iter().map(|_| crate::dairy::MILKER))
     }
 
     pub(super) fn wanted_seed_sack(&self) -> Option<usize> {
@@ -188,11 +202,15 @@ impl Settlement {
         if let Some(poultry) = &mut self.poultry {
             poultry.advance(seconds, self.household_routine);
         }
-        self.household.advance_food_with_eggs(
+        if let Some(dairy) = &mut self.dairy {
+            dairy.advance(seconds, self.household_routine);
+        }
+        self.household.advance_food_with_yard(
             seconds,
             &mut self.farm.grain,
             &mut self.fishery.fish,
             self.poultry.as_mut(),
+            self.dairy.as_mut(),
         );
     }
     pub fn count(&self, location: LogLocation) -> usize {

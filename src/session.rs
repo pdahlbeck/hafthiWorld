@@ -99,8 +99,16 @@ impl Snapshot {
             || !s.forestry.valid(&s.logs, &s.trees)
             || !s.homestead_valid()
             || s.household.id != 1
-            || s.household.fish_used.saturating_add(s.household.eggs_used) > s.household.food_used
+            || s.household
+                .fish_used
+                .saturating_add(s.household.eggs_used)
+                .saturating_add(s.household.milk_used)
+                > s.household.food_used
             || s.homestead.household.eggs_used != 0
+            || s.homestead.household.milk_used != 0
+            || s.dairy.as_ref().map_or(s.household.milk_used != 0, |d| {
+                !d.valid(s.household.milk_used)
+            })
             || s.poultry.as_ref().map_or(s.household.eggs_used != 0, |p| {
                 !p.valid(s.household.eggs_used)
             })
@@ -132,7 +140,7 @@ impl Snapshot {
         }
         if !s.people.valid_for(
             s.calendar.year,
-            self.workers.iter().map(|w| w.id).chain(s.poultry_child()),
+            self.workers.iter().map(|w| w.id).chain(s.chore_residents()),
         ) || !s.people.valid_history(s.calendar.date())
         {
             return Err("The saved session has inconsistent person records.".into());
@@ -693,6 +701,46 @@ mod tests {
             restored.encode().is_err(),
             "save must reject deeds from the future"
         );
+    }
+
+    #[test]
+    fn dairy_snapshot_restores_the_same_bucket_and_cow() {
+        use crate::dairy::{MILKER, Milk};
+        let mut settlement = Settlement::playable();
+        let mut worker = Worker::default();
+        let mut seconds = 0.0;
+        while seconds < 90.0 && settlement.dairy.as_ref().unwrap().produced == 0 {
+            worker.advance(0.125, &mut settlement);
+            seconds += 0.125;
+        }
+        let before = settlement.dairy.as_ref().unwrap();
+        let slot = before.milker.slot.expect("actual dairy job");
+        let cow = before.milker.cow.unwrap();
+        assert_eq!(before.milk[slot], Milk::Carried(cow));
+        let original = Snapshot {
+            settlement,
+            workers: vec![worker],
+            seconds,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let encoded = original.encode().unwrap();
+        let mut restored = Snapshot::decode(&encoded).unwrap();
+        assert_eq!(restored.encode().unwrap(), encoded);
+        assert_eq!(restored.workers.len(), 1);
+        assert!(restored.settlement.people.get(MILKER).is_some());
+        restored
+            .settlement
+            .dairy
+            .as_mut()
+            .unwrap()
+            .advance(50., false);
+        let d = restored.settlement.dairy.as_ref().unwrap();
+        assert_eq!(d.milk[slot], Milk::Pantry(cow));
+        assert_eq!(d.delivered, 1);
+        assert!(restored.encode().is_ok());
+        restored.settlement.dairy = None;
+        assert!(restored.encode().is_err());
     }
 
     #[test]

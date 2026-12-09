@@ -88,6 +88,19 @@ impl People {
             });
     }
 
+    pub fn register_dairy_resident(&mut self, year: u64) {
+        // Name inspired by the later Gotlandic inscription Ardre G 114.
+        self.0
+            .entry(crate::dairy::MILKER)
+            .or_insert_with(|| Person {
+                name: "Eilíkn".into(),
+                birth_year: i64::try_from(year).unwrap_or(i64::MAX).saturating_sub(33),
+                sibling: None,
+                parent: None,
+                deeds: Vec::new(),
+            });
+    }
+
     pub fn get(&self, id: PersonId) -> Option<&Person> {
         self.0.get(&id)
     }

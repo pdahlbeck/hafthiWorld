@@ -188,11 +188,22 @@ fn spawn_farmstead(
         perceptual_roughness: 1.,
         ..crate::coast::material(server, "limestone")
     });
-    commands.spawn((
-        Mesh3d(cube.clone()),
-        MeshMaterial3d(infill),
-        Transform::from_xyz(2., 1.25, 0.).with_scale(Vec3::new(3.5, 2.1, 5.)),
-    ));
+    // Four wall faces rather than a solid building: the front has a real
+    // opening through which the resident can walk. The facade stays in place.
+    for (x, y, z, width, height, depth) in [
+        (0.32, 1.25, 0., 0.14, 2.1, 5.),
+        (3.68, 1.25, 0., 0.14, 2.1, 5.),
+        (2., 1.25, -2.44, 3.5, 2.1, 0.12),
+        (0.89, 1.25, 2.44, 1.28, 2.1, 0.12),
+        (3.11, 1.25, 2.44, 1.28, 2.1, 0.12),
+        (2., 2.10, 2.44, 1.0, 0.40, 0.12),
+    ] {
+        commands.spawn((
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(infill.clone()),
+            Transform::from_xyz(x, y, z).with_scale(Vec3::new(width, height, depth)),
+        ));
+    }
     let foundation = materials.add(crate::coast::material(server, "limestone"));
     for x in [0.27, 3.73] {
         commands.spawn((
@@ -234,11 +245,11 @@ fn spawn_farmstead(
             ));
         }
     }
-    let dark = materials.add(Color::srgb(0.08, 0.07, 0.045));
+    let packed_earth = materials.add(Color::srgb(0.19, 0.14, 0.095));
     commands.spawn((
         Mesh3d(cube.clone()),
-        MeshMaterial3d(dark),
-        Transform::from_xyz(2.0, 0.99, 2.51).with_scale(Vec3::new(0.85, 1.58, 0.02)),
+        MeshMaterial3d(packed_earth),
+        Transform::from_xyz(2.0, 0.22, 0.).with_scale(Vec3::new(3.35, 0.05, 4.93)),
     ));
     // Continuous bowed thatch, an uneven eave fringe and a bound rounded ridge.
     commands.spawn((

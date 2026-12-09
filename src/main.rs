@@ -6,6 +6,8 @@ mod camera;
 mod character_motion;
 mod cinematic;
 mod coast;
+mod dairy;
+mod dairy_visual;
 mod farming;
 mod fishing;
 mod fishing_boat;
@@ -96,6 +98,7 @@ fn main() -> AppExit {
         ))
         .add_plugins((
             poultry_visual::PoultryVisualPlugin,
+            dairy_visual::DairyVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,
             rendering::CoastalRendererPlugin,

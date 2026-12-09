@@ -596,7 +596,7 @@ fn hud(
                 s.calendar.year,
                 s.calendar.season().label(),
                 clock.0,
-                workers.iter().count() + s.poultry_child().count(),
+                workers.iter().count() + s.chore_residents().count(),
                 crate::homestead::food(&s, 1) + crate::homestead::food(&s, 2),
                 s.stored(),
                 orders.selected + 1,
@@ -648,7 +648,7 @@ fn hud(
     for (mut text, mut font) in &mut texts {
         font.font_size = px(14).into();
         *text = Text::new(format!(
-            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | trader {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} | food used {} (fish {}, eggs {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
+            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | trader {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} / milk {} | food used {} (fish {}, eggs {}, milk {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
             clock.0,
             s.calendar.year,
             s.calendar.season().label(),
@@ -726,9 +726,11 @@ fn hud(
             s.farm.count(GrainLocation::Home(s.household.id)),
             s.fishery.count(Fish::Home(s.household.id)),
             s.poultry.as_ref().map_or(0, |p| p.pantry()),
+            s.dairy.as_ref().map_or(0, |p| p.pantry()),
             s.household.food_used,
             s.household.fish_used,
             s.household.eggs_used,
+            s.household.milk_used,
             s.household.missed_rations,
             s.household.next_use(),
             s.household.hearth.status(
