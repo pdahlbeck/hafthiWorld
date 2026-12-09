@@ -143,6 +143,7 @@ fn controls(
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut camera: Query<&mut Transform, With<WorldCamera>>,
     mut exit: MessageWriter<AppExit>,
+    settlement: Option<Res<crate::simulation::Settlement>>,
     ui_buttons: Query<&bevy::picking::hover::Hovered, With<bevy::ui_widgets::Button>>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else {
@@ -201,7 +202,11 @@ fn controls(
                 } else {
                     3.0
                 };
-                rig.position = world::slide(rig.position, movement * dt * speed);
+                rig.position = world::slide_with(
+                    rig.position,
+                    movement * dt * speed,
+                    settlement.as_deref().map(|s| &s.forestry.woodland),
+                );
             }
             _ => {}
         }

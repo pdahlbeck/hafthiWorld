@@ -73,7 +73,7 @@ pub fn worker_height(worker: &Worker, clock: f64) -> f32 {
         let t = ((worker.position.y - PIER_START.y) / (BERTH.y - PIER_START.y)).clamp(0., 1.);
         0.9 - t * 0.51
     } else {
-        0.9
+        0.7 + crate::landscape::height(worker.position)
     }
 }
 

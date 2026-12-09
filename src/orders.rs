@@ -297,6 +297,14 @@ fn issue_orders(
     if input.keys.just_pressed(KeyCode::KeyF) {
         apply(OrderButton::Harvest, &mut ui, &mut settlement);
     }
+    if input.keys.just_pressed(KeyCode::KeyZ) {
+        ui.feedback = if settlement.toggle_woodland() {
+            "Woodland order: fell and haul from the nearest reachable woods."
+        } else {
+            "Woodland order stopped. The worker will still haul already felled timber."
+        };
+        input.inspection.subject = Some(crate::inspection::Subject::Timber);
+    }
     if input.keys.just_pressed(KeyCode::KeyX) {
         apply(OrderButton::Plant, &mut ui, &mut settlement);
     }
@@ -669,6 +677,44 @@ mod tests {
         app.update();
         assert!(!app.world().resource::<Settlement>().trees[1].ordered);
     }
+    #[test]
+    fn woodland_has_its_own_key_and_does_not_order_home_fuel() {
+        let mut app = App::new();
+        app.init_resource::<Settlement>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins(OrdersPlugin);
+        app.world_mut().spawn((
+            Window {
+                focused: true,
+                ..default()
+            },
+            PrimaryWindow,
+        ));
+        let press = |app: &mut App, code| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(code);
+            app.update();
+        };
+        press(&mut app, KeyCode::KeyK);
+        let s = app.world().resource::<Settlement>();
+        assert!(s.household.hearth.ordered);
+        assert_eq!(s.forestry.woodland.order, crate::woodland::Order::Off);
+        press(&mut app, KeyCode::KeyZ);
+        assert_eq!(
+            app.world().resource::<Settlement>().forestry.woodland.order,
+            crate::woodland::Order::Gather
+        );
+        app.world_mut().resource_mut::<CameraRig>().toggle();
+        press(&mut app, KeyCode::KeyZ);
+        assert_eq!(
+            app.world().resource::<Settlement>().forestry.woodland.order,
+            crate::woodland::Order::Off
+        );
+    }
+
     #[test]
     fn keyboard_orders_work_in_both_modes_but_not_after_mouse_release_or_focus_loss() {
         let mut app = App::new();

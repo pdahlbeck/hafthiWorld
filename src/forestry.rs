@@ -1,5 +1,6 @@
 //! Replanting, timed growth and stable physical timber slots. Never recycle spent material.
 use crate::simulation::{LOGS_PER_TREE, LogLocation, Settlement, TOTAL_LOGS, TREE_POSITIONS, Tree};
+use crate::woodland::{FIRST_TREE, Order, TIMBER_CAPACITY, Woodland};
 use bevy::prelude::*;
 pub const GROW_SECONDS: f64 = 2.0 * crate::calendar::SEASON_SECONDS;
 pub const MAX_LOGS: usize = 2048;
@@ -40,6 +41,8 @@ pub struct Forestry {
     pub origins: Vec<usize>,
     pub slots: Vec<usize>,
     pub priority: TimberPriority,
+    #[serde(default, skip_serializing_if = "Woodland::is_default")]
+    pub woodland: Woodland,
 }
 impl Default for Forestry {
     fn default() -> Self {
@@ -48,6 +51,7 @@ impl Default for Forestry {
             origins: (0..TOTAL_LOGS).map(|i| i / LOGS_PER_TREE).collect(),
             slots: (0..TOTAL_LOGS).collect(),
             priority: default(),
+            woodland: default(),
         }
     }
 }
@@ -56,6 +60,7 @@ impl Forestry {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
+        self.woodland.advance(seconds);
         for (plot, tree) in self.plots.iter_mut().zip(trees) {
             if plot.growing {
                 plot.growth = (plot.growth + seconds).min(GROW_SECONDS);
@@ -74,7 +79,14 @@ impl Forestry {
             && logs.len().is_multiple_of(LOGS_PER_TREE)
             && self.origins.len() == logs.len()
             && self.slots.len() == logs.len()
-            && self.origins.iter().all(|&i| i < 3)
+            && self.woodland.valid()
+            && self.origins.iter().enumerate().all(|(log, &i)| {
+                if log < TOTAL_LOGS {
+                    i == log / LOGS_PER_TREE
+                } else {
+                    i < FIRST_TREE + crate::landscape::TREE_COUNT
+                }
+            })
             && self.slots.iter().all(|&i| i < MAX_LOGS)
             && self.plots.iter().zip(trees).all(|(p, t)| {
                 p.growth.is_finite()
@@ -92,7 +104,8 @@ impl Settlement {
             .enumerate()
             .filter(|(i, t)| t.ordered && !t.felled && self.forestry.plots[*i].generation > 0)
             .count()
-            * LOGS_PER_TREE;
+            * LOGS_PER_TREE
+            + self.forestry.woodland.target.map_or(0, |_| LOGS_PER_TREE);
         let live = self
             .logs
             .iter()
@@ -108,6 +121,48 @@ impl Settlement {
             .count();
         self.logs.len() + pending + LOGS_PER_TREE <= MAX_LOGS
             && live + pending + LOGS_PER_TREE <= LIVE_LOG_LIMIT
+    }
+    pub fn timber_space(&self) -> usize {
+        let pending_plots = self.trees.iter().filter(|t| t.ordered && !t.felled).count();
+        let pending_woods = usize::from(self.forestry.woodland.target.is_some());
+        // Carried building/fuel timber temporarily reserves its old place as well.
+        let in_flow =
+            self.count(LogLocation::Ground) + self.count(LogLocation::Carried) + self.stored();
+        TIMBER_CAPACITY.saturating_sub(in_flow + (pending_plots + pending_woods) * LOGS_PER_TREE)
+    }
+    pub fn toggle_woodland(&mut self) -> bool {
+        let stand = &mut self.forestry.woodland;
+        stand.worked.clear();
+        stand.order = if stand.order == Order::Gather {
+            Order::Off
+        } else {
+            Order::Gather
+        };
+        stand.order == Order::Gather
+    }
+    pub fn fell_woodland(&mut self, tree: usize) {
+        let stand = &mut self.forestry.woodland;
+        if stand.target != Some(tree) {
+            return;
+        }
+        stand.target = None;
+        if stand.order == Order::Gather {
+            stand.fell(tree - FIRST_TREE);
+            for _ in 0..LOGS_PER_TREE {
+                self.logs.push(LogLocation::Ground);
+                self.forestry.origins.push(tree);
+                self.forestry.slots.push(0);
+            }
+        }
+    }
+    pub fn woodland_approach(&self, log: usize) -> Vec2 {
+        crate::woodland::approach(self.forestry.origins[log] - FIRST_TREE)
+    }
+    pub fn woodland_log(&self, log: usize) -> bool {
+        self.forestry
+            .origins
+            .get(log)
+            .is_some_and(|&i| i >= FIRST_TREE)
     }
     pub fn plot_status(&self, i: usize) -> String {
         let p = &self.forestry.plots[i];
@@ -176,8 +231,15 @@ impl Settlement {
         if i < TOTAL_LOGS {
             return crate::simulation::ground_log_position(i);
         }
-        TREE_POSITIONS[self.forestry.origins[i]]
-            + Vec2::new((i % LOGS_PER_TREE) as f32 * 0.45 - 0.225, 0.5)
+        let origin = self.forestry.origins[i];
+        let offset = (i % LOGS_PER_TREE) as f32 * 0.45 - 0.225;
+        if origin < FIRST_TREE {
+            TREE_POSITIONS[origin] + Vec2::new(offset, 0.5)
+        } else {
+            let p = crate::landscape::tree((origin - FIRST_TREE) as u32).0;
+            let near = (crate::simulation::STOCKPILE - p).normalize_or_zero();
+            p + near * 0.85 + near.perp() * offset
+        }
     }
     /// A slot changes only when actual transport unloads it. Other log piles do
     /// not slide or reorder just because another item was picked up or burned.
@@ -247,6 +309,11 @@ mod tests {
         s.forestry.origins = (0..LIVE_LOG_LIMIT).map(|i| i % 3).collect();
         s.forestry.slots = (0..LIVE_LOG_LIMIT).collect();
         s.forestry.plots[0].generation = 1;
+        // A mature reserve in the plots counts against the live-ID limit,
+        // but occupies no physical warehouse space.
+        s.logs[..6].fill(LogLocation::InTree);
+        s.logs[6..8].fill(LogLocation::InTree);
+        assert!(s.timber_space() >= LOGS_PER_TREE);
         let old = s.logs.clone();
         assert!(!s.request_harvest(0));
         assert_eq!(s.logs, old);

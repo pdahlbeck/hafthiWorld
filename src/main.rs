@@ -31,6 +31,7 @@ mod surfaces;
 mod terrain_material;
 mod trade;
 mod water;
+mod woodland;
 mod world;
 use bevy::prelude::*;
 

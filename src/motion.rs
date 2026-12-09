@@ -13,6 +13,7 @@ pub fn walking(task: Task) -> bool {
         Task::ToPlant
             | Task::ToCrewRest
             | Task::ToTree
+            | Task::FromWoodland
             | Task::ToLog
             | Task::ToStockpile
             | Task::ToSite

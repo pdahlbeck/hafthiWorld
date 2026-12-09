@@ -1,6 +1,6 @@
 # hafthiWorld
 
-Rust + Bevy 0.20 settlement simulation inspired by Viking Age Gotland. The second scoped milestone from [issue #1](https://github.com/pdahlbeck/hafthiWorld/issues/1) adds a playable resource chain: **order tree felling → carry logs to storage → carry stored timber to a construction site → finish a timber rack**. Strategy and first person observe the same running ECS world. Milestone 3 adds an original procedural coastal visual pass and portable performance instrumentation. The following small slices add a crop/seed loop, a two-sheep fleece chain and a first owned household pantry and a finite shore barter offer, using the same worker and storage. The founder, optional coastal helper, three finite trees and material-backed timber rack remain the same shared simulation in both views. A fresh session is solo; **N** invites the second resident and assigns coastal work, as described below. Earlier smoke tests assume N is omitted.
+Rust + Bevy 0.20 settlement simulation inspired by Viking Age Gotland. The second scoped milestone from [issue #1](https://github.com/pdahlbeck/hafthiWorld/issues/1) adds a playable resource chain: **order tree felling → carry logs to storage → carry stored timber to a construction site → finish a timber rack**. Strategy and first person observe the same running ECS world. Milestone 3 adds an original procedural coastal visual pass and portable performance instrumentation. The following small slices add a crop/seed loop, a two-sheep fleece chain and a first owned household pantry and a finite shore barter offer, using the same worker and storage. The founder, optional coastal helper, three individually managed plots, working woodland and material-backed timber rack remain the same shared simulation in both views. A fresh session is solo; **N** invites the second resident and assigns coastal work, as described below. Earlier smoke tests assume N is omitted.
 
 ## Household routine
 
@@ -15,6 +15,24 @@ cancel work already under way or clear manually placed orders. The setting is
 saved; saves from before the routine was added start in manual mode to
 preserve their planned work. Fishing, shearing and other production still
 require their existing orders in this slice.
+
+## Standing woodland work
+
+Press **Z** once to send the founder to the nearest reachable mature woodland
+trees. The founder fells a visible tree, then hauls its two actual logs home
+one at a time. The order continues without further input. It stops when the
+18-log stockpile cannot accept another full tree; uncollected, carried and
+already committed logs count toward that capacity. The separate cap on live
+timber identities still applies. Press **Z** again to stop; felled timber is
+still brought in. The timber inspector reports why an order stopped.
+
+Felled trees leave low stumps you can step over in first person. They regrow
+over two growing seasons (winter pauses growth). A single order works outwards
+instead of cutting recently regrown trees again. The three planted plots
+still use **1–3**, **F** and **X**. Building and winter reserves still follow
+**M** priority. The two camera views share tree, stock, route and work state;
+**F5/F9** preserves an underway trip and pauses upon loading. Old saves start
+with the woodland order off and keep their original plots and logs.
 
 ## Named residents
 
@@ -137,7 +155,8 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | Left Shift | — | Run |
 | Left click | Select a tree crown/stump, or use the order buttons | Capture mouse after release/focus loss |
 | 1 / 2 / 3 | Select tree | Select tree while mouse is captured |
-| F | Order selected tree felled | Same order while mouse is captured |
+| F | Order the selected plot felled | Same order while mouse is captured |
+| Z | Start or stop the standing woodland order | Same order while mouse is captured |
 | O / R | Order sowing / reap the ripe field | Same orders while mouse is captured |
 | C | Order both sheep clipped | Same order while mouse is captured |
 | H | Order stored grain or salted fish supplied to the home | Same order while mouse is captured |

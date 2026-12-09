@@ -311,6 +311,7 @@ fn job(task: Task) -> &'static str {
             C::ToFishHome => "Carrying salted fish home",
             C::UnloadingMeal => "Delivering fish to home",
         },
+        Task::FromWoodland => "Returning from the woods",
         Task::ToTree => "Walking to a tree",
         Task::Felling => "Felling a tree",
         Task::ToPlant => "Walking to the planting plot",
@@ -364,9 +365,12 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
     match subject {
         Subject::Timber => {
             format!(
-                "TIMBER PLANNING\nPriority: {}\nStored {} | build reserve {}\nRequested winter deficit {}\n\nPlot 1: {}\nPlot 2: {}\nPlot 3: {}\n\nM: priority | X: plant\nF: harvest a mature tree\nGrowth pauses in winter.",
+                "TIMBER PLANNING\nPriority: {}\nStored {}/{} | unreserved {}\nWoodland: {}\nBuild reserve {} | winter deficit {}\n\nPlot 1: {}\nPlot 2: {}\nPlot 3: {}\n\nZ: start/stop woodland\nM: priority | X: plant\nF: harvest a planted plot\nGrowth pauses in winter.",
                 s.forestry.priority.label(),
                 s.stored(),
+                crate::woodland::TIMBER_CAPACITY,
+                s.timber_space(),
+                s.forestry.woodland.order.label(),
                 s.timber_build_need(),
                 s.timber_winter_need(),
                 s.plot_status(0),

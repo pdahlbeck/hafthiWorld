@@ -474,14 +474,18 @@ fn sync_logs(
             LogLocation::Home(_) => crate::hearth::log_position(settlement.forestry.slots[log.0]),
             LogLocation::Ground => {
                 let p = settlement.log_ground_position(log.0);
-                Vec3::new(p.x, 0.38, p.y)
+                Vec3::new(p.x, crate::landscape::height(p) + 0.18, p.y)
             }
             LogLocation::Carried => {
                 let Some(worker) = workers.iter().find(|w| w.carrying == Some(log.0)) else {
                     *visibility = Visibility::Hidden;
                     continue;
                 };
-                Vec3::new(worker.position.x, 1.15, worker.position.y + 0.32)
+                Vec3::new(
+                    worker.position.x,
+                    crate::landscape::height(worker.position) + 0.95,
+                    worker.position.y + 0.32,
+                )
             }
             LogLocation::Stored => {
                 let slot = settlement.forestry.slots[log.0];
@@ -583,7 +587,7 @@ fn hud(
         for (mut text, mut font) in &mut texts {
             font.font_size = px(16).into();
             text.0 = format!(
-                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | G: farmstead | X: plant | M: timber\n{}",
+                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | G: farmstead | Z: woodland | M: timber\n{}",
                 if rig.mode == CameraMode::Strategy {
                     "STRATEGY"
                 } else {
