@@ -388,11 +388,12 @@ mod tests {
         assert_eq!(p.child.phase, Chore::Rest);
         assert!(p.valid(0));
         let mut home = Household::default();
-        home.advance_food_with_eggs(
+        home.advance_food_with_yard(
             crate::household::RATION_SECONDS,
             &mut [],
             &mut [],
             Some(&mut p),
+            None,
         );
         assert_eq!(home.food_used, 1);
         assert_eq!(home.eggs_used, 1);
@@ -408,7 +409,7 @@ mod tests {
         assert!(s.poultry.is_none() && s.people.get(CHILD).is_none());
         s.establish_poultry();
         s.establish_poultry();
-        assert_eq!(s.poultry_child().count(), 1);
+        assert_eq!(s.chore_residents().count(), 1);
         let child = s.people.get(CHILD).unwrap();
         assert_eq!(child.parent, Some(1));
         assert_eq!(child.age(1), 8);

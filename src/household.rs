@@ -15,6 +15,8 @@ pub struct Household {
     pub fish_used: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub eggs_used: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub milk_used: u64,
     pub missed_rations: u64,
     pub hungry: bool,
     pub hearth: crate::hearth::Hearth,
@@ -33,6 +35,7 @@ impl Default for Household {
             food_used: 0,
             fish_used: 0,
             eggs_used: 0,
+            milk_used: 0,
             missed_rations: 0,
             hungry: false,
             hearth: crate::hearth::Hearth::default(),
@@ -58,14 +61,15 @@ impl Household {
         grain: &mut [GrainLocation],
         fish: &mut [crate::fishing::FishLocation],
     ) {
-        self.advance_food_with_eggs(seconds, grain, fish, None);
+        self.advance_food_with_yard(seconds, grain, fish, None, None);
     }
-    pub fn advance_food_with_eggs(
+    pub fn advance_food_with_yard(
         &mut self,
         seconds: f64,
         grain: &mut [GrainLocation],
         fish: &mut [crate::fishing::FishLocation],
         poultry: Option<&mut crate::poultry::Poultry>,
+        dairy: Option<&mut crate::dairy::Dairy>,
     ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
@@ -74,6 +78,7 @@ impl Household {
             if !grain.contains(&GrainLocation::Home(self.id))
                 && !fish.contains(&crate::fishing::FishLocation::Home(self.id))
                 && !poultry.as_ref().is_some_and(|p| p.pantry() > 0)
+                && !dairy.as_ref().is_some_and(|p| p.pantry() > 0)
             {
                 return;
             }
@@ -98,6 +103,11 @@ impl Household {
                 used += 1;
                 self.fish_used = self.fish_used.saturating_add(1);
             }
+        }
+        if let Some(dairy) = dairy {
+            let milk = dairy.eat(due - used);
+            used += milk;
+            self.milk_used = self.milk_used.saturating_add(milk);
         }
         if let Some(poultry) = poultry {
             let eggs = poultry.eat(due - used);

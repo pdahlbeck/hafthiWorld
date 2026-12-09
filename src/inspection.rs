@@ -110,7 +110,7 @@ struct Controls<'w> {
     rig: Res<'w, CameraRig>,
 }
 fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) -> bool {
-    workers.iter().any(|w| w.id == id) || settlement.poultry_child().any(|child| child == id)
+    workers.iter().any(|w| w.id == id) || settlement.chore_residents().any(|member| member == id)
 }
 
 fn input(
@@ -141,7 +141,7 @@ fn input(
             workers
                 .iter()
                 .map(|w| w.id)
-                .chain(settlement.poultry_child()),
+                .chain(settlement.chore_residents()),
         );
     }
     if input.rig.mode != CameraMode::Strategy {
@@ -221,6 +221,17 @@ fn pick_subject<'a>(
             Vec3::new(0.4, 0.85, 0.4),
         ) {
             hits.push((Subject::Resident(worker.id), distance));
+        }
+    }
+    if let Some(dairy) = &s.dairy {
+        let p = dairy.milker.position;
+        if let Some(distance) = ray_box(
+            origin,
+            direction,
+            Vec3::new(p.x, crate::landscape::height(p) + 0.79, p.y),
+            Vec3::new(0.30, 0.78, 0.30),
+        ) {
+            hits.push((Subject::Resident(crate::dairy::MILKER), distance));
         }
     }
     if let Some(poultry) = &s.poultry {
@@ -414,6 +425,30 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 h.household.hearth.burned
             )
         }
+        Subject::Resident(id) if id == crate::dairy::MILKER => {
+            let (Some(d), Some(person)) = (&s.dairy, s.people.get(id)) else {
+                return "Resident unavailable".into();
+            };
+            let cargo = match d.milker.slot {
+                Some(i) if matches!(d.milk[i], crate::dairy::Milk::Carried(_)) => {
+                    format!("milk bucket #{}", i + 1)
+                }
+                Some(_) => "empty bucket".into(),
+                None => "empty hands".into(),
+            };
+            let cow = d
+                .milker
+                .cow
+                .map_or_else(|| "none".into(), |i| (i + 1).to_string());
+            format!(
+                "{} (#{id})\nAge: {} | Household: {}\nRole: tending cattle\n\n{}\nCow: {cow}\nCarrying: {cargo}\nMilk brought home: {}",
+                person.name,
+                person.age(s.calendar.year),
+                s.household.id,
+                d.milker.phase.label(),
+                d.delivered
+            )
+        }
         Subject::Resident(id) if id == crate::poultry::CHILD => {
             let (Some(p), Some(person)) = (&s.poultry, s.people.get(id)) else {
                 return "Resident unavailable".into();
@@ -491,10 +526,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let poultry_text = s.poultry.as_ref().map_or(String::new(), |p| {
                 format!("\nEggs: {eggs} in pantry | {} gathered", p.delivered)
             });
+            let dairy_text = s.dairy.as_ref().map_or(String::new(), |d| {
+                format!(
+                    "\nMilk: {} in pantry | {} brought home",
+                    d.pantry(),
+                    d.delivered
+                )
+            });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\n\nH: supply food | K: supply fuel",
-                workers.iter().filter(|w| w.home_id == id).count() + s.poultry_child().count(),
-                s.household.status(grain + fish + eggs),
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
+                workers.iter().filter(|w| w.home_id == id).count() + s.chore_residents().count(),
+                s.household
+                    .status(grain + fish + eggs + s.dairy.as_ref().map_or(0, |d| d.pantry())),
                 s.household.food_used,
                 s.household.missed_rations,
                 if s.household.started {
@@ -563,7 +606,7 @@ fn setup(mut commands: Commands) {
                 .spawn((
                     InspectorNavigation,
                     Node {
-                        column_gap: px(4),
+                        column_gap: px(3),
                         ..default()
                     },
                 ))
@@ -575,6 +618,7 @@ fn setup(mut commands: Commands) {
                         ("R2", Some(Subject::Resident(2))),
                         ("R3", Some(Subject::Resident(3))),
                         ("R4", Some(Subject::Resident(crate::poultry::CHILD))),
+                        ("R5", Some(Subject::Resident(crate::dairy::MILKER))),
                         ("Boat", Some(Subject::Boat)),
                         ("Close", None),
                     ] {
@@ -584,7 +628,7 @@ fn setup(mut commands: Commands) {
                             Hovered::default(),
                             InspectButton(subject),
                             Node {
-                                padding: UiRect::axes(px(4), px(5)),
+                                padding: UiRect::axes(px(3), px(5)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgb(0.25, 0.28, 0.23)),
