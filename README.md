@@ -43,14 +43,14 @@ than archaeological reconstructions.
 ## Grazing cows and milk
 
 Two cows walk and graze beyond the sheep enclosure. When a cow is ready
-and the shelf has room, **Eilíkn** walks out of the longhouse doorway,
+and the shelf has room, **Eilikn** walks out of the longhouse doorway,
 approaches the cow with an empty wooden vessel, and milks it. The same
 filled bucket is carried back and left at the pantry. Milk is usable food
 from that shelf only; it is used after grain and preserved fish and before
 eggs. Each cow has its own recovery timer. The shelf holds two deliveries;
 breeding, calves, spoilage and dairy processing are out of scope here.
 
-**I** cycles to Eilíkn in either view (**R5** or click her in strategy).
+**I** cycles to Eilikn in either view (**R5** or click her in strategy).
 Cows, routes, bucket contents and both household chores pause and save
 with the same world. **F8** stops future routine trips without interrupting
 the milk delivery currently underway. A pre-dairy save remains unchanged on
@@ -60,7 +60,7 @@ the herd and dairy resident without resetting the earlier household.
 [Fröjel/Ridanäs cattle age profiles](https://www.gotland-fieldschool.com/GwenBakke.pdf#page=66)
 allow a cautious interpretation of dairying, not an identification of the
 people who milked or a yield estimate. The fictional resident uses a name
-inspired by the later [Ardre inscription G 114](https://www.gotlandicpicturestones.se/s/index/item/2064).
+inspired by Eilíkn in the later [Ardre inscription G 114](https://www.gotlandicpicturestones.se/s/index/item/2064).
 Her role, the route, timing and animal appearance are game choices rather
 than claims about a universal division of work.
 
