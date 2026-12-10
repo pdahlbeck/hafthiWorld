@@ -97,7 +97,7 @@ fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
         OrderButton::CollectWool => {
             ui.feedback = match settlement.request_shipment() {
                 Ok(false) => {
-                    "Boat requested: waits for both completed salt trades, then collects the visitor's four paid wool bundles."
+                    "Boat requested: waits for both completed salt trades, then collects the booth's four paid wool bundles."
                 }
                 Ok(true) => {
                     "New coastal round: shear regrown fleece, catch fish, barter for salt and ship wool. Home supply keeps its existing order."
@@ -137,7 +137,7 @@ fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
             ui.feedback = if settlement.barter.request() {
                 "Barter ordered: carry two stored wool per salt pouch, then bring the paid salt home."
             } else {
-                "Barter already ordered or salt offer exhausted. The visitor has only two pouches."
+                "Barter already ordered or salt offer exhausted. The shore booth has only two pouches."
             };
         }
         OrderButton::ReserveSeed => {
@@ -322,8 +322,12 @@ fn issue_orders(
         };
     }
     if input.keys.just_pressed(KeyCode::KeyG) {
+        let visitor = settlement.expansion.ready();
         apply(OrderButton::Homestead, &mut ui, &mut settlement);
-        input.inspection.subject = Some(crate::inspection::Subject::NewHome);
+        input.inspection.subject = Some(visitor.map_or(
+            crate::inspection::Subject::NewHome,
+            crate::inspection::Subject::Expansion,
+        ));
     }
     if input.keys.just_pressed(KeyCode::KeyB) {
         apply(OrderButton::Build, &mut ui, &mut settlement);

@@ -206,6 +206,7 @@ fn controls(
                     rig.position,
                     movement * dt * speed,
                     settlement.as_deref().map(|s| &s.forestry.woodland),
+                    settlement.as_deref().map(|s| &s.expansion),
                 );
             }
             _ => {}

@@ -463,6 +463,7 @@ fn sync_logs(
             LogLocation::InTree
                 | LogLocation::Installed
                 | LogLocation::Homestead
+                | LogLocation::ExpansionBuilt(_)
                 | LogLocation::Burned(_)
         ) {
             Visibility::Hidden
@@ -487,7 +488,12 @@ fn sync_logs(
                     worker.position.y + 0.32,
                 )
             }
-            LogLocation::Stored => {
+            LogLocation::ExpansionCargo(home_id) => {
+                let family = &settlement.expansion.families[(home_id - 3) as usize];
+                let p = family.position;
+                Vec3::new(p.x, crate::landscape::height(p) + 1.04, p.y + 0.26)
+            }
+            LogLocation::Stored | LogLocation::ExpansionReserved(_) => {
                 let slot = settlement.forestry.slots[log.0];
                 Vec3::new(
                     STOCKPILE.x + (slot % 3) as f32 * 0.4 - 0.4,
@@ -497,7 +503,7 @@ fn sync_logs(
             }
             _ => Vec3::ZERO,
         };
-        t.rotation = if state == LogLocation::Carried {
+        t.rotation = if matches!(state, LogLocation::Carried | LogLocation::ExpansionCargo(_)) {
             Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
         } else {
             Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
@@ -583,6 +589,11 @@ fn hud(
     let Some((id, w)) = workers.iter().find(|(_, w)| w.id == 1) else {
         return;
     };
+    let feedback = if s.expansion.ready().is_some() {
+        format!("A family wants to settle (G). {}", orders.feedback)
+    } else {
+        orders.feedback.to_owned()
+    };
     if !inspection.details {
         for (mut text, mut font) in &mut texts {
             font.font_size = px(16).into();
@@ -596,11 +607,11 @@ fn hud(
                 s.calendar.year,
                 s.calendar.season().label(),
                 clock.0,
-                workers.iter().count() + s.chore_residents().count(),
+                workers.iter().count() + s.additional_residents().count(),
                 crate::homestead::food(&s, 1) + crate::homestead::food(&s, 2),
                 s.stored(),
                 orders.selected + 1,
-                orders.feedback
+                feedback
             );
         }
         return;
@@ -648,7 +659,7 @@ fn hud(
     for (mut text, mut font) in &mut texts {
         font.font_size = px(14).into();
         *text = Text::new(format!(
-            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | trader {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} / milk {} | food used {} (fish {}, eggs {}, milk {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
+            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | booth {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} / milk {} | food used {} (fish {}, eggs {}, milk {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
             clock.0,
             s.calendar.year,
             s.calendar.season().label(),
@@ -742,7 +753,7 @@ fn hud(
             s.household.hearth.burned,
             s.household.hearth.missed,
             s.household.hearth.next_use(),
-            orders.feedback
+            feedback
         ));
     }
 }

@@ -16,6 +16,8 @@ pub struct Homestead {
     pub complete: bool,
     pub invited: bool,
     pub arrived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<crate::settlers::FamilyYard>,
     pub household: Household,
 }
 impl Default for Homestead {
@@ -27,6 +29,7 @@ impl Default for Homestead {
             complete: false,
             invited: false,
             arrived: false,
+            family: None,
             household,
         }
     }
@@ -113,9 +116,12 @@ impl Settlement {
         }
         if !self.homestead.invited {
             self.homestead.invited = true;
-            return "A new resident is invited to household 2. Food and firewood must be carried from actual shared storage.";
+            return "A family is invited to household 2. Food and firewood must be carried from actual shared storage.";
         }
-        "The second household already has an invitation. Its resident supplies that household only."
+        if self.homestead.arrived {
+            return crate::expansion::receive_request(self);
+        }
+        "The second farmstead is ready. The family is on its way."
     }
     pub fn homestead_valid(&self) -> bool {
         let h = &self.homestead;
@@ -124,6 +130,7 @@ impl Settlement {
             && (!h.complete || (h.ordered && self.homestead_timbers() == TIMBER_COST))
             && (!h.invited || h.complete)
             && (!h.arrived || h.invited)
+            && h.family.as_ref().is_none_or(|f| h.arrived && f.valid())
             && h.household.fish_used <= h.household.food_used
             && h.household.next_use().is_finite()
             && h.household.hearth.next_use().is_finite()
@@ -136,13 +143,44 @@ impl Plugin for HomesteadPlugin {
     }
 }
 #[derive(Component)]
-struct Part(usize);
+struct Part {
+    site: usize,
+    stage: usize,
+}
 fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     server: Res<AssetServer>,
 ) {
+    for (site, center) in [CENTER]
+        .into_iter()
+        .chain(crate::expansion::SITES)
+        .enumerate()
+    {
+        setup_site(
+            &mut commands,
+            &mut meshes,
+            &mut materials,
+            &server,
+            site,
+            center,
+        );
+    }
+}
+fn setup_site(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    server: &AssetServer,
+    site: usize,
+    center: Vec2,
+) {
+    let floor = if site == 0 {
+        0.0
+    } else {
+        crate::landscape::height(center) - 0.18
+    };
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
     let stone = materials.add(crate::coast::material(&server, "limestone"));
     let wood = materials.add(crate::coast::material(&server, "wood"));
@@ -195,21 +233,21 @@ fn setup(
         ),
     ] {
         commands.spawn((
-            Part(stage),
-            Name::new("Second farmstead construction"),
+            Part { site, stage },
+            Name::new("Timber farmstead construction"),
             Mesh3d(cube.clone()),
             MeshMaterial3d(mat),
-            Transform::from_xyz(CENTER.x + offset.x, offset.y, CENTER.y + offset.z)
+            Transform::from_xyz(center.x + offset.x, offset.y + floor, center.y + offset.z)
                 .with_scale(size),
             Visibility::Hidden,
         ));
     }
     commands.spawn((
-        Part(3),
-        Name::new("Second farmstead thatch"),
+        Part { site, stage: 3 },
+        Name::new("Timber farmstead thatch"),
         Mesh3d(meshes.add(crate::art::thatch_roof())),
         MeshMaterial3d(roof),
-        Transform::from_xyz(CENTER.x, 0., CENTER.y).with_scale(Vec3::new(0.78, 0.79, 0.72)),
+        Transform::from_xyz(center.x, floor, center.y).with_scale(Vec3::new(0.78, 0.79, 0.72)),
         Visibility::Hidden,
     ));
     let mut gable = Mesh::new(
@@ -226,11 +264,11 @@ fn setup(
     let gable = meshes.add(gable);
     for (z, rotation) in [(1.72, 0.), (-1.72, std::f32::consts::PI)] {
         commands.spawn((
-            Part(3),
-            Name::new("Second farmstead timber gable"),
+            Part { site, stage: 3 },
+            Name::new("Timber farmstead timber gable"),
             Mesh3d(gable.clone()),
             MeshMaterial3d(wood.clone()),
-            Transform::from_xyz(CENTER.x, 1.825, CENTER.y + z)
+            Transform::from_xyz(center.x, 1.825 + floor, center.y + z)
                 .with_rotation(Quat::from_rotation_y(rotation)),
             Visibility::Hidden,
         ));
@@ -238,11 +276,11 @@ fn setup(
     for x in [-1.26, 1.26] {
         for z in [-1.72, 1.72] {
             commands.spawn((
-                Part(1),
-                Name::new("Second farmstead timber post"),
+                Part { site, stage: 1 },
+                Name::new("Timber farmstead timber post"),
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(wood.clone()),
-                Transform::from_xyz(CENTER.x + x, 1.06, CENTER.y + z)
+                Transform::from_xyz(center.x + x, 1.06 + floor, center.y + z)
                     .with_scale(Vec3::new(0.16, 1.58, 0.16)),
                 Visibility::Hidden,
             ));
@@ -254,40 +292,46 @@ fn setup(
         ..crate::coast::material(&server, "wood")
     });
     commands.spawn((
-        Part(3),
-        Name::new("Second farmstead closed plank door"),
+        Part { site, stage: 3 },
+        Name::new("Timber farmstead closed plank door"),
         Mesh3d(cube.clone()),
         MeshMaterial3d(door),
-        Transform::from_xyz(CENTER.x, 0.85, CENTER.y + 1.79).with_scale(Vec3::new(0.88, 1.2, 0.07)),
+        Transform::from_xyz(center.x, 0.85 + floor, center.y + 1.79)
+            .with_scale(Vec3::new(0.88, 1.2, 0.07)),
         Visibility::Hidden,
     ));
-    let shelf = DOOR + Vec2::new(-0.025, -0.25);
+    let doorstep = center + (DOOR - CENTER);
+    let shelf = doorstep + Vec2::new(-0.025, -0.25);
     commands.spawn((
-        Part(3),
+        Part { site, stage: 3 },
         Name::new("Household 2 pantry shelf"),
         Mesh3d(cube.clone()),
         MeshMaterial3d(wood.clone()),
-        Transform::from_xyz(shelf.x, 0.26, shelf.y).with_scale(Vec3::new(1.35, 0.06, 0.7)),
+        Transform::from_xyz(shelf.x, 0.26 + floor, shelf.y).with_scale(Vec3::new(1.35, 0.06, 0.7)),
         Visibility::Hidden,
     ));
-    let cradle = DOOR + Vec2::new(0.9, -0.25);
+    let cradle = doorstep + Vec2::new(0.9, -0.25);
     commands.spawn((
-        Part(3),
+        Part { site, stage: 3 },
         Name::new("Household 2 firewood cradle"),
         Mesh3d(cube.clone()),
         MeshMaterial3d(wood.clone()),
-        Transform::from_xyz(cradle.x, 0.29, cradle.y).with_scale(Vec3::new(0.95, 0.18, 1.1)),
+        Transform::from_xyz(cradle.x, 0.29 + floor, cradle.y)
+            .with_scale(Vec3::new(0.95, 0.18, 1.1)),
         Visibility::Hidden,
     ));
     // The reserved plot is visible before work; its fixed collision keeps a player
     // from standing inside future walls when construction completes.
+    if site != 0 {
+        return;
+    }
     for x in [-1.5, 1.5] {
         for z in [-2., 2.] {
             commands.spawn((
                 Name::new("Reserved farmstead plot peg"),
                 Mesh3d(cube.clone()),
                 MeshMaterial3d(wood.clone()),
-                Transform::from_xyz(CENTER.x + x, 0.35, CENTER.y + z)
+                Transform::from_xyz(center.x + x, 0.35, center.y + z)
                     .with_scale(Vec3::new(0.06, 0.3, 0.06)),
             ));
         }
@@ -295,12 +339,27 @@ fn setup(
 }
 fn sync(s: Res<Settlement>, mut parts: Query<(&Part, &mut Visibility)>) {
     for (part, mut visible) in &mut parts {
-        *visible = if match part.0 {
-            0 => s.homestead.ordered,
-            1 => s.homestead_timbers() >= 1,
-            2 => s.homestead_timbers() >= TIMBER_COST,
-            _ => s.homestead.complete,
-        } {
+        let visible_now = if part.site == 0 {
+            match part.stage {
+                0 => s.homestead.ordered,
+                1 => s.homestead_timbers() >= 1,
+                2 => s.homestead_timbers() >= TIMBER_COST,
+                _ => s.homestead.complete,
+            }
+        } else {
+            use crate::expansion::{Phase, id_for};
+            let slot = part.site - 1;
+            s.expansion.families.get(slot).is_some_and(|family| {
+                let timber = s.count(LogLocation::ExpansionBuilt(id_for(slot)));
+                match part.stage {
+                    0 => !matches!(family.phase, Phase::Asking | Phase::Approaching),
+                    1 => timber >= 1,
+                    2 => timber >= TIMBER_COST,
+                    _ => family.phase == Phase::Settled,
+                }
+            })
+        };
+        *visible = if visible_now {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -308,7 +367,9 @@ fn sync(s: Res<Settlement>, mut parts: Query<(&Part, &mut Visibility)>) {
     }
 }
 pub(crate) fn spawn_resident(mut commands: Commands, mut s: ResMut<Settlement>) {
-    if s.homestead.invited && !s.homestead.arrived {
+    // A completed home has room for the family; no repeated order is needed.
+    if s.homestead.complete && !s.homestead.arrived {
+        s.homestead.invited = true;
         let mut w = Worker::for_home(2);
         w.id = 3;
         w.position = DOOR;
@@ -317,6 +378,11 @@ pub(crate) fn spawn_resident(mut commands: Commands, mut s: ResMut<Settlement>) 
         s.homestead.arrived = true;
         s.homestead.household.supply_ordered = true;
         s.homestead.household.hearth.ordered = true;
+    }
+    if s.homestead.arrived && s.homestead.family.is_none() {
+        s.homestead.family = Some(Default::default());
+        let year = s.calendar.year;
+        s.people.register_home_two(year);
     }
 }
 

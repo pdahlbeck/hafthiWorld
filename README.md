@@ -137,9 +137,16 @@ See the [controls, allocation rules and limits](docs/forestry-and-timber.md).
 
 Press **G** to order the marked farmstead west of the original house. It costs
 **two stored timber units**, physically delivered by the founder, then 12 seconds
-of assembly work. When it is complete, press **G** again to invite its resident.
-Together with the optional **N** coastal helper, the settlement can now have
-three residents in two households. **H2** in the inspector, or clicking the new
+of assembly work. When it is complete, a family moves in without another order.
+Rodvisl carries the actual food and
+fuel; his spouse Ragnhild and their children Orm and Liv walk and rest
+in their own yard. Use **I** in either view to see their names, ages and
+relations. From the overhead view you can also click them. They are
+persistent household members, not three additional logistics workers.
+An older save with Rodvisl already there gains the missing family when
+unpaused, with the old food, fuel, work and inventory left intact.
+Together with the optional **N** coastal helper, the first two households have
+six named residents (plus the separate poultry and dairy members in new games). **H2** in the inspector, or clicking the new
 house, shows its own food and firewood. The new resident fetches real shared
 supplies for household 2; H/K keep controlling the original household.
 
@@ -147,6 +154,19 @@ The initial six timber units are shared with the rack and winter fuel. If they
 are spent, replant the stumps and harvest another crop before building. Nothing
 refunds burned wood or duplicates goods for the new house.
 See [second-household controls, validation and limits](docs/second-household.md).
+
+## Families looking for a new farmstead
+
+After farmstead 2 is occupied, other families occasionally walk up from the
+shore path. When the HUD says a family wants to settle, press **G**. They need a
+clear available plot and two unreserved timber units. The new family brings
+the logs from shared storage themselves, puts up the walls and roof, then
+settles into their yard. There are two additional authored plots, for four
+houses in total. The plots and family members are inspectable in strategy;
+**I** cycles all current people in both views. The new houses, families and
+in-flight timber are saved. Food and hearth logistics still cover the first two
+homes; the new households currently own their building timber, not a fully
+simulated pantry or hearth.
 
 ## Current resident review
 
@@ -415,25 +435,21 @@ Screenshots: [saved seed and remaining grain](docs/screenshots/seed-reserved.png
 
 ## Shore barter: wool for salt
 
-A blue-clad visitor stands on the southwest shore with **two pale salt pouches** on a cloth spread. Press **J** or **Barter wool/salt** to order a standing exchange. Press **C** to shear and store wool if needed. Nothing moves merely because J is ordered: a new exchange waits for **two actual stored wool bundles** and one remaining salt offer.
+An open timber **trade booth** on the southwest shore holds **two pale salt pouches**. Press **J** or **Barter wool/salt** to order a standing exchange. Press **C** to shear and store wool if needed. A new exchange waits for **two actual stored wool bundles** and one remaining salt offer.
 
-The same worker picks up one wool bundle from storage, carries it to the shore and hands it over. The bundle changes **stored → carried → trader**, using its existing entity. A single delivered bundle does not release salt. After the second physical handover, one of the visitor's existing pouches changes **offered → paid**. The worker then picks up that pouch, carries it back and unloads it into shared storage: **paid → carried → stored**. A paid pouch is still at the shore until pickup; it is not counted as stored while in transit. The next exchange starts only after the previous salt delivery finishes. The HUD shows all these states, including wool now owned by the visitor.
+The worker makes a separate trip for each wool bundle, setting it down at the booth. After the second physical handover, one of the existing salt pouches becomes paid. The worker picks up that same pouch and carries it back to shared storage: **offered → paid → carried → stored**. A pouch in transit is not counted as stored. Watch the original salt and wool meshes move in either camera view; the booth has separate low mats for both and an open approach for the worker and player.
 
-J is idempotent and remains ordered until both offers are exhausted. The current four-wool flock can buy at most **two salt pouches**. Salt and traded wool do not respawn; repeated C/J cannot create further goods. Every wool bundle remains in exactly one of fleece/ground/carried/stored/trader, totaling four, and salt offered + paid + carried + stored + at salting + consumed always totals two. Without L, the last two counts remain zero. The number of fully paid pouches equals `floor(trader wool / 2)`. Without J, the previous sheep loop still leaves four wool bundles in storage and both salt pouches with the visitor.
+Repeated J orders cannot duplicate or refill an offer. Each round trades at most four wool bundles for two pouches. Without J, shearing still leaves the wool in shared storage. Existing saves preserve the exact same trade state, cargo and routes; only the station has changed. The in-game ratio, salt pouch size and booth are original illustrative choices, not a reconstruction or a claim about Gotlandic prices around 900 CE.
 
-Firewood top-ups, seed saving and home food supply keep priority over starting a new trade. With those demands satisfied, available barter precedes new production work. Current tasks and deliveries always finish, and the worker returns to the stockpile before accepting other jobs; the shore route stays clear of the house, rock and rack. Camera changes and sunlight controls do not alter orders, price, stocks or cargo.
-
-This is one fixed offer and one stationary visitor, with no currency, negotiations, generic market, ship movement, replenishment or saved games. The visitor is separate from the resident workforce and does not join household labor. Salt is brought-in merchandise with an unspecified origin; there is no local extraction or production. The coastal-food step below can consume stored salt to process raw fish into household rations. It does not season grain meals or change their ration timing. The 2:1 exchange rate, pouch sizes, costume and cloth display are illustrative game choices, not documented Gotlandic prices or merchant practices around 900 CE. The visitor and display are small nonblocking props, like the current worker.
-
-Screenshots: [waiting for wool](docs/screenshots/barter-waiting.png), [one completed exchange](docs/screenshots/barter-first-exchange.png), [salt in transit in first person](docs/screenshots/barter-salt-carried.png), and [both finite exchanges completed](docs/screenshots/barter-finished.png).
+Firewood top-ups, seed saving and home food supply keep priority over starting a new trade. The coastal food chain can use stored salt to process fish; the cargo vessel can later take the paid wool aboard. Camera changes and sunlight controls do not alter orders, price, stocks or cargo. There is no separate merchant workforce, currency or negotiation.
 
 ### Barter smoke test
 
-1. Start fresh. Verify **offered 2 / paid 0 / carried 0 / stored 0**, and no wool at the visitor.
+1. Start fresh. Verify **offered 2 / paid 0 / carried 0 / stored 0**, and no wool at the booth.
 2. Click J twice before shearing. Nothing should be delivered and no salt should be granted. Press C and follow the existing wool bundles into shared storage.
-3. When two bundles are stored, watch one carried to the visitor. After only one handover, both salt pouches must remain offered. The other wool bundle is then carried separately.
+3. When two bundles are stored, watch one carried to the booth. After only one handover, both salt pouches must remain offered. The other wool bundle is then carried separately.
 4. After the second handover, watch paid salt move to carried and then stored. Press Tab during transport: the worker ID, cargo and inventories persist. Switch back; the strategy pose is retained.
-5. Let both exchanges finish. Verify **trader wool 4**, **salt stored 2**, all other wool/salt transport counts zero and both sheep shorn. The visitor's display is now empty of salt; four wool bundles remain there.
+5. Let both exchanges finish. Verify **booth wool 4**, **salt stored 2**, all other wool/salt transport counts zero and both sheep shorn. The booth's display is now empty of salt; four wool bundles remain there.
 6. Repeat J/C. No additional wool or salt should appear. In a separate session without J, C should still leave four wool in shared storage. H/V/O/R and timber construction remain available; mixed-work/material invariants are covered by tests.
 
 
@@ -483,7 +499,7 @@ Screenshots: [waiting firewood order](docs/screenshots/fuel-waiting.png), [three
 
 ## Coastal food: catch → salt → supply home
 
-This package links three playable steps using the existing resident worker, finite traded salt and common household pantry. **P / Fish** places a standing order for this session's **four-fish catch allowance**. The worker walks to the small landing, boards, rows out into the shallows, and spends eight simulation seconds fishing. The same worker rows home with the actual catch, steps ashore and takes it to storage. The little rowing boat is separate from the wool trader. Every fish has one persistent entity: uncaught fish are hidden, then the actual caught fish is visible aboard and after landing. The boat, rower and oars reflect the same saved worker and simulation time in both views. Old saves already fishing from shore can finish that catch once; later trips use the boat. Repeating P cannot reset the allowance or duplicate fish; no fishing population or regrowth model is claimed.
+This package links three playable steps using the existing resident worker, finite traded salt and common household pantry. **P / Fish** places a standing order for this session's **four-fish catch allowance**. The worker walks to the small landing, boards, rows out into the shallows, and spends eight simulation seconds fishing. The same worker rows home with the actual catch, steps ashore and takes it to storage. The little rowing boat is separate from the shore trade booth. Every fish has one persistent entity: uncaught fish are hidden, then the actual caught fish is visible aboard and after landing. The boat, rower and oars reflect the same saved worker and simulation time in both views. Old saves already fishing from shore can finish that catch once; later trips use the boat. Repeating P cannot reset the allowance or duplicate fish; no fishing population or regrowth model is claimed.
 
 **L / Salt fish** places a standing processing order. It waits for **two stored raw fish and one actually stored salt pouch**. Salt still offered/paid at the visitor or carried from a trade is unavailable. Obtain salt using **C** for wool and **J** for the existing barter chain. Fishing and salting can be ordered before salt exists; they wait rather than granting ingredients. With no L, caught fish remain raw in storage.
 
@@ -515,7 +531,7 @@ Screenshots: [actual catching](docs/screenshots/coastal-catch.png), [four raw fi
 
 Press **N** or **Invite helper** once to add a blue-clad coastal worker to the **same Home 1** as the green-clad founder. The helper walks from the shore approach to the shared store before taking work. Repeated N cannot add a third resident, replenish stocks, reset clocks or replace the founder. A fresh session remains solo until N, preserving the earlier smoke-test behavior.
 
-The founder keeps timber/construction, crops/seeds, wool, barter, grain delivery and winter firewood. The helper takes **P fishing, L salting and H salted-fish delivery**. The existing global orders still request work; role assignment decides which resident performs it. The helper prioritizes fish home supply, then ready salting batches, then new catches. Both can work/move/carry simultaneously, with at most one cargo per resident. The visitor remains a separate trader and never joins the workforce. Idle residents stand at separate store-side positions.
+The founder keeps timber/construction, crops/seeds, wool, barter, grain delivery and winter firewood. The helper takes **P fishing, L salting and H salted-fish delivery**. The existing global orders still request work; role assignment decides which resident performs it. The helper prioritizes fish home supply, then ready salting batches, then new catches. Both can work/move/carry simultaneously, with at most one cargo per resident. The shore trade booth adds no resident to the workforce. Idle residents stand at separate store-side positions.
 
 If N is ordered while the founder is already doing a coastal job, that job stays with the founder through its complete catch/delivery, processing batch/output transport or home delivery/return. The helper waits for that job to finish, then takes future coastal work. A shared coastal-job owner prevents both residents selecting the same fish or ingredients during this handoff. The founder never abandons cargo at recruitment. Barter still belongs to the founder, so fish processing waits for actual salt returned to shared storage while the helper may catch/store raw fish in parallel.
 
@@ -557,7 +573,7 @@ Six snapshot tests check uninterrupted versus restored continuation throughout b
 
 This package connects **arrival → physical loading → departure** to the existing wool/salt trade. **U / Boat** requests one collection voyage. The boat waits off scene until **all four wool bundles have actually been delivered to the shore visitor and both paid salt pouches have been carried back** (or subsequently used for salting). Missing fleece, stored wool or incomplete payment cannot summon a usable cargo. C and J remain the orders for obtaining/trading wool; U grants no wool, salt, payment or extra harvest.
 
-The boat approaches an authored southwestern landing over **20 simulation seconds**, then waits without a deadline. The resident assigned to coastal work carries each of the visitor's existing bundles from the visitor pile to the dry-land handover point, places it aboard, and returns to the visitor before choosing more work. The founder performs this if solo; an invited coastal helper takes it after completing any current coastal job. Home fish supply and salting retain priority. Carrying uses the same worker cargo slot and the same four persistent wool meshes. They move from **trader → carried → aboard → exported**. This is forwarding the trader's already-paid goods, with no second sale or reward.
+The boat approaches an authored southwestern landing over **20 simulation seconds**, then waits without a deadline. The resident assigned to coastal work carries each of the booth's existing bundles from the wool mat to the dry-land handover point, places it aboard, and returns to the booth before choosing more work. The founder performs this if solo; an invited coastal helper takes it after completing any current coastal job. Home fish supply and salting retain priority. Carrying uses the same worker cargo slot and the same four persistent wool meshes. They move from **trader → carried → aboard → exported**. This is forwarding the booth's already-paid goods, with no second sale or reward.
 
 Only after **all four bundles are aboard** does the boat depart, taking another 20 simulation seconds. During departure, the actual cargo travels with the hull. At the end the hull and exported bundles hide; their entities remain. Repeating U never creates another boat, replenishes fleece or resets the two-pouch offer. The boat status panel reports waiting/arrival/loading/departure/completion and aboard/exported counts. All movement and material transitions use the fixed simulation clock, so Space pauses sailing and loading; Tab leaves them running. F5/F9 preserve the voyage's exact elapsed time, cargo locations and any resident mid-delivery. Existing PR #16 saves load with an unrequested voyage; the save format version stays 1 for this additive field.
 
@@ -619,7 +635,7 @@ To compare, load an existing boat/loading save and inspect the house and boat in
 
 The founder and invited coastal helper now swing opposite legs and arms while walking, use task-specific arm motions for felling, field work, shearing, fishing and salting, and hold their arms towards their actual carried timber, grain, wool, salt, fish or seed batch. The axe is a child of the right arm and hides while carrying goods. Cargo continues to use the same material slots and world positions; animation cannot create or deliver resources.
 
-`src/motion.rs` computes poses from the resident's current task, cargo, heading and saved `SimulationClock`, with shoulder/hip pivots authored in `art.rs`. `presentation.rs` applies those poses to the existing resident entities. Space freezes all resident motion, Tab observes the same pose in either view, and F9 restores the saved clock and heading. Heading now comes from fixed-step simulation displacement rather than render-frame differences. Version-1 saves accept an optional `facing` field; older saves default to zero until their next movement. Visiting sailors and the shore trader keep their existing poses.
+`src/motion.rs` computes poses from the resident's current task, cargo, heading and saved `SimulationClock`, with shoulder/hip pivots authored in `art.rs`. `presentation.rs` applies those poses to the existing resident entities. Space freezes all resident motion, Tab observes the same pose in either view, and F9 restores the saved clock and heading. Heading now comes from fixed-step simulation displacement rather than render-frame differences. Version-1 saves accept an optional `facing` field; older saves default to zero until their next movement. Visiting sailors keep their existing poses.
 
 These are simple procedural limb swings and bounded arm reaches, without elbow/knee joints, terrain foot placement or full inverse kinematics. Work gestures and gait timing are artistic interpretations. No new assets or dependencies are required. Three additional tests cover opposite leg swings, cargo-directed arms, old saves, and exact resident pose/heading restoration across pause and camera changes.
 
@@ -627,7 +643,7 @@ To test: order a tree with **1**, **F**, follow the worker through walking, fell
 
 ## Coastal art study: textured surfaces and one skinned resident
 
-This review slice establishes an editable asset workflow beyond the earlier primitive-based models. The founder now uses a Blender-authored glTF skin with project-authored clothing/rig and a CC0 MakeHuman anatomical head: a 15-joint skeleton with weighted clothing, elbow/knee/ankle articulation, an adult silhouette, facial landmarks, cuffs/neckline/seams, boots, belt and pouch. `resident.rs` replaces the founder's old render parts only when the complete embedded model is ready, reattaches the existing axe to the hand, and poses the rig from the same saved worker/task/cargo/heading/clock. The founder's simulation entity, job and material inventory persist. Helper, trader and sailors retain their previous art for this first model study.
+This review slice establishes an editable asset workflow beyond the earlier primitive-based models. The founder now uses a Blender-authored glTF skin with project-authored clothing/rig and a CC0 MakeHuman anatomical head: a 15-joint skeleton with weighted clothing, elbow/knee/ankle articulation, an adult silhouette, facial landmarks, cuffs/neckline/seams, boots, belt and pouch. `resident.rs` replaces the founder's old render parts only when the complete embedded model is ready, reattaches the existing axe to the hand, and poses the rig from the same saved worker/task/cargo/heading/clock. The founder's simulation entity, job and material inventory persist. Helper and sailors retain their previous art for this first model study.
 
 `coast.rs` replaces the stacked flat shore discs and uniform boulder necklace with a continuous tessellated meadow/gravel/submerged shelf, broken angular limestone beds and clustered stones. The playable centre stays level; this is not a new height-aware navigation system. Soil, limestone and timber use original tileable base-color, normal and roughness maps. Vertex colors add broad meadow variation and visual path wear. Grass uses curved tapered blades with local color variation; pine sprays leave gaps between needles, with tapered trunks and visible bough supports. High/Low retain their shadow difference and use up to 450/160 grass patches before placement exclusions. Texture detail and the new character currently share one resolution/LOD across tiers.
 

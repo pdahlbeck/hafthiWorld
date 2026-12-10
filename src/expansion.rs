@@ -1,0 +1,504 @@
+//! Occasional visitors ask for independent farmsteads and build them with real shared timber.
+use crate::{
+    homestead::{DOOR, TIMBER_COST},
+    settlers::{FamilyYard, Pose},
+    simulation::{LogLocation, STOCKPILE, Settlement},
+    woodland::Route,
+};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const SITES: [Vec2; 2] = [Vec2::new(-16.5, -0.5), Vec2::new(-21.0, -4.5)];
+const WAIT: [f64; 2] = [42., 118.];
+const ASSEMBLY: f64 = 10.;
+const SPEED: f32 = 1.15;
+pub const VISITOR_STOP: Vec2 = Vec2::new(-10.2, 2.8);
+const ENTRY: Vec2 = Vec2::new(-14.1, 4.25);
+pub const IDS: [[u32; 3]; 2] = [[9, 10, 11], [12, 13, 14]];
+
+pub fn id_for(slot: usize) -> u32 {
+    3 + slot as u32
+}
+pub fn door(slot: usize) -> Vec2 {
+    SITES[slot] + Vec2::new(0., 2.7)
+}
+pub fn member(id: u32) -> Option<(usize, usize)> {
+    IDS.iter()
+        .enumerate()
+        .find_map(|(slot, members)| members.iter().position(|&v| v == id).map(|i| (slot, i)))
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Expansion {
+    pub families: Vec<Family>,
+    wait: f64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Family {
+    pub phase: Phase,
+    #[serde(with = "crate::session::vector")]
+    pub position: Vec2,
+    pub facing: f32,
+    route: Option<Route>,
+    pub cargo: Option<usize>,
+    pub reached_site: bool,
+    elapsed: f64,
+    pub yard: FamilyYard,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Phase {
+    Approaching,
+    Asking,
+    ToSite,
+    ToStore,
+    CarryingWood,
+    Assembling,
+    Settled,
+}
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Approaching => "Arriving from the shore path",
+            Self::Asking => "Waiting for permission to settle (G)",
+            Self::ToSite => "Walking to the new farmstead",
+            Self::ToStore => "Walking to fetch timber",
+            Self::CarryingWood => "Carrying building timber",
+            Self::Assembling => "Assembling the house",
+            Self::Settled => "Living at the new farmstead",
+        }
+    }
+}
+
+impl Expansion {
+    fn arrive(&mut self, people: &mut crate::people::People, year: u64) {
+        let slot = self.families.len();
+        self.wait = 0.;
+        self.families.push(Family {
+            phase: Phase::Approaching,
+            position: ENTRY,
+            facing: 0.4,
+            route: None,
+            cargo: None,
+            reached_site: false,
+            elapsed: 0.,
+            yard: default(),
+        });
+        people.register_expansion(slot, year);
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.families.is_empty() && self.wait == 0.
+    }
+    pub fn ready(&self) -> Option<usize> {
+        self.families.iter().position(|f| f.phase == Phase::Asking)
+    }
+
+    fn advance(&mut self, seconds: f64, s: &mut Settlement) {
+        if !seconds.is_finite() || seconds <= 0. {
+            return;
+        }
+        let count = self.families.len();
+        if count < SITES.len()
+            && self
+                .families
+                .last()
+                .is_none_or(|f| f.phase == Phase::Settled)
+        {
+            self.wait += seconds;
+            if self.wait >= WAIT[count] {
+                self.arrive(&mut s.people, s.calendar.year);
+            }
+        }
+        let blocked: [bool; SITES.len()] = std::array::from_fn(|slot| {
+            self.families
+                .get(slot)
+                .is_some_and(|f| f.phase != Phase::Asking && f.phase != Phase::Approaching)
+        });
+        let obstacle = |p| {
+            blocked
+                .iter()
+                .enumerate()
+                .any(|(slot, &blocked)| blocked && in_footprint(slot, p))
+        };
+        for (slot, f) in self.families.iter_mut().enumerate() {
+            let home_id = id_for(slot);
+            match f.phase {
+                Phase::Approaching => {
+                    if f.walk_to(VISITOR_STOP, seconds, &obstacle) {
+                        f.phase = Phase::Asking;
+                    }
+                }
+                Phase::Asking => {}
+                Phase::ToSite => {
+                    if f.walk_to(door(slot), seconds, &obstacle) {
+                        f.reached_site = true;
+
+                        f.phase = Phase::ToStore;
+                    }
+                }
+                Phase::ToStore => {
+                    if f.walk_to(STOCKPILE, seconds, &obstacle) {
+                        if let Some(log) = s
+                            .logs
+                            .iter()
+                            .position(|&l| l == LogLocation::ExpansionReserved(home_id))
+                        {
+                            s.logs[log] = LogLocation::ExpansionCargo(home_id);
+                            f.cargo = Some(log);
+                            f.phase = Phase::CarryingWood;
+                        } else {
+                            f.phase = Phase::ToSite;
+                        }
+                    }
+                }
+                Phase::CarryingWood => {
+                    if f.walk_to(door(slot), seconds, &obstacle) {
+                        let log = f.cargo.take().expect("assigned physical timber");
+                        s.logs[log] = LogLocation::ExpansionBuilt(home_id);
+                        f.phase = if s.count(LogLocation::ExpansionBuilt(home_id)) == TIMBER_COST {
+                            Phase::Assembling
+                        } else {
+                            Phase::ToStore
+                        };
+                    }
+                }
+                Phase::Assembling => {
+                    f.elapsed += seconds;
+                    if f.elapsed >= ASSEMBLY {
+                        f.phase = Phase::Settled;
+                        f.elapsed = 0.;
+                    }
+                }
+                Phase::Settled => f.yard.advance(seconds),
+            }
+        }
+    }
+
+    pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
+        self.families.len() <= SITES.len()
+            && self.wait.is_finite()
+            && self.wait >= 0.
+            && self.wait < WAIT.get(self.families.len()).copied().unwrap_or(1.)
+            && (eligible || self.families.is_empty())
+            && self.families.iter().enumerate().all(|(slot, f)| {
+                let id = id_for(slot);
+                let built = logs
+                    .iter()
+                    .filter(|&&log| log == LogLocation::ExpansionBuilt(id))
+                    .count();
+                let carries: Vec<_> = logs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &l)| l == LogLocation::ExpansionCargo(id))
+                    .map(|(i, _)| i)
+                    .collect();
+                let reserved = logs
+                    .iter()
+                    .filter(|&&log| log == LogLocation::ExpansionReserved(id))
+                    .count();
+                let registered = !matches!(f.phase, Phase::Asking | Phase::Approaching);
+                let complete_wood = matches!(f.phase, Phase::Assembling | Phase::Settled);
+                let assigned = f.phase == Phase::CarryingWood;
+                f.position.is_finite()
+                    && crate::world::walkable(f.position)
+                    && f.facing.is_finite()
+                    && f.route.as_ref().is_none_or(Route::valid)
+                    && f.elapsed.is_finite()
+                    && (0.0..ASSEMBLY).contains(&f.elapsed)
+                    && (f.elapsed == 0. || f.phase == Phase::Assembling)
+                    && f.yard.valid()
+                    && carries.as_slice() == f.cargo.as_slice()
+                    && assigned == f.cargo.is_some()
+                    && reserved + built + carries.len()
+                        == (if registered { TIMBER_COST } else { 0 })
+                    && (if complete_wood {
+                        built == TIMBER_COST
+                    } else {
+                        built < TIMBER_COST
+                    })
+                    && (!matches!(f.phase, Phase::Approaching | Phase::Asking)
+                        || (built == 0 && !f.reached_site))
+                    && (!matches!(
+                        f.phase,
+                        Phase::ToStore | Phase::CarryingWood | Phase::Assembling | Phase::Settled
+                    ) || f.reached_site)
+                    && (slot + 1 == self.families.len() || f.phase == Phase::Settled)
+            })
+            && logs.iter().all(|l| match l {
+                LogLocation::ExpansionReserved(id)
+                | LogLocation::ExpansionCargo(id)
+                | LogLocation::ExpansionBuilt(id) => {
+                    (3..3 + self.families.len() as u32).contains(id)
+                }
+                _ => true,
+            })
+    }
+
+    pub fn residents(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.families.len()).flat_map(|slot| IDS[slot])
+    }
+}
+impl Family {
+    fn walk_to(
+        &mut self,
+        destination: Vec2,
+        seconds: f64,
+        blocked: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        if self.route.is_none() {
+            self.route = Route::plan_avoiding(self.position, destination, blocked);
+        }
+        let Some(route) = &mut self.route else {
+            return false;
+        };
+        let mut budget = SPEED * seconds as f32;
+        while let Some(goal) = route.next() {
+            let delta = goal - self.position;
+            let distance = delta.length();
+            if distance > 0.0001 {
+                self.facing = delta.x.atan2(delta.y);
+            }
+            if distance > budget {
+                self.position += delta.normalize_or_zero() * budget;
+                return false;
+            }
+            self.position = goal;
+            budget -= distance;
+            route.arrive();
+        }
+        self.route = None;
+        true
+    }
+}
+
+pub fn receive_request(s: &mut Settlement) -> &'static str {
+    let Some(slot) = s.expansion.ready() else {
+        return "No family is asking for a new farmstead today.";
+    };
+    let winter = if s.forestry.priority == crate::forestry::TimberPriority::Winter {
+        s.timber_winter_need()
+    } else {
+        0
+    };
+    if s.stored() < TIMBER_COST + s.timber_build_need() + winter {
+        return "The visiting family needs two unreserved timber units before it can settle.";
+    }
+    if !site_clear(slot, &s.expansion) {
+        return "The visiting family is waiting for a clear plot.";
+    }
+    let id = id_for(slot);
+    for log in s
+        .logs
+        .iter_mut()
+        .filter(|l| **l == LogLocation::Stored)
+        .take(TIMBER_COST)
+    {
+        *log = LogLocation::ExpansionReserved(id);
+    }
+    s.expansion.families[slot].phase = Phase::ToSite;
+    "Family welcomed. They will carry the building timber and assemble their own farmstead."
+}
+
+pub fn blocks(p: Vec2, expansion: &Expansion) -> bool {
+    expansion.families.iter().enumerate().any(|(slot, f)| {
+        matches!(f.phase, Phase::Assembling | Phase::Settled) && in_footprint(slot, p)
+    })
+}
+
+// If construction completes while a camera is standing in the plot, allow
+// walking towards the closest edge but never walking deeper into the walls.
+pub fn can_step(from: Vec2, to: Vec2, expansion: &Expansion) -> bool {
+    expansion.families.iter().enumerate().all(|(slot, f)| {
+        if !matches!(f.phase, Phase::Assembling | Phase::Settled) || !in_footprint(slot, to) {
+            return true;
+        }
+        if !in_footprint(slot, from) {
+            return false;
+        }
+        let inset = |p: Vec2| {
+            let d = (p - SITES[slot]).abs();
+            (1.6 - d.x).min(2.1 - d.y)
+        };
+        inset(to) <= inset(from)
+    })
+}
+
+fn in_footprint(slot: usize, p: Vec2) -> bool {
+    let d = (p - SITES[slot]).abs();
+    d.x < 1.6 && d.y < 2.1
+}
+
+fn site_clear(slot: usize, expansion: &Expansion) -> bool {
+    let center = SITES[slot];
+    (-3..=3).all(|x| {
+        (-4..=4).all(|z| {
+            let point = center + Vec2::new(0.5 * x as f32, 0.5 * z as f32);
+            crate::world::walkable(point) && !blocks(point, expansion)
+        })
+    }) && Route::plan_avoiding(VISITOR_STOP, door(slot), |p| {
+        blocks(p, expansion) || in_footprint(slot, p)
+    })
+    .is_some()
+        && Route::plan_avoiding(STOCKPILE, door(slot), |p| {
+            blocks(p, expansion) || in_footprint(slot, p)
+        })
+        .is_some()
+}
+
+pub fn advance(s: &mut Settlement, seconds: f64) {
+    if !s.homestead.arrived {
+        return;
+    }
+    let mut growth = std::mem::take(&mut s.expansion);
+    growth.advance(seconds, s);
+    s.expansion = growth;
+}
+
+pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
+    let (slot, offset) = member(id)?;
+    let f = s.expansion.families.get(slot)?;
+    if f.phase == Phase::Settled {
+        let mut pose = f.yard.pose(offset);
+        pose.position += door(slot) - DOOR;
+        return Some(pose);
+    }
+    let leader = offset == 0;
+    let walking = matches!(
+        f.phase,
+        Phase::Approaching | Phase::ToSite | Phase::ToStore | Phase::CarryingWood
+    );
+    let at = if leader {
+        f.position
+    } else {
+        let beside = Vec2::new(0.52 * offset as f32, 0.26 * offset as f32);
+        if f.reached_site {
+            door(slot) + beside
+        } else {
+            // The followers take a side step where there is room rather than
+            // walking through a tree or an already built farmstead.
+            let side = f.position + beside;
+            if crate::world::walkable(side) && !blocks(side, &s.expansion) {
+                side
+            } else {
+                f.position
+            }
+        }
+    };
+    Some(Pose {
+        position: at,
+        scale: [1.0, 0.94, 0.66][offset],
+        yaw: f.facing,
+        stride: if walking && (leader || !f.reached_site) {
+            (at.x * 7. + at.y * 5.).sin() * 0.35
+        } else {
+            0.
+        },
+        activity: if leader || !f.reached_site {
+            f.phase.label()
+        } else {
+            "Waiting beside the new farmstead"
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{forestry::TimberPriority, simulation::Worker};
+
+    fn test_village() -> (Settlement, Worker) {
+        let mut s = Settlement::default();
+        for i in 0..3 {
+            s.request_harvest(i);
+        }
+        let mut worker = Worker::default();
+        s.order_homestead();
+        worker.advance(300., &mut s);
+        assert!(s.homestead.complete);
+        assert_eq!(s.stored(), 4);
+        s.homestead.invited = true;
+        s.homestead.arrived = true;
+        s.people.register(3);
+        s.homestead.family = Some(Default::default());
+        s.people.register_home_two(s.calendar.year);
+        (s, worker)
+    }
+
+    fn wait_for(s: &mut Settlement, mut pred: impl FnMut(&Settlement) -> bool) {
+        for _ in 0..3000 {
+            advance(s, 0.125);
+            assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+            if pred(s) {
+                return;
+            }
+        }
+        panic!("request never reached expected phase: {:?}", s.expansion);
+    }
+
+    #[test]
+    fn sporadic_families_physically_build_two_distinct_houses_on_clear_ground() {
+        let (mut s, _) = test_village();
+        assert!(crate::world::walkable(ENTRY));
+        let initial_inventory = s.logs.len();
+        for slot in 0..SITES.len() {
+            assert!(
+                site_clear(slot, &s.expansion),
+                "plot #{} unavailable",
+                slot + 3
+            );
+            // Arrivals from beyond the yard are real, but do not change ownership
+            // before a player accepts a proposal.
+            wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+            let home_id = id_for(slot);
+            assert_eq!(s.count(LogLocation::ExpansionCargo(home_id)), 0);
+            let held_inventory = s.logs.clone();
+            for _ in 0..100 {
+                advance(&mut s, 0.125);
+            }
+            assert_eq!(s.logs, held_inventory);
+            s.forestry.priority = TimberPriority::Winter;
+            s.household.hearth.request();
+            if slot == 1 {
+                assert!(receive_request(&mut s).contains("unreserved"));
+                assert_eq!(s.expansion.ready(), Some(slot));
+            }
+            s.household.hearth.ordered = false;
+            assert!(receive_request(&mut s).contains("welcomed"));
+            assert_eq!(
+                s.count(LogLocation::ExpansionReserved(home_id)),
+                TIMBER_COST
+            );
+            assert!(receive_request(&mut s).contains("No family"));
+            wait_for(&mut s, |s| {
+                s.expansion.families[slot].phase == Phase::CarryingWood
+            });
+            let log = s.expansion.families[slot].cargo.unwrap();
+            assert_eq!(s.logs[log], LogLocation::ExpansionCargo(home_id));
+            let json = serde_json::to_string(&s).unwrap();
+            let saved = serde_json::from_str::<Settlement>(&json).unwrap();
+            assert_eq!(serde_json::to_string(&saved).unwrap(), json);
+            s = saved;
+            wait_for(&mut s, |s| {
+                s.expansion.families[slot].phase == Phase::Settled
+            });
+            assert_eq!(s.logs[log], LogLocation::ExpansionBuilt(home_id));
+            assert_eq!(s.count(LogLocation::ExpansionBuilt(home_id)), TIMBER_COST);
+            assert!(blocks(SITES[slot], &s.expansion));
+            for _ in 0..160 {
+                advance(&mut s, 0.1);
+                for id in IDS[slot] {
+                    let p = pose(&s, id).unwrap().position;
+                    assert!(crate::world::walkable(p) && !blocks(p, &s.expansion));
+                }
+            }
+        }
+        assert_eq!(s.stored(), 0);
+        assert_eq!(s.logs.len(), initial_inventory);
+        assert_eq!(s.count(LogLocation::Homestead), 2);
+        assert_eq!(s.expansion.residents().count(), 6);
+        assert!(s.people.valid_for(
+            s.calendar.year,
+            [1, 3].into_iter().chain(s.additional_residents())
+        ));
+    }
+}

@@ -1,0 +1,247 @@
+//! Household members are simulated alongside workers, without giving children adult logistics jobs.
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const HOME_TWO_PARTNER: u32 = 6;
+pub const HOME_TWO_ELDER: u32 = 7;
+pub const HOME_TWO_YOUNGER: u32 = 8;
+pub const HOME_TWO_MEMBERS: [u32; 3] = [HOME_TWO_PARTNER, HOME_TWO_ELDER, HOME_TWO_YOUNGER];
+
+const YARDS: [[Vec2; 3]; 3] = [
+    [
+        Vec2::new(-11.4, -1.55),
+        Vec2::new(-12.4, -0.5),
+        Vec2::new(-12.0, 0.55),
+    ],
+    [
+        Vec2::new(-11.0, -0.8),
+        Vec2::new(-10.0, 0.15),
+        Vec2::new(-11.2, 1.2),
+    ],
+    [
+        Vec2::new(-10.25, -1.55),
+        Vec2::new(-9.45, -0.65),
+        Vec2::new(-9.0, 0.35),
+    ],
+];
+const TIMES: [f64; 6] = [2.4, 4.1, 2.0, 2.8, 3.2, 4.3];
+const PERIOD: f64 = 18.8;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FamilyYard {
+    seconds: f64,
+}
+
+pub struct Pose {
+    pub position: Vec2,
+    pub yaw: f32,
+    pub scale: f32,
+    pub stride: f32,
+    pub activity: &'static str,
+}
+
+impl FamilyYard {
+    pub fn advance(&mut self, dt: f64) {
+        if dt.is_finite() && dt > 0.0 {
+            self.seconds = (self.seconds + dt) % PERIOD;
+        }
+    }
+    pub fn valid(&self) -> bool {
+        (0.0..PERIOD).contains(&self.seconds)
+    }
+    pub fn pose(&self, i: usize) -> Pose {
+        let path = YARDS[i];
+        let time = (self.seconds + [0.0, 4.0, 8.0][i]) % PERIOD;
+        let mut t = time;
+        for (leg, d) in TIMES.into_iter().enumerate() {
+            if t < d || leg == 5 {
+                let from = path[leg / 2];
+                let to = path[(leg / 2 + 1) % path.len()];
+                let direction = to - from;
+                let u = (t / d).clamp(0.0, 1.0) as f32;
+                let moving = leg % 2 == 0;
+                let stride = if moving {
+                    (t as f32 * 8.0).sin() * 0.35 * (std::f32::consts::PI * u).sin()
+                } else {
+                    0.0
+                };
+                return Pose {
+                    position: if moving { from.lerp(to, u) } else { to },
+                    yaw: direction.x.atan2(direction.y),
+                    scale: [1.0, 0.72, 0.58][i % 3],
+                    stride,
+                    activity: match (i, moving) {
+                        (0, true) => "Walking across the farmyard",
+                        (0, false) => "Taking a turn in the yard",
+                        (_, true) => "Playing in the yard",
+                        _ => "Resting between games",
+                    },
+                };
+            }
+            t -= d;
+        }
+        unreachable!()
+    }
+}
+pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
+    if let Some(i) = HOME_TWO_MEMBERS.iter().position(|&member| member == id) {
+        Some(s.homestead.family.as_ref()?.pose(i))
+    } else {
+        crate::expansion::pose(s, id)
+    }
+}
+
+pub struct SettlerPlugin;
+impl Plugin for SettlerPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Startup, setup).add_systems(Update, sync);
+    }
+}
+#[derive(Component)]
+enum MemberVisual {
+    Body(u32),
+    Limb(u32, f32),
+}
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.105));
+    let ball = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("resident head"));
+    let skin = materials.add(Color::srgb(0.73, 0.48, 0.33));
+    let hair = materials.add(Color::srgb(0.23, 0.15, 0.085));
+    let dark = materials.add(Color::srgb(0.17, 0.135, 0.105));
+    for (i, id) in HOME_TWO_MEMBERS
+        .into_iter()
+        .chain(crate::expansion::IDS.into_iter().flatten())
+        .enumerate()
+    {
+        let wool = materials.add(
+            [
+                Color::srgb(0.38, 0.27, 0.47),
+                Color::srgb(0.58, 0.36, 0.16),
+                Color::srgb(0.28, 0.39, 0.29),
+            ][i % 3],
+        );
+        commands
+            .spawn((
+                MemberVisual::Body(id),
+                Name::new(format!("Farmstead resident #{id}")),
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .with_children(|c| {
+                for (mesh, mat, at, size) in [
+                    (
+                        cube.clone(),
+                        wool.clone(),
+                        Vec3::new(0., 0.96, 0.),
+                        Vec3::new(0.42, 0.67, 0.29),
+                    ),
+                    (
+                        cube.clone(),
+                        dark.clone(),
+                        Vec3::new(0., 0.79, 0.),
+                        Vec3::new(0.43, 0.045, 0.303),
+                    ),
+                    (
+                        ball.clone(),
+                        skin.clone(),
+                        Vec3::new(0., 1.46, 0.015),
+                        Vec3::new(0.143, 0.181, 0.145),
+                    ),
+                    (
+                        ball.clone(),
+                        hair.clone(),
+                        Vec3::new(0., 1.549, -0.035),
+                        Vec3::new(0.147, 0.123, 0.13),
+                    ),
+                ] {
+                    c.spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(mat),
+                        Transform::from_translation(at).with_scale(size),
+                    ));
+                }
+                for side in [-1.0_f32, 1.0] {
+                    for (y, x, length, material, direction) in [
+                        (0.67, 0.115, 0.62, dark.clone(), side),
+                        (1.2, 0.254, 0.47, wool.clone(), -side),
+                    ] {
+                        c.spawn((
+                            MemberVisual::Limb(id, direction),
+                            Transform::from_xyz(x * side, y, 0.),
+                            Visibility::Inherited,
+                        ))
+                        .with_children(|limb| {
+                            limb.spawn((
+                                Mesh3d(cube.clone()),
+                                MeshMaterial3d(material),
+                                Transform::from_xyz(0., -length / 2., 0.)
+                                    .with_scale(Vec3::new(0.105, length, 0.115)),
+                            ));
+                        });
+                    }
+                }
+            });
+    }
+}
+fn sync(
+    s: Res<crate::simulation::Settlement>,
+    mut parts: Query<(&MemberVisual, &mut Transform, &mut Visibility)>,
+) {
+    for (part, mut tr, mut visible) in &mut parts {
+        match *part {
+            MemberVisual::Body(id) => {
+                let Some(pose) = pose(&s, id) else {
+                    *visible = Visibility::Hidden;
+                    continue;
+                };
+                *visible = Visibility::Inherited;
+                let p = pose.position;
+                *tr = Transform::from_xyz(p.x, crate::landscape::height(p), p.y)
+                    .with_rotation(Quat::from_rotation_y(pose.yaw))
+                    .with_scale(Vec3::splat(pose.scale));
+            }
+            MemberVisual::Limb(id, side) => {
+                if let Some(pose) = pose(&s, id) {
+                    tr.rotation = Quat::from_rotation_x(side * pose.stride);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn yard_paths_are_clear_and_members_pause_as_well_as_walk() {
+        let mut family = FamilyYard::default();
+        for _ in 0..400 {
+            for i in 0..3 {
+                let pose = family.pose(i);
+                assert!(
+                    crate::world::walkable(pose.position),
+                    "{i}: {}",
+                    pose.position
+                );
+            }
+            family.advance(0.1);
+        }
+        let mut family = FamilyYard::default();
+        let initial = family.pose(0).position;
+        family.advance(1.0);
+        assert!(family.pose(0).position.distance(initial) > 0.3);
+        family.advance(2.0);
+        let stopped = family.pose(0).position;
+        family.advance(1.0);
+        assert_eq!(family.pose(0).position, stopped);
+        let mut restored: FamilyYard =
+            serde_json::from_slice(&serde_json::to_vec(&family).unwrap()).unwrap();
+        family.advance(3.0);
+        restored.advance(3.0);
+        assert_eq!(family.pose(0).position, restored.pose(0).position);
+    }
+}

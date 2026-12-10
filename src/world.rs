@@ -546,19 +546,21 @@ fn walkable_with(p: Vec2, woodland: Option<&crate::woodland::Woodland>) -> bool 
         }
         && !crate::landscape::wall_blocks(p)
         && !crate::livestock::fence_blocks(p)
+        && !crate::trade::booth_blocks(p)
         && !(p.x > -0.10 && p.x < 4.10 && p.y.abs() < 2.85)
         && !(p.x > -8.85 && p.x < -5.15 && p.y > 0.05 && p.y < 1.95)
         && !(0..9).any(|i| p.distance_squared(pine_position(i)) < 0.35_f32.powi(2))
 }
 #[cfg(test)]
 pub fn slide(position: Vec2, displacement: Vec2) -> Vec2 {
-    slide_with(position, displacement, None)
+    slide_with(position, displacement, None, None)
 }
 
 pub fn slide_with(
     position: Vec2,
     displacement: Vec2,
     woodland: Option<&crate::woodland::Woodland>,
+    expansion: Option<&crate::expansion::Expansion>,
 ) -> Vec2 {
     let mut p = position;
     // Substeps prevent crossing a footprint or shore after a long frame.
@@ -566,11 +568,15 @@ pub fn slide_with(
     let step = displacement / steps as f32;
     for _ in 0..steps {
         let next = p + Vec2::new(step.x, 0.0);
-        if walkable_with(next, woodland) {
+        if walkable_with(next, woodland)
+            && expansion.is_none_or(|e| crate::expansion::can_step(p, next, e))
+        {
             p = next;
         }
         let next = p + Vec2::new(0.0, step.y);
-        if walkable_with(next, woodland) {
+        if walkable_with(next, woodland)
+            && expansion.is_none_or(|e| crate::expansion::can_step(p, next, e))
+        {
             p = next;
         }
     }
