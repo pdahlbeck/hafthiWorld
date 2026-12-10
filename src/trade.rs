@@ -10,7 +10,7 @@ const TRADE_STOCK: Vec2 = Vec2::new(-6.3, 4.4);
 const BOOTH_SETBACK: f32 = 0.39;
 const STALL_ORIGIN: Vec2 = Vec2::new(TRADE_STOCK.x, TRADE_STOCK.y + BOOTH_SETBACK);
 const BACK_X: f32 = -1.08;
-const FRONT_X: f32 = 0.45;
+const FRONT_X: f32 = 0.66;
 const FRAME_Z: f32 = 1.08;
 
 /// Only solid wood blocks movement; the open front and the stock are accessible.
@@ -155,7 +155,7 @@ fn setup(
             };
             // Open to the existing work point, with a timber back against the shore wind.
             for x in [BACK_X, FRONT_X] {
-                let top = if x == BACK_X { 1.68 } else { 2.10 };
+                let top = if x == BACK_X { 1.68 } else { 2.22 };
                 for z in [-FRAME_Z, FRAME_Z] {
                     board(
                         "Limestone post footing",
