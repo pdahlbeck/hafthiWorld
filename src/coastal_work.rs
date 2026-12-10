@@ -100,6 +100,11 @@ impl Worker {
             C::UnloadingExportWool => {
                 let wool = self.carrying_wool.take().expect("outbound wool cargo");
                 s.flock.wool[wool] = crate::livestock::WoolLocation::Aboard;
+                s.people.record(
+                    self.id,
+                    s.calendar.date(),
+                    crate::people::DeedKind::LoadedWoolBundle,
+                );
                 self.coastal_start(C::ReturnFromBoat);
             }
             C::FishingAfloat => {

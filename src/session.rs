@@ -1231,6 +1231,82 @@ mod tests {
         assert!(bad.encode().is_err());
     }
     #[test]
+    fn old_wool_in_transit_credits_only_actual_loader_and_survives_reload() {
+        use crate::{
+            fishing::CoastalTask,
+            livestock::WoolLocation::{Aboard, Carried, Exported, Trader},
+            people::DeedKind::LoadedWoolBundle,
+            shipping::VoyagePhase,
+            simulation::Task,
+            trade::SaltLocation,
+        };
+        let mut s = Settlement::default();
+        s.calendar.advance(125.);
+        s.coastal_assigned = true;
+        s.coastal_owner = Some(2);
+        s.people.register(2);
+        s.voyage.phase = VoyagePhase::Loading;
+        // An older loading save already had one bundle aboard but no wool deed.
+        s.flock.wool = [Aboard, Trader, Trader, Trader];
+        s.barter.salt.fill(SaltLocation::Stored);
+        let founder = Worker::default();
+        let mut loader = Worker::for_home(1);
+        loader.id = 2;
+        loader.role = WorkerRole::Coastal;
+        loader.position = crate::trade::TRADE_WORK;
+        for _ in 0..250 {
+            loader.advance(0.0625, &mut s);
+            if loader.task == Task::Coastal(CoastalTask::UnloadingExportWool) {
+                break;
+            }
+        }
+        assert_eq!(loader.task, Task::Coastal(CoastalTask::UnloadingExportWool));
+        assert_eq!(loader.carrying_wool, Some(1));
+        let before = Snapshot {
+            settlement: s,
+            workers: vec![founder, loader],
+            seconds: 125.,
+            daylight: Daylight::default(),
+            resident_motion: default(),
+        };
+        let mut loaded = Snapshot::decode(&before.encode().unwrap()).unwrap();
+        let deeds = |snap: &Snapshot| snap.settlement.people.get(2).unwrap().deeds.clone();
+        assert!(deeds(&loaded).is_empty());
+        loaded.workers[1].advance(0.25, &mut loaded.settlement);
+        assert!(deeds(&loaded).is_empty());
+        assert_eq!(loaded.settlement.flock.wool[1], Carried);
+        loaded = Snapshot::decode(&loaded.encode().unwrap()).unwrap();
+        for _ in 0..64 {
+            loaded.workers[1].advance(1.0 / 64.0, &mut loaded.settlement);
+            if loaded.settlement.flock.wool[1] == Aboard {
+                break;
+            }
+        }
+        assert_eq!(loaded.settlement.flock.wool[1], Aboard);
+        assert_eq!(deeds(&loaded).len(), 1);
+        assert_eq!(deeds(&loaded)[0].kind, LoadedWoolBundle);
+        assert_eq!(deeds(&loaded)[0].date, loaded.settlement.calendar.date());
+
+        let paused = loaded.encode().unwrap();
+        loaded = Snapshot::decode(&paused).unwrap();
+        assert_eq!(paused, loaded.encode().unwrap());
+        for _ in 0..800 {
+            loaded.workers[1].advance(0.25, &mut loaded.settlement);
+            if loaded.settlement.voyage.phase == VoyagePhase::Completed {
+                break;
+            }
+        }
+        assert_eq!(loaded.settlement.flock.wool, [Exported; 4]);
+        assert!(loaded.settlement.people.get(1).unwrap().deeds.is_empty());
+        assert_eq!(deeds(&loaded).len(), 3); // Never backfill the first bundle.
+        assert!(deeds(&loaded).iter().all(|d| d.kind == LoadedWoolBundle));
+        assert_eq!(
+            deeds(&Snapshot::decode(&loaded.encode().unwrap()).unwrap()),
+            deeds(&loaded)
+        );
+    }
+
+    #[test]
     fn snapshot_restores_mid_blend_and_accepts_legacy_payload_without_motion() {
         use crate::character_motion::{Clip, MotionMemory};
         let mut game = app();
