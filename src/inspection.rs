@@ -18,7 +18,7 @@ use std::fmt::Write;
 
 const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
-const PANEL_HEIGHT: f32 = 310.0;
+const PANEL_HEIGHT: f32 = 328.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     NewHome,
@@ -751,7 +751,7 @@ fn setup(mut commands: Commands) {
                 .spawn((
                     InspectorNavigation,
                     Node {
-                        column_gap: px(3),
+                        column_gap: px(2),
                         ..default()
                     },
                 ))
@@ -774,7 +774,7 @@ fn setup(mut commands: Commands) {
                             Hovered::default(),
                             InspectButton(subject),
                             Node {
-                                padding: UiRect::axes(px(3), px(5)),
+                                padding: UiRect::axes(px(2), px(5)),
                                 ..default()
                             },
                             BackgroundColor(Color::srgb(0.25, 0.28, 0.23)),
