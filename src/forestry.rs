@@ -115,6 +115,8 @@ impl Settlement {
                     LogLocation::InTree
                         | LogLocation::Ground
                         | LogLocation::Carried
+                        | LogLocation::ExpansionReserved(_)
+                        | LogLocation::ExpansionCargo(_)
                         | LogLocation::Stored
                 )
             })
@@ -126,8 +128,19 @@ impl Settlement {
         let pending_plots = self.trees.iter().filter(|t| t.ordered && !t.felled).count();
         let pending_woods = usize::from(self.forestry.woodland.target.is_some());
         // Carried building/fuel timber temporarily reserves its old place as well.
-        let in_flow =
-            self.count(LogLocation::Ground) + self.count(LogLocation::Carried) + self.stored();
+        let in_flow = self.count(LogLocation::Ground)
+            + self.count(LogLocation::Carried)
+            + self
+                .logs
+                .iter()
+                .filter(|l| {
+                    matches!(
+                        l,
+                        LogLocation::ExpansionCargo(_) | LogLocation::ExpansionReserved(_)
+                    )
+                })
+                .count()
+            + self.stored();
         TIMBER_CAPACITY.saturating_sub(in_flow + (pending_plots + pending_woods) * LOGS_PER_TREE)
     }
     pub fn toggle_woodland(&mut self) -> bool {
@@ -246,11 +259,13 @@ impl Settlement {
     pub fn place_log(&mut self, i: usize, location: LogLocation) {
         let slot = (0..MAX_LOGS)
             .find(|&slot| {
-                !self
-                    .logs
-                    .iter()
-                    .enumerate()
-                    .any(|(j, &l)| j != i && l == location && self.forestry.slots[j] == slot)
+                !self.logs.iter().enumerate().any(|(j, &l)| {
+                    j != i
+                        && self.forestry.slots[j] == slot
+                        && (l == location
+                            || (location == LogLocation::Stored
+                                && matches!(l, LogLocation::ExpansionReserved(_))))
+                })
             })
             .expect("bounded log slots");
         self.forestry.slots[i] = slot;

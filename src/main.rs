@@ -8,6 +8,7 @@ mod cinematic;
 mod coast;
 mod dairy;
 mod dairy_visual;
+mod expansion;
 mod farming;
 mod fishing;
 mod fishing_boat;
@@ -29,6 +30,7 @@ mod presentation;
 mod rendering;
 mod resident;
 mod session;
+mod settlers;
 mod shipping;
 mod shore_cycles;
 mod simulation;
@@ -99,6 +101,7 @@ fn main() -> AppExit {
         ))
         .add_plugins((
             poultry_visual::PoultryVisualPlugin,
+            settlers::SettlerPlugin,
             dairy_visual::DairyVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,

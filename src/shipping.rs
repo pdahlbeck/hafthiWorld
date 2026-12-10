@@ -1,4 +1,4 @@
-//! Outbound collection of the shore visitor's already-paid wool, once per round.
+//! Outbound collection of the shore booth's already-paid wool, once per round.
 use crate::{
     livestock::{WOOL_UNITS, WoolLocation},
     simulation::Settlement,
@@ -76,7 +76,7 @@ impl Voyage {
             VoyagePhase::NotOrdered => "U: request wool collection",
             VoyagePhase::WaitingForTrade => "waiting for both salt trades and returns",
             VoyagePhase::Arriving => "approaching landing",
-            VoyagePhase::Loading => "loading paid wool from visitor's pile",
+            VoyagePhase::Loading => "loading paid wool from shore booth",
             VoyagePhase::Departing => "departing with wool",
             VoyagePhase::Completed => "shipment completed",
         }

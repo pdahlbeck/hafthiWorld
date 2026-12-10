@@ -56,6 +56,9 @@ pub enum LogLocation {
     Stored,
     Installed,
     Homestead,
+    ExpansionReserved(u32),
+    ExpansionCargo(u32),
+    ExpansionBuilt(u32),
     Home(u32),
     Burned(u32),
 }
@@ -78,6 +81,8 @@ pub struct Settlement {
     pub people: crate::people::People,
     #[serde(default)]
     pub homestead: crate::homestead::Homestead,
+    #[serde(default, skip_serializing_if = "crate::expansion::Expansion::is_idle")]
+    pub expansion: crate::expansion::Expansion,
     pub barter: Barter,
     pub calendar: Calendar,
     pub fishery: Fishery,
@@ -107,6 +112,7 @@ impl Default for Settlement {
             household: Household::default(),
             people: crate::people::People::founder(),
             homestead: crate::homestead::Homestead::default(),
+            expansion: Default::default(),
             barter: Barter::default(),
             calendar: Calendar::default(),
             fishery: Fishery::default(),
@@ -154,6 +160,17 @@ impl Settlement {
             .chain(self.dairy.iter().map(|_| crate::dairy::MILKER))
     }
 
+    pub fn additional_residents(&self) -> impl Iterator<Item = u32> {
+        self.chore_residents()
+            .chain(
+                self.homestead
+                    .family
+                    .iter()
+                    .flat_map(|_| crate::settlers::HOME_TWO_MEMBERS),
+            )
+            .chain(self.expansion.residents())
+    }
+
     pub(super) fn wanted_seed_sack(&self) -> Option<usize> {
         self.farm.seed_candidate().or_else(|| {
             if self.household_routine {
@@ -187,6 +204,9 @@ impl Settlement {
             &mut self.logs,
         );
         if self.homestead.arrived {
+            if let Some(family) = self.homestead.family.as_mut() {
+                family.advance(seconds);
+            }
             self.homestead.household.hearth.advance(
                 (seconds - growth_seconds).max(0.0),
                 2,
@@ -1179,6 +1199,7 @@ fn simulate(
         for worker in &mut crew {
             worker.advance_work(time.delta_secs(), &mut settlement);
         }
+        crate::expansion::advance(&mut settlement, time.delta_secs_f64());
     }
 }
 #[cfg(test)]

@@ -22,6 +22,7 @@ const PANEL_HEIGHT: f32 = 310.0;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     NewHome,
+    Expansion(usize),
     Timber,
     Home,
     Resident(u32),
@@ -57,7 +58,9 @@ impl Inspection {
                     .map(Subject::Resident)
                     .or(Some(Subject::Boat))
             }
-            Some(Subject::Boat | Subject::NewHome | Subject::Timber) => None,
+            Some(Subject::Boat | Subject::NewHome | Subject::Timber | Subject::Expansion(_)) => {
+                None
+            }
         };
     }
     fn over_panel(&self, cursor: Vec2, window: &Window) -> bool {
@@ -110,7 +113,8 @@ struct Controls<'w> {
     rig: Res<'w, CameraRig>,
 }
 fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) -> bool {
-    workers.iter().any(|w| w.id == id) || settlement.chore_residents().any(|member| member == id)
+    workers.iter().any(|w| w.id == id)
+        || settlement.additional_residents().any(|member| member == id)
 }
 
 fn input(
@@ -141,7 +145,7 @@ fn input(
             workers
                 .iter()
                 .map(|w| w.id)
-                .chain(settlement.chore_residents()),
+                .chain(settlement.additional_residents()),
         );
     }
     if input.rig.mode != CameraMode::Strategy {
@@ -245,6 +249,23 @@ fn pick_subject<'a>(
             hits.push((Subject::Resident(crate::poultry::CHILD), distance));
         }
     }
+    for id in crate::settlers::HOME_TWO_MEMBERS
+        .into_iter()
+        .chain(s.expansion.residents())
+    {
+        if let Some(pose) = crate::settlers::pose(s, id) {
+            let p = pose.position;
+            let half = pose.scale * 0.78;
+            if let Some(distance) = ray_box(
+                origin,
+                direction,
+                Vec3::new(p.x, crate::landscape::height(p) + half, p.y),
+                Vec3::new(0.35, half, 0.35),
+            ) {
+                hits.push((Subject::Resident(id), distance));
+            }
+        }
+    }
     if let Some(distance) = ray_box(
         origin,
         direction,
@@ -260,6 +281,22 @@ fn pick_subject<'a>(
         Vec3::new(1.5, 1.2, 2.0),
     ) {
         hits.push((Subject::NewHome, distance));
+    }
+    for (slot, family) in s.expansion.families.iter().enumerate() {
+        if !matches!(
+            family.phase,
+            crate::expansion::Phase::Asking | crate::expansion::Phase::Approaching
+        ) {
+            let at = crate::expansion::SITES[slot];
+            if let Some(distance) = ray_box(
+                origin,
+                direction,
+                Vec3::new(at.x, crate::landscape::height(at) + 1.0, at.y),
+                Vec3::new(1.5, 1.0, 2.0),
+            ) {
+                hits.push((Subject::Expansion(slot), distance));
+            }
+        }
     }
     if s.voyage.visible() {
         let p = s.voyage.position();
@@ -309,7 +346,7 @@ fn job(task: Task) -> &'static str {
         Task::Idle => "Resting / waiting for work",
         Task::ToCrewRest => "Returning to coastal rest spot",
         Task::Coastal(task) => match task {
-            C::ToExportPile => "Walking to visitor's wool",
+            C::ToExportPile => "Walking to shore booth's wool",
             C::LoadingExportWool => "Picking up paid wool",
             C::ToBoat => "Carrying wool to the landing",
             C::UnloadingExportWool => "Loading wool aboard",
@@ -384,11 +421,11 @@ fn job(task: Task) -> &'static str {
         Task::UnloadingFuel => "Delivering home firewood",
         Task::ToTradeStore => "Collecting wool for barter",
         Task::LoadingTradeWool => "Picking up barter wool",
-        Task::ToTrader => "Carrying wool to visitor",
+        Task::ToTrader => "Carrying wool to shore booth",
         Task::NewHome(_, _) => "Working for the second farmstead",
         Task::HandingTradeWool => "Paying wool for salt",
         Task::LoadingSalt => "Picking up paid salt",
-        Task::FromTrader => "Returning from visitor",
+        Task::FromTrader => "Returning from shore booth",
         Task::StoringSalt => "Storing imported salt",
     }
 }
@@ -412,17 +449,80 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::NewHome => {
             let h = &s.homestead;
             let pantry = crate::homestead::food(s, 2);
+            let request = s.expansion.ready().map_or_else(String::new, |slot| {
+                let name = s
+                    .people
+                    .get(crate::expansion::IDS[slot][0])
+                    .map_or("A family", |p| p.name.as_str());
+                format!("\n{name}'s family wants to settle. G: welcome.")
+            });
+            let names = [3]
+                .into_iter()
+                .chain(crate::settlers::HOME_TWO_MEMBERS)
+                .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
-                "SECOND FARMSTEAD\nTimber delivered: {} / {}\nBuilt: {} | resident: {}\n\nPantry: {} portions\nFood used: {} | missed: {}\nFirewood: {} | burned: {}\n\nG: order building / invite resident\nThe new resident carries real food and fuel to this household.",
+                "SECOND FARMSTEAD\nTimber delivered: {} / {}\nBuilt: {}\nResidents: {names}\n\nPantry: {} portions\nFood used: {} | missed: {}\nFirewood: {} | burned: {}\n\nG: order building\nA family moves in when built.{request}",
                 s.homestead_timbers(),
                 crate::homestead::TIMBER_COST,
                 h.complete,
-                h.arrived,
                 pantry,
                 h.household.food_used,
                 h.household.missed_rations,
                 s.count(LogLocation::Home(2)),
                 h.household.hearth.burned
+            )
+        }
+        Subject::Expansion(slot) => {
+            let Some(f) = s.expansion.families.get(slot) else {
+                return "No family at this plot.".into();
+            };
+            let home_id = crate::expansion::id_for(slot);
+            let names = crate::expansion::IDS[slot]
+                .into_iter()
+                .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "FARMSTEAD {home_id}\n{names}\n\n{}\nTimber installed: {} / {}",
+                f.phase.label(),
+                s.count(LogLocation::ExpansionBuilt(home_id)),
+                crate::homestead::TIMBER_COST
+            )
+        }
+        Subject::Resident(id) if crate::expansion::member(id).is_some() => {
+            let (slot, _) = crate::expansion::member(id).unwrap();
+            let (Some(pose), Some(person)) = (crate::settlers::pose(s, id), s.people.get(id))
+            else {
+                return "Resident unavailable".into();
+            };
+            let kin = person
+                .spouse
+                .and_then(|id| s.people.get(id))
+                .map(|partner| format!("Spouse: {}", partner.name))
+                .unwrap_or_else(|| {
+                    let parents = crate::expansion::IDS[slot][..2]
+                        .iter()
+                        .filter_map(|&id| s.people.get(id).map(|p| p.name.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" and ");
+                    format!("Parents: {parents}")
+                });
+            let id_home = crate::expansion::id_for(slot);
+            let status = if matches!(
+                s.expansion.families[slot].phase,
+                crate::expansion::Phase::Asking | crate::expansion::Phase::Approaching
+            ) {
+                "Visiting family".into()
+            } else {
+                format!("Household: {id_home}")
+            };
+            format!(
+                "{} (#{id})\nAge: {} | {status}\n{kin}\n\n{}",
+                person.name,
+                person.age(s.calendar.year),
+                pose.activity
             )
         }
         Subject::Resident(id) if id == crate::dairy::MILKER => {
@@ -469,6 +569,28 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 s.household.id,
                 p.child.phase.label(),
                 p.delivered
+            )
+        }
+        Subject::Resident(id) if crate::settlers::HOME_TWO_MEMBERS.contains(&id) => {
+            let (Some(pose), Some(person)) = (crate::settlers::pose(s, id), s.people.get(id))
+            else {
+                return "Resident unavailable".into();
+            };
+            let relation = if let Some(spouse) = person.spouse.and_then(|id| s.people.get(id)) {
+                format!("Spouse: {}", spouse.name)
+            } else {
+                let parents = [3, crate::settlers::HOME_TWO_PARTNER]
+                    .into_iter()
+                    .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                format!("Parents: {parents}")
+            };
+            format!(
+                "{} (#{id})\nAge: {} | Household: 2\n{relation}\n\n{}",
+                person.name,
+                person.age(s.calendar.year),
+                pose.activity
             )
         }
         Subject::Resident(id) => {
@@ -568,7 +690,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     WoolLocation::Fleece => "not yet clipped",
                     WoolLocation::Ground => "in pasture",
                     WoolLocation::Stored => "shared storage",
-                    WoolLocation::Trader => "paid at visitor pile",
+                    WoolLocation::Trader => "paid at shore booth",
                     WoolLocation::Carried => "resident carrying",
                     WoolLocation::Aboard => "aboard",
                     WoolLocation::Exported => "exported",
@@ -960,7 +1082,7 @@ mod tests {
         ];
         let text = description(Subject::Boat, &s, &[&worker]);
         for phrase in [
-            "Wool #1: paid at visitor pile",
+            "Wool #1: paid at shore booth",
             "Wool #2: resident carrying",
             "Wool #3: aboard",
             "Wool #4: exported",

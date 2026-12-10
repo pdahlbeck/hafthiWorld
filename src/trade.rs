@@ -5,7 +5,27 @@ use crate::{
 };
 use bevy::prelude::*;
 
-pub const TRADER_POSITION: Vec2 = Vec2::new(-6.3, 4.4);
+const TRADE_STOCK: Vec2 = Vec2::new(-6.3, 4.4);
+// Set the frame back from the path between the shared store and farmstead 2.
+const BOOTH_SETBACK: f32 = 0.39;
+const STALL_ORIGIN: Vec2 = Vec2::new(TRADE_STOCK.x, TRADE_STOCK.y + BOOTH_SETBACK);
+const BACK_X: f32 = -1.08;
+const NORTH_POST_X: f32 = 0.66;
+const SOUTH_POST_X: f32 = 0.45;
+const FRAME_Z: f32 = 1.08;
+
+/// Only solid wood blocks movement; the open front and the stock are accessible.
+pub fn booth_blocks(p: Vec2) -> bool {
+    let p = p - STALL_ORIGIN;
+    ((p.x - BACK_X).abs() < 0.15 && p.y.abs() < FRAME_Z + 0.12)
+        || [-FRAME_Z, FRAME_Z]
+            .into_iter()
+            .any(|z| (p.x - front_post_x(z)).abs() < 0.14 && (p.y - z).abs() < 0.14)
+}
+
+fn front_post_x(z: f32) -> f32 {
+    if z < 0. { NORTH_POST_X } else { SOUTH_POST_X }
+}
 pub const TRADE_WORK: Vec2 = Vec2::new(-5.65, 4.4);
 pub const WOOL_PRICE: usize = 2;
 pub const SALT_UNITS: usize = 2;
@@ -82,10 +102,10 @@ impl Barter {
     }
 }
 pub fn wool_position(index: usize) -> Vec2 {
-    TRADER_POSITION + Vec2::new(-0.45 + index as f32 * 0.28, -0.65)
+    TRADE_STOCK + Vec2::new(-0.45 + index as f32 * 0.28, -0.65)
 }
 pub fn salt_position(index: usize) -> Vec2 {
-    TRADER_POSITION + Vec2::new(-0.25 + index as f32 * 0.5, 0.7)
+    TRADE_STOCK + Vec2::new(-0.25 + index as f32 * 0.5, 0.7)
 }
 
 pub struct TradePlugin;
@@ -95,7 +115,7 @@ impl Plugin for TradePlugin {
     }
 }
 #[derive(Component)]
-struct ShoreTrader;
+struct ShoreTradeBooth;
 #[derive(Component)]
 struct SaltVisual(usize);
 fn setup(
@@ -103,45 +123,131 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let tunic = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.30, 0.34, 0.43),
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    let skin = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.68, 0.48, 0.34),
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-    let cloth = materials.add(Color::srgb(0.75, 0.69, 0.51));
+    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
+    let timber = materials.add(Color::srgb(0.31, 0.20, 0.12));
+    let boards = [
+        materials.add(Color::srgb(0.40, 0.28, 0.17)),
+        materials.add(Color::srgb(0.47, 0.33, 0.20)),
+        materials.add(Color::srgb(0.43, 0.31, 0.19)),
+    ];
+    let shakes = [
+        materials.add(Color::srgb(0.30, 0.27, 0.21)),
+        materials.add(Color::srgb(0.36, 0.31, 0.24)),
+        materials.add(Color::srgb(0.39, 0.34, 0.25)),
+    ];
+    let limestone = materials.add(Color::srgb(0.58, 0.55, 0.49));
+    let cloth = materials.add(Color::srgb(0.46, 0.22, 0.15));
     let pale = materials.add(Color::srgb(0.85, 0.83, 0.74));
-    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
     commands
         .spawn((
-            ShoreTrader,
-            Name::new("Shore visitor — finite wool/salt offer"),
-            Transform::from_xyz(TRADER_POSITION.x, 0.2, TRADER_POSITION.y),
+            ShoreTradeBooth,
+            Name::new("Shore trade booth"),
+            Transform::from_xyz(
+                STALL_ORIGIN.x,
+                crate::landscape::height(STALL_ORIGIN),
+                STALL_ORIGIN.y,
+            ),
             Visibility::Inherited,
         ))
-        .with_children(|trader| {
-            trader
-                .spawn((
-                    crate::resident::StaticHuman(5),
-                    Mesh3d(meshes.add(crate::art::tunic())),
-                    MeshMaterial3d(tunic.clone()),
-                    Transform::from_xyz(0., 0.7, 0.),
-                ))
-                .with_children(|body| {
-                    crate::art::human_parts(body, &mut meshes, &mut materials, tunic, skin);
-                });
+        .with_children(|stall| {
+            let mut board = |name, material: &Handle<StandardMaterial>, at, size, orientation| {
+                stall.spawn((
+                    Name::new(name),
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_translation(at)
+                        .with_scale(size)
+                        .with_rotation(orientation),
+                ));
+            };
+            // Open to the existing work point, with a timber back against the shore wind.
+            for front in [false, true] {
+                let top = if front { 2.16 } else { 1.68 };
+                for z in [-FRAME_Z, FRAME_Z] {
+                    // The northern post clears the wool mat; the southern post
+                    // stays back from the existing fishing path.
+                    let x = if front { front_post_x(z) } else { BACK_X };
+                    board(
+                        "Limestone post footing",
+                        &limestone,
+                        Vec3::new(x, 0.025, z),
+                        Vec3::new(0.27, 0.12, 0.28),
+                        Quat::IDENTITY,
+                    );
+                    board(
+                        "Squared booth post",
+                        &timber,
+                        Vec3::new(x, top * 0.5, z),
+                        Vec3::new(0.18, top, 0.18),
+                        Quat::IDENTITY,
+                    );
+                    board(
+                        "Eaves cleat",
+                        &boards[0],
+                        Vec3::new(x, top - 0.29, z - z.signum() * 0.15),
+                        Vec3::new(0.10, 0.49, 0.11),
+                        Quat::IDENTITY,
+                    );
+                }
+                let (x, yaw) = if front {
+                    (
+                        (NORTH_POST_X + SOUTH_POST_X) * 0.5,
+                        ((SOUTH_POST_X - NORTH_POST_X) / (2. * FRAME_Z)).atan(),
+                    )
+                } else {
+                    (BACK_X, 0.)
+                };
+                board(
+                    "Eaves beam",
+                    &timber,
+                    Vec3::new(x, top, 0.),
+                    Vec3::new(0.17, 0.13, 2.32),
+                    Quat::from_rotation_y(yaw),
+                );
+            }
+            for i in 0..12 {
+                board(
+                    "Split back board",
+                    &boards[i % boards.len()],
+                    Vec3::new(BACK_X - 0.015, 0.78, (i as f32 - 5.5) * 0.172),
+                    Vec3::new(0.084, 1.45 + 0.04 * (i % 3) as f32, 0.169),
+                    Quat::IDENTITY,
+                );
+            }
+            let pitch: f32 = 0.268;
+            for row in 0..5 {
+                let x = -1.12 + row as f32 * 0.40;
+                for i in 0..8 {
+                    let stagger = 0.10 * (row % 2) as f32;
+                    let z = (i as f32 - 3.5) * 0.33 + stagger - 0.05;
+                    board(
+                        "Overlapping wooden roof shake",
+                        &shakes[(i + 2 * row) % shakes.len()],
+                        Vec3::new(x, 1.75 + (x - BACK_X) * pitch.tan() + row as f32 * 0.014, z),
+                        Vec3::new(0.55, 0.065, 0.325),
+                        Quat::from_rotation_z(pitch),
+                    );
+                }
+            }
+            // Paid wool and offered salt remain the actual existing cargo meshes,
+            // on separate low mats so both are visible through the open front.
+            for (z, material) in [(-0.65, &boards[1]), (0.7, &cloth)] {
+                board(
+                    "Stock pallet",
+                    &timber,
+                    Vec3::new(-0.05, 0.025, z - BOOTH_SETBACK),
+                    Vec3::new(1.34, 0.075, 0.56),
+                    Quat::IDENTITY,
+                );
+                board(
+                    "Stock display",
+                    material,
+                    Vec3::new(-0.05, 0.065, z - BOOTH_SETBACK),
+                    Vec3::new(1.28, 0.022, 0.50),
+                    Quat::IDENTITY,
+                );
+            }
         });
-    // A small cloth spread identifies the visitor's stock without a fictional harbour build.
-    commands.spawn((
-        Mesh3d(cube),
-        MeshMaterial3d(cloth),
-        Transform::from_xyz(TRADER_POSITION.x, 0.22, TRADER_POSITION.y + 0.7)
-            .with_scale(Vec3::new(1.35, 0.025, 0.7)),
-    ));
     let pouch = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("valid salt pouch"));
     for i in 0..SALT_UNITS {
         commands.spawn((
@@ -396,7 +502,37 @@ mod tests {
         assert_eq!(s.barter.count(SaltLocation::Stored), SALT_UNITS);
     }
     #[test]
-    fn visitor_wool_salt_and_worker_entities_persist_in_both_camera_modes() {
+    fn booth_leaves_barter_shipping_fishing_and_farmstead_approaches_clear() {
+        let landing = crate::shipping::LANDING_WORK;
+        for i in 0..=100 {
+            let t = i as f32 / 100.;
+            assert!(crate::world::walkable(TRADE_WORK.lerp(landing, t)));
+            assert!(crate::world::walkable(
+                STOCKPILE.lerp(crate::homestead::GATE, t)
+            ));
+            assert!(crate::world::walkable(
+                STOCKPILE.lerp(crate::fishing::FISHING_SPOT, t)
+            ));
+            assert!(crate::world::walkable(
+                crate::simulation::COASTAL_REST.lerp(crate::fishing::FISHING_SPOT, t)
+            ));
+        }
+        assert!(!crate::world::walkable(
+            STALL_ORIGIN + Vec2::new(BACK_X, 0.)
+        ));
+        assert!(!crate::world::walkable(
+            STALL_ORIGIN + Vec2::new(SOUTH_POST_X, FRAME_Z)
+        ));
+        for i in 0..WOOL_UNITS {
+            assert!(crate::world::walkable(wool_position(i)));
+        }
+        for i in 0..SALT_UNITS {
+            assert!(crate::world::walkable(salt_position(i)));
+        }
+    }
+
+    #[test]
+    fn booth_wool_salt_and_worker_entities_persist_in_both_camera_modes() {
         use bevy::time::TimeUpdateStrategy;
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
@@ -408,11 +544,19 @@ mod tests {
             .init_resource::<CameraRig>()
             .add_plugins((SimulationPlugin, LivestockPlugin, TradePlugin));
         app.update();
-        let visitor = app
+        let booth = app
             .world_mut()
-            .query_filtered::<Entity, With<ShoreTrader>>()
+            .query_filtered::<Entity, With<ShoreTradeBooth>>()
             .single(app.world())
             .unwrap();
+        assert!(app.world().get::<Children>(booth).unwrap().len() > 40);
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<crate::resident::StaticHuman>>()
+                .iter(app.world())
+                .count(),
+            0
+        );
         let worker = app
             .world_mut()
             .query_filtered::<Entity, With<Worker>>()
@@ -440,7 +584,7 @@ mod tests {
                 app.world().get::<Worker>(worker).unwrap(),
             );
         }
-        assert!(app.world().get::<ShoreTrader>(visitor).is_some());
+        assert!(app.world().get::<ShoreTradeBooth>(booth).is_some());
         assert_eq!(app.world().entities().len(), entity_count);
         assert_eq!(
             app.world()

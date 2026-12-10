@@ -34,6 +34,8 @@ pub struct Person {
     pub parent: Option<PersonId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deeds: Vec<Deed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spouse: Option<PersonId>,
 }
 impl Person {
     pub fn age(&self, year: u64) -> u64 {
@@ -68,6 +70,7 @@ impl People {
             sibling: None,
             parent: None,
             deeds: Vec::new(),
+            spouse: None,
         });
         if self.0.contains_key(&1) && self.0.contains_key(&3) {
             self.0.get_mut(&1).unwrap().sibling = Some(3);
@@ -85,6 +88,7 @@ impl People {
                 sibling: None,
                 parent: Some(1),
                 deeds: Vec::new(),
+                spouse: None,
             });
     }
 
@@ -98,7 +102,60 @@ impl People {
                 sibling: None,
                 parent: None,
                 deeds: Vec::new(),
+                spouse: None,
             });
+    }
+
+    pub fn register_home_two(&mut self, year: u64) {
+        use crate::settlers::HOME_TWO_MEMBERS;
+        let [partner, elder, younger] = HOME_TWO_MEMBERS;
+        if let Some(adult) = self.0.get_mut(&3) {
+            adult.spouse = Some(partner);
+        }
+        let year = i64::try_from(year).unwrap_or(i64::MAX);
+        for (id, name, age, parent, spouse) in [
+            (partner, "Ragnhild", 29, None, Some(3)),
+            (elder, "Orm", 9, Some(3), None),
+            (younger, "Liv", 6, Some(3), None),
+        ] {
+            self.0.entry(id).or_insert_with(|| Person {
+                name: name.into(),
+                birth_year: year.saturating_sub(age),
+                sibling: if id == elder {
+                    Some(younger)
+                } else if id == younger {
+                    Some(elder)
+                } else {
+                    None
+                },
+                parent,
+                spouse,
+                deeds: Vec::new(),
+            });
+        }
+    }
+
+    pub fn register_expansion(&mut self, slot: usize, year: u64) {
+        let [head, partner, child] = crate::expansion::IDS[slot];
+        let year = i64::try_from(year).unwrap_or(i64::MAX);
+        let names = [["Asgaut", "Inga", "Tove"], ["Hallvard", "Alva", "Gorm"]][slot];
+        for (i, (id, age, parent, spouse)) in [
+            (head, 31, None, Some(partner)),
+            (partner, 29, None, Some(head)),
+            (child, 8, Some(head), None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            self.0.entry(id).or_insert_with(|| Person {
+                name: names[i].into(),
+                birth_year: year.saturating_sub(age),
+                parent,
+                spouse,
+                sibling: None,
+                deeds: Vec::new(),
+            });
+        }
     }
 
     pub fn get(&self, id: PersonId) -> Option<&Person> {
@@ -139,7 +196,19 @@ impl People {
                     && name.chars().count() <= 32
                     && !name.chars().any(char::is_control)
                     && i128::from(person.birth_year) <= i128::from(year)
-                    && person.parent == (id == crate::poultry::CHILD).then_some(1)
+                    && person.parent
+                        == match id {
+                            crate::poultry::CHILD => Some(1),
+                            crate::settlers::HOME_TWO_ELDER | crate::settlers::HOME_TWO_YOUNGER => {
+                                Some(3)
+                            }
+                            _ => crate::expansion::member(id).and_then(|(slot, offset)| {
+                                (offset == 2).then_some(crate::expansion::IDS[slot][0])
+                            }),
+                        }
+                    && person.spouse.is_none_or(|other| {
+                        other != id && self.get(other).is_some_and(|p| p.spouse == Some(id))
+                    })
                     && person.parent.is_none_or(|parent| {
                         self.get(parent)
                             .is_some_and(|p| p.birth_year < person.birth_year)

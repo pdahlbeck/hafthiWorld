@@ -126,11 +126,16 @@ impl Route {
     }
 
     pub fn plan(from: Vec2, to: Vec2) -> Option<Self> {
-        if clear(from, to) {
+        Self::plan_avoiding(from, to, |_| false)
+    }
+
+    pub fn plan_avoiding(from: Vec2, to: Vec2, blocked: impl Fn(Vec2) -> bool) -> Option<Self> {
+        let open = |p| walkable(p) && !blocked(p);
+        if clear(from, to, &open) {
             return Some(Self(vec![to.to_array()]));
         }
-        let start = bridge(from)?;
-        let end = bridge(to)?;
+        let start = bridge(from, &open)?;
+        let end = bridge(to, &open)?;
         let mut queue = BinaryHeap::from([(0i32, start)]);
         let mut costs = HashMap::from([(start, (0i32, start))]);
         while let Some((score, key)) = queue.pop() {
@@ -162,7 +167,7 @@ impl Route {
                 let next = (key.0 + dx, key.1 + dy);
                 let next_cost = cost + if dx == 0 || dy == 0 { 10 } else { 14 };
                 if costs.get(&next).is_some_and(|&(c, _)| c <= next_cost)
-                    || !clear(point(key), point(next))
+                    || !clear(point(key), point(next), &open)
                 {
                     continue;
                 }
@@ -182,11 +187,11 @@ fn heuristic(a: Cell, b: Cell) -> i32 {
     let (x, y) = ((a.0 - b.0).abs(), (a.1 - b.1).abs());
     10 * x.max(y) + 4 * x.min(y)
 }
-fn clear(a: Vec2, b: Vec2) -> bool {
+fn clear(a: Vec2, b: Vec2, open: &impl Fn(Vec2) -> bool) -> bool {
     let steps = (a.distance(b) / 0.10).ceil().max(1.0) as u32;
-    (0..=steps).all(|i| walkable(a.lerp(b, i as f32 / steps as f32)))
+    (0..=steps).all(|i| open(a.lerp(b, i as f32 / steps as f32)))
 }
-fn bridge(p: Vec2) -> Option<Cell> {
+fn bridge(p: Vec2, open: &impl Fn(Vec2) -> bool) -> Option<Cell> {
     let grid = (p / GRID).round().as_ivec2();
     let mut nearby: Vec<_> = (-2..=2)
         .flat_map(|x| (-2..=2).map(move |y| (grid.x + x, grid.y + y)))
@@ -196,7 +201,7 @@ fn bridge(p: Vec2) -> Option<Cell> {
             .distance_squared(p)
             .total_cmp(&point(b).distance_squared(p))
     });
-    nearby.into_iter().find(|&c| clear(p, point(c)))
+    nearby.into_iter().find(|&c| clear(p, point(c), open))
 }
 
 #[cfg(test)]
@@ -300,11 +305,11 @@ mod tests {
     #[test]
     fn route_goes_around_existing_stone_wall() {
         let (start, end) = (Vec2::new(8., -10.), Vec2::new(14., -10.));
-        assert!(!clear(start, end));
+        assert!(!clear(start, end, &walkable));
         let mut route = Route::plan(start, end).unwrap();
         let mut p = start;
         while let Some(next) = route.next() {
-            assert!(clear(p, next));
+            assert!(clear(p, next, &walkable));
             route.arrive();
             p = next;
         }

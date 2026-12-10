@@ -98,6 +98,7 @@ impl Snapshot {
             || self.seconds < 0.0
             || !s.forestry.valid(&s.logs, &s.trees)
             || !s.homestead_valid()
+            || !s.expansion.valid(&s.logs, s.homestead.arrived)
             || s.household.id != 1
             || s.household
                 .fish_used
@@ -140,7 +141,10 @@ impl Snapshot {
         }
         if !s.people.valid_for(
             s.calendar.year,
-            self.workers.iter().map(|w| w.id).chain(s.chore_residents()),
+            self.workers
+                .iter()
+                .map(|w| w.id)
+                .chain(s.additional_residents()),
         ) || !s.people.valid_history(s.calendar.date())
         {
             return Err("The saved session has inconsistent person records.".into());
@@ -928,7 +932,9 @@ mod tests {
                         .count(),
                     3
                 );
-                // Version-one saves before this slice have no person ledger.
+                // Version-one saves from before the person ledger also predate
+                // household families and new arrivals. This run may already
+                // include unaccepted visitors, who own no construction timber.
                 let mut old_file: SaveFile = serde_json::from_slice(&encoded).unwrap();
                 let mut old_payload: serde_json::Value =
                     serde_json::from_str(&old_file.payload).unwrap();
@@ -936,6 +942,14 @@ mod tests {
                     .as_object_mut()
                     .unwrap()
                     .remove("people");
+                old_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expansion");
+                old_payload["settlement"]["homestead"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("family");
                 old_file.payload = serde_json::to_string(&old_payload).unwrap();
                 old_file.checksum = checksum(old_file.payload.as_bytes());
                 let migrated = Snapshot::decode(&serde_json::to_vec(&old_file).unwrap()).unwrap();
@@ -945,17 +959,57 @@ mod tests {
                 let migrated_payload = serde_json::to_value(&migrated).unwrap();
                 let mut current_payload =
                     serde_json::to_value(Snapshot::decode(&encoded).unwrap()).unwrap();
-                for person in current_payload["settlement"]["people"]
+                current_payload["settlement"]["homestead"]
                     .as_object_mut()
                     .unwrap()
-                    .values_mut()
+                    .remove("family");
+                current_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expansion");
+                let people = current_payload["settlement"]["people"]
+                    .as_object_mut()
+                    .unwrap();
+                for id in crate::settlers::HOME_TWO_MEMBERS
+                    .into_iter()
+                    .chain(crate::expansion::IDS.into_iter().flatten())
                 {
-                    person.as_object_mut().unwrap().remove("deeds");
+                    people.remove(&id.to_string());
+                }
+                for person in people.values_mut() {
+                    let person = person.as_object_mut().unwrap();
+                    person.remove("deeds");
+                    person.remove("spouse");
                 }
                 // Compare like-for-like typed snapshots, including active cargo and person IDs.
                 assert!(
                     migrated_payload == current_payload,
                     "legacy migration differs beyond new deeds"
+                );
+                // Paused version-one saves remain unchanged. After resuming an old
+                // occupied house, only the previously missing members join, once.
+                let mut legacy_game = app();
+                migrated.restore(legacy_game.world_mut());
+                assert!(
+                    legacy_game
+                        .world()
+                        .resource::<Settlement>()
+                        .homestead
+                        .family
+                        .is_none()
+                );
+                legacy_game.world_mut().resource_mut::<Session>().paused = false;
+                for _ in 0..10 {
+                    legacy_game.update();
+                }
+                let s = legacy_game.world().resource::<Settlement>();
+                assert_eq!(
+                    s.people.get(3).unwrap().spouse,
+                    Some(crate::settlers::HOME_TWO_PARTNER)
+                );
+                assert_eq!(
+                    s.additional_residents().collect::<Vec<_>>(),
+                    crate::settlers::HOME_TWO_MEMBERS
                 );
                 let mut bad = Snapshot::decode(&encoded).unwrap();
                 bad.settlement.homestead.complete = false;
@@ -965,6 +1019,61 @@ mod tests {
             }
         }
         assert!(captured, "settler never carried actual harvested grain");
+    }
+    #[test]
+    fn migrant_builder_snapshot_keeps_exact_log_and_household_through_a_view_change() {
+        use crate::{expansion::Phase, simulation::LogLocation};
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.order_homestead();
+            for tree in 0..3 {
+                s.request_harvest(tree);
+            }
+        }
+        let mut carried = None;
+        for _ in 0..4200 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready() == Some(0) && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if let Some(member) = s.expansion.families.first() {
+                if member.phase == Phase::CarryingWood {
+                    carried = member.cargo;
+                    break;
+                }
+            }
+        }
+        let log = carried.expect("a new family physically fetched its wood");
+        let before = bytes(&mut game);
+        let mut restored = app();
+        Snapshot::decode(&before)
+            .unwrap()
+            .restore(restored.world_mut());
+        restored.world_mut().resource_mut::<CameraRig>().toggle();
+        for _ in 0..4 {
+            restored.update();
+        }
+        assert_eq!(bytes(&mut restored), before);
+        restored.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2500 {
+            restored.update();
+            if restored.world().resource::<Settlement>().expansion.families[0].phase
+                == Phase::Settled
+            {
+                break;
+            }
+        }
+        let s = restored.world().resource::<Settlement>();
+        assert_eq!(s.expansion.families[0].phase, Phase::Settled);
+        assert_eq!(
+            s.count(LogLocation::ExpansionBuilt(3)),
+            crate::homestead::TIMBER_COST
+        );
+        assert_eq!(s.logs[log], LogLocation::ExpansionBuilt(3));
+        assert_eq!(s.count(LogLocation::ExpansionReserved(3)), 0);
+        Snapshot::decode(&bytes(&mut restored)).unwrap();
     }
     #[test]
     fn legacy_snapshot_without_second_household_still_loads() {
