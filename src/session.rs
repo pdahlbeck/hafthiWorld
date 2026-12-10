@@ -932,7 +932,9 @@ mod tests {
                         .count(),
                     3
                 );
-                // Version-one saves before this slice have no person ledger.
+                // Version-one saves from before the person ledger also predate
+                // household families and new arrivals. This run may already
+                // include unaccepted visitors, who own no construction timber.
                 let mut old_file: SaveFile = serde_json::from_slice(&encoded).unwrap();
                 let mut old_payload: serde_json::Value =
                     serde_json::from_str(&old_file.payload).unwrap();
@@ -940,6 +942,10 @@ mod tests {
                     .as_object_mut()
                     .unwrap()
                     .remove("people");
+                old_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expansion");
                 old_payload["settlement"]["homestead"]
                     .as_object_mut()
                     .unwrap()
@@ -957,10 +963,17 @@ mod tests {
                     .as_object_mut()
                     .unwrap()
                     .remove("family");
+                current_payload["settlement"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("expansion");
                 let people = current_payload["settlement"]["people"]
                     .as_object_mut()
                     .unwrap();
-                for id in crate::settlers::HOME_TWO_MEMBERS {
+                for id in crate::settlers::HOME_TWO_MEMBERS
+                    .into_iter()
+                    .chain(crate::expansion::IDS.into_iter().flatten())
+                {
                     people.remove(&id.to_string());
                 }
                 for person in people.values_mut() {
