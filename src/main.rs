@@ -12,6 +12,7 @@ mod farming;
 mod fishing;
 mod fishing_boat;
 mod forestry;
+mod grazing;
 mod hearth;
 mod homestead;
 mod household;

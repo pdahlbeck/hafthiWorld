@@ -42,7 +42,9 @@ than archaeological reconstructions.
 
 ## Grazing cows and milk
 
-Two cows walk and graze beyond the sheep enclosure. When a cow is ready
+Two cows walk between patches beyond the sheep enclosure, stand and crop the
+grass, then turn and walk to another patch. The selected cow holds still while
+Eilikn approaches and milks it. When a cow is ready
 and the shelf has room, **Eilikn** walks out of the longhouse doorway,
 approaches the cow with an empty wooden vessel, and milks it. The same
 filled bucket is carried back and left at the pantry. Milk is usable food
@@ -308,7 +310,7 @@ Screenshots: [ripe plot in strategy](docs/screenshots/milestone4-ripe-strategy.p
 
 ## First sheep and wool chain
 
-Two original stylized sheep occupy the small three-sided wooden pen northeast of the house. They move and lower their heads using deterministic **simulation time**, in a small bounded grazing pattern. The pen's south side is open; its visible side/back rails block walking. They are the same persistent animal entities in both camera modes. Their grazing motion does not yet consume a grass/forage inventory.
+Two original stylized sheep occupy the small three-sided wooden pen northeast of the house. They walk between patches, stand with heads down to graze, and step through short turns using deterministic **simulation time**. The pen keeps both paths bounded. The pen's south side is open; its visible side/back rails block walking. They are the same persistent animal entities in both camera modes. Their grazing motion does not yet consume a grass/forage inventory.
 
 Press **C** or **Shear sheep** to order both unshorn animals clipped. Ordered animals hold their current positions until the existing worker reaches them; nothing is teleported to a separate scene. The worker goes via the southern stockpile approach and the east side of the house, enters the open pen, spends four simulation seconds clipping, then carries the two visible wool bundles individually to storage. Loose wool is collected before starting the next sheep. The shorn sheep has a smaller/darker coat and resumes its grazing motion; dropped bundles stay at their own fixed locations.
 
