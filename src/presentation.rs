@@ -472,21 +472,30 @@ fn sync_logs(
         };
         t.translation = match state {
             LogLocation::Home(2) => crate::homestead::fuel(settlement.forestry.slots[log.0]),
+            LogLocation::Home(id @ 3..=4) => {
+                crate::expansion::fuel_position(id, settlement.forestry.slots[log.0])
+            }
             LogLocation::Home(_) => crate::hearth::log_position(settlement.forestry.slots[log.0]),
             LogLocation::Ground => {
                 let p = settlement.log_ground_position(log.0);
                 Vec3::new(p.x, crate::landscape::height(p) + 0.18, p.y)
             }
             LogLocation::Carried => {
-                let Some(worker) = workers.iter().find(|w| w.carrying == Some(log.0)) else {
+                let Some(p) = workers
+                    .iter()
+                    .find(|w| w.carrying == Some(log.0))
+                    .map(|w| w.position)
+                    .or_else(|| {
+                        crate::expansion::carrier(
+                            &settlement.expansion,
+                            crate::expansion::Cargo::Wood(log.0),
+                        )
+                    })
+                else {
                     *visibility = Visibility::Hidden;
                     continue;
                 };
-                Vec3::new(
-                    worker.position.x,
-                    crate::landscape::height(worker.position) + 0.95,
-                    worker.position.y + 0.32,
-                )
+                Vec3::new(p.x, crate::landscape::height(p) + 0.95, p.y + 0.32)
             }
             LogLocation::ExpansionCargo(home_id) => {
                 let family = &settlement.expansion.families[(home_id - 3) as usize];
@@ -608,7 +617,9 @@ fn hud(
                 s.calendar.season().label(),
                 clock.0,
                 workers.iter().count() + s.additional_residents().count(),
-                crate::homestead::food(&s, 1) + crate::homestead::food(&s, 2),
+                (1..=4)
+                    .map(|id| crate::homestead::food(&s, id))
+                    .sum::<usize>(),
                 s.stored(),
                 orders.selected + 1,
                 feedback

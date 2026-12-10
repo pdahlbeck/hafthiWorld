@@ -47,6 +47,12 @@ impl Default for Household {
     }
 }
 impl Household {
+    pub(crate) fn for_id(id: u32) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
     pub fn request_supply(&mut self) -> bool {
         if self.supply_ordered {
             return false;

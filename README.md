@@ -180,9 +180,16 @@ the logs from shared storage themselves, puts up the walls and roof, then
 settles into their yard. There are two additional authored plots, for four
 houses in total. The plots and family members are inspectable in strategy;
 **I** cycles all current people in both views. The new houses, families and
-in-flight timber are saved. Food and hearth logistics still cover the first two
-homes; the new households currently own their building timber, not a fully
-simulated pantry or hearth.
+in-flight timber are saved. With household routines on (**F8**), the two new
+families fetch one meal's worth of grain or salted fish and one bundle of fuel
+at a time from the shared stores. They leave the last unreserved ration and
+respect timber already needed for construction or existing fuel requests.
+The same item is carried to the household's own outdoor racks, then eaten or
+burned on its own ration or winter clock. Select a farm in the strategy view
+to see its stocks, or use **I** to see who is carrying them. Turning F8 off
+prevents new trips; a trip already underway finishes. Older saves keep the
+existing families and supplies unchanged; their new routine can start once
+the game is unpaused and F8 is on.
 
 ## Current resident review
 

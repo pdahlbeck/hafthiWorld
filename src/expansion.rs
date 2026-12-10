@@ -1,4 +1,10 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
+mod supplies;
+
+use supplies::Supplies;
+pub(crate) use supplies::{Cargo, advance_needs, cargo, carrier, is_carrying, valid_supplies};
+pub use supplies::{fuel_position, pantry_position, stores};
+
 use crate::{
     homestead::{DOOR, TIMBER_COST},
     settlers::{FamilyYard, Pose},
@@ -44,6 +50,8 @@ pub struct Family {
     pub reached_site: bool,
     elapsed: f64,
     pub yard: FamilyYard,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplies: Option<Supplies>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -82,6 +90,7 @@ impl Expansion {
             reached_site: false,
             elapsed: 0.,
             yard: default(),
+            supplies: None,
         });
         people.register_expansion(slot, year);
     }
@@ -120,6 +129,23 @@ impl Expansion {
                 .enumerate()
                 .any(|(slot, &blocked)| blocked && in_footprint(slot, p))
         };
+        // A single supply trip can claim the surplus at a time. When both
+        // pantries are empty, give the less-fed household the next chance,
+        // not whichever house happens to be closer to the stockpile.
+        let food_turn = self
+            .families
+            .iter()
+            .enumerate()
+            .filter(|(slot, f)| {
+                f.phase == Phase::Settled && crate::homestead::delivered_food(s, id_for(*slot)) == 0
+            })
+            .min_by_key(|(slot, f)| {
+                (
+                    f.supplies.as_ref().map_or(0, |p| p.household.food_used),
+                    *slot,
+                )
+            })
+            .map(|(slot, _)| slot);
         for (slot, f) in self.families.iter_mut().enumerate() {
             let home_id = id_for(slot);
             match f.phase {
@@ -169,7 +195,12 @@ impl Expansion {
                         f.elapsed = 0.;
                     }
                 }
-                Phase::Settled => f.yard.advance(seconds),
+                Phase::Settled => {
+                    f.yard.advance(seconds);
+                    let mut supplies = f.supplies.take().unwrap_or_else(|| Supplies::new(home_id));
+                    supplies.advance(f, slot, seconds, s, &obstacle, food_turn == Some(slot));
+                    f.supplies = Some(supplies);
+                }
             }
         }
     }
@@ -207,6 +238,9 @@ impl Expansion {
                     && (0.0..ASSEMBLY).contains(&f.elapsed)
                     && (f.elapsed == 0. || f.phase == Phase::Assembling)
                     && f.yard.valid()
+                    && f.supplies
+                        .as_ref()
+                        .is_none_or(|supply| f.phase == Phase::Settled && supply.valid(id))
                     && carries.as_slice() == f.cargo.as_slice()
                     && assigned == f.cargo.is_some()
                     && reserved + built + carries.len()
@@ -358,6 +392,22 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let (slot, offset) = member(id)?;
     let f = s.expansion.families.get(slot)?;
     if f.phase == Phase::Settled {
+        if offset == 0
+            && let Some(supply) = &f.supplies
+        {
+            let at = f.position;
+            return Some(Pose {
+                position: at,
+                scale: 1.0,
+                yaw: f.facing,
+                stride: if f.route.is_some() {
+                    (at.x * 7. + at.y * 5.).sin() * 0.35
+                } else {
+                    0.
+                },
+                activity: supply.activity(),
+            });
+        }
         let mut pose = f.yard.pose(offset);
         pose.position += door(slot) - DOOR;
         return Some(pose);
@@ -500,5 +550,88 @@ mod tests {
             s.calendar.year,
             [1, 3].into_iter().chain(s.additional_residents())
         ));
+    }
+
+    #[test]
+    fn both_settled_families_carry_owned_food_and_winter_fuel_without_taking_reserves() {
+        use crate::{farming::GrainLocation as Grain, fishing::FishLocation as Fish};
+        let (mut s, _) = test_village();
+        for slot in 0..SITES.len() {
+            wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+            assert!(receive_request(&mut s).contains("welcomed"));
+            wait_for(&mut s, |s| {
+                s.expansion.families[slot].phase == Phase::Settled
+            });
+        }
+        let residents = s.people.clone();
+        let houses = s.logs.clone();
+        let room = s.farm.grain.len();
+        assert_eq!(room, 4);
+        s.farm.grain = [Grain::Stored, Grain::Stored, Grain::Stored, Grain::Home(1)];
+        s.fishery.fish[0] = Fish::PreservedStored;
+        s.farm.harvests = 1;
+        s.farm.seeds = crate::farming::SeedLocation::Sown;
+        s.household_routine = true;
+        wait_for(&mut s, |s| {
+            crate::homestead::delivered_food(s, 3) == 1
+                || s.expansion.families.iter().any(|f| f.supplies.is_some())
+                    && s.farm.count(Grain::Carried) > 0
+        });
+        assert!(cargo(&s.expansion).any(|c| matches!(c, Cargo::Grain(_))));
+        let payload = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&payload).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), payload);
+        assert!(valid_supplies(&s));
+        for slot in 0..SITES.len() {
+            wait_for(&mut s, |s| {
+                crate::homestead::delivered_food(s, id_for(slot)) == 1
+            });
+        }
+        assert_eq!(s.farm.grain[0], Grain::Stored); // seed sack
+        assert_eq!(s.farm.grain[3], Grain::Home(1)); // somebody else's pantry
+        assert_eq!(s.fishery.fish[0], Fish::PreservedStored); // shared reserve
+        s.household_routine = false;
+        advance_needs(&mut s, 40., 0.);
+        for id in 3..=4 {
+            assert_eq!(s.farm.count(Grain::Consumed(id)), 1);
+            assert_eq!(stores(&s.expansion, id).unwrap().food_used, 1);
+        }
+        assert_eq!(s.logs, houses);
+
+        // Replenished stocks are real numbered logs from a legal woodland round.
+        let mut worker = Worker::default();
+        s.toggle_woodland();
+        for _ in 0..12_000 {
+            worker.advance(0.0625, &mut s);
+            if s.stored() >= 5 {
+                break;
+            }
+        }
+        assert!(s.stored() >= 5);
+        s.toggle_woodland();
+        s.household.hearth.request();
+        for _ in 0..30 {
+            advance(&mut s, 0.125);
+        }
+        assert_eq!(cargo(&s.expansion).count(), 0); // F8 off
+        s.household_routine = true;
+        for id in 3..=4 {
+            wait_for(&mut s, |s| s.count(LogLocation::Home(id)) == 1);
+        }
+        assert!(s.stored() >= s.timber_winter_need());
+        advance_needs(&mut s, 0.125, 0.0);
+        for id in 3..=4 {
+            assert_eq!(s.count(LogLocation::Home(id)), 1);
+        }
+        advance_needs(&mut s, 40., 40.);
+        for id in 3..=4 {
+            assert_eq!(s.count(LogLocation::Burned(id)), 1);
+            assert_eq!(stores(&s.expansion, id).unwrap().hearth.burned, 1);
+        }
+        assert!(valid_supplies(&s));
+        assert_eq!(
+            serde_json::to_string(&s.people).unwrap(),
+            serde_json::to_string(&residents).unwrap()
+        );
     }
 }

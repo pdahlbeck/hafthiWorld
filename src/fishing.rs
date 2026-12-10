@@ -159,6 +159,10 @@ fn fish_position(location: FishLocation, index: usize, carrier: Vec2) -> (Vec2, 
             (STOCKPILE + Vec2::new(-0.8 + index as f32 * 0.26, 2.1), 0.36)
         }
         FishLocation::Home(2) => (crate::homestead::pantry(index), 0.36),
+        FishLocation::Home(id @ 3..=4) => (
+            crate::expansion::pantry_position(id, index) + Vec2::new(0., 0.35),
+            0.36,
+        ),
         FishLocation::Home(_) => (
             crate::household::PANTRY + Vec2::new(-0.5 + index as f32 * 0.3, 0.42),
             0.4,
@@ -260,12 +264,28 @@ fn sync(
                 let (p, y) = fish_position(
                     location,
                     visual.0,
-                    carrier.map_or(STOCKPILE, |w| w.position),
+                    carrier
+                        .map(|w| w.position)
+                        .or_else(|| {
+                            crate::expansion::carrier(
+                                &s.expansion,
+                                crate::expansion::Cargo::Fish(visual.0),
+                            )
+                        })
+                        .unwrap_or(STOCKPILE),
                 );
                 Vec3::new(
                     p.x,
                     if let Some(w) = carrier.filter(|w| crate::fishing_boat::wharf_task(w.task)) {
                         crate::fishing_boat::worker_height(w, clock.0) + 0.1
+                    } else if matches!(location, FishLocation::Home(3..=4))
+                        || crate::expansion::carrier(
+                            &s.expansion,
+                            crate::expansion::Cargo::Fish(visual.0),
+                        )
+                        .is_some()
+                    {
+                        y + crate::landscape::height(p)
                     } else {
                         y
                     },

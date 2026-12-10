@@ -304,15 +304,25 @@ fn sync(
                         continue;
                     }
                     GrainLocation::Home(2) => crate::homestead::pantry(i),
+                    GrainLocation::Home(id @ 3..=4) => crate::expansion::pantry_position(id, i),
                     GrainLocation::Home(_) => crate::household::pantry_position(i),
                     GrainLocation::Ground => grain_position(i),
                     GrainLocation::Carried => {
-                        let Some(worker) = workers.iter().find(|w| w.carrying_grain == Some(i))
+                        let Some(position) = workers
+                            .iter()
+                            .find(|w| w.carrying_grain == Some(i))
+                            .map(|w| w.position)
+                            .or_else(|| {
+                                crate::expansion::carrier(
+                                    &settlement.expansion,
+                                    crate::expansion::Cargo::Grain(i),
+                                )
+                            })
                         else {
                             *visible = Visibility::Hidden;
                             continue;
                         };
-                        worker.position + Vec2::new(0.3, 0.0)
+                        position + Vec2::new(0.3, 0.0)
                     }
                     GrainLocation::Stored => STOCKPILE + Vec2::new(-0.6 + i as f32 * 0.35, 0.8),
                 };
@@ -323,6 +333,16 @@ fn sync(
                         1.0
                     } else {
                         0.43
+                    } + if matches!(farm.grain[i], GrainLocation::Home(3..=4))
+                        || crate::expansion::carrier(
+                            &settlement.expansion,
+                            crate::expansion::Cargo::Grain(i),
+                        )
+                        .is_some()
+                    {
+                        crate::landscape::height(p)
+                    } else {
+                        0.
                     },
                     p.y,
                 );

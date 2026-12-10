@@ -230,6 +230,7 @@ impl Settlement {
                 &mut self.fishery.fish,
             );
         }
+        crate::expansion::advance_needs(self, seconds, (seconds - growth_seconds).max(0.0));
         self.flock.graze(seconds);
         if let Some(poultry) = &mut self.poultry {
             poultry.advance(seconds, self.household_routine);
