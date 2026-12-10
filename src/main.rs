@@ -17,6 +17,7 @@ mod grazing;
 mod hearth;
 mod homestead;
 mod household;
+mod hunting;
 mod inspection;
 mod landscape;
 mod livestock;

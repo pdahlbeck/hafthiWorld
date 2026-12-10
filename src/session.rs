@@ -104,9 +104,15 @@ impl Snapshot {
                 .fish_used
                 .saturating_add(s.household.eggs_used)
                 .saturating_add(s.household.milk_used)
+                .saturating_add(s.household.game_used)
                 > s.household.food_used
             || s.homestead.household.eggs_used != 0
             || s.homestead.household.milk_used != 0
+            || s.homestead.household.game_used != 0
+            || s.hunt.as_ref().map_or(s.household.game_used != 0, |h| {
+                !h.valid(s.household.game_used)
+                    || crate::expansion::blocks(h.position, &s.expansion)
+            })
             || s.dairy.as_ref().map_or(s.household.milk_used != 0, |d| {
                 !d.valid(s.household.milk_used)
             })
@@ -745,6 +751,59 @@ mod tests {
         assert!(restored.encode().is_ok());
         restored.settlement.dairy = None;
         assert!(restored.encode().is_err());
+    }
+
+    #[test]
+    fn hunting_snapshot_restores_exact_catch_and_existing_household() {
+        use crate::hunting::{Catch, HUNTER};
+        let mut settlement = Settlement::playable();
+        let mut worker = Worker::default();
+        let mut seconds = 0.0;
+        while seconds < 125.0 && settlement.hunt.as_ref().unwrap().catch != Catch::Carried(1) {
+            worker.advance(0.125, &mut settlement);
+            seconds += 0.125;
+        }
+        let hunt = settlement.hunt.as_ref().unwrap();
+        assert_eq!(hunt.catch, Catch::Carried(1));
+        assert_eq!(hunt.delivered, 0);
+        let older_home = settlement.household.id;
+        let original = Snapshot {
+            settlement,
+            workers: vec![worker],
+            seconds,
+            daylight: default(),
+            resident_motion: default(),
+        };
+        let encoded = original.encode().unwrap();
+        let mut game = app();
+        Snapshot::decode(&encoded)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut()
+            .resource_mut::<crate::camera::CameraRig>()
+            .toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), encoded);
+
+        let mut loaded = Snapshot::decode(&encoded).unwrap();
+        assert_eq!(loaded.settlement.household.id, older_home);
+        assert!(loaded.settlement.people.get(HUNTER).is_some());
+        loaded.settlement.household_routine = false;
+        for _ in 0..1800 {
+            loaded.workers[0].advance(0.125, &mut loaded.settlement);
+            if loaded.settlement.household.game_used == 1 {
+                break;
+            }
+        }
+        let h = loaded.settlement.hunt.as_ref().unwrap();
+        assert_eq!(
+            (h.caught, h.delivered, loaded.settlement.household.game_used),
+            (1, 1, 1)
+        );
+        assert_eq!(h.catch, Catch::None);
+        assert!(loaded.encode().is_ok());
+        loaded.settlement.hunt = None;
+        assert!(loaded.encode().is_err());
     }
 
     #[test]

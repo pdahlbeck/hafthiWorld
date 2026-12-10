@@ -17,6 +17,8 @@ pub struct Household {
     pub eggs_used: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub milk_used: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub game_used: u64,
     pub missed_rations: u64,
     pub hungry: bool,
     pub hearth: crate::hearth::Hearth,
@@ -36,6 +38,7 @@ impl Default for Household {
             fish_used: 0,
             eggs_used: 0,
             milk_used: 0,
+            game_used: 0,
             missed_rations: 0,
             hungry: false,
             hearth: crate::hearth::Hearth::default(),
@@ -61,7 +64,7 @@ impl Household {
         grain: &mut [GrainLocation],
         fish: &mut [crate::fishing::FishLocation],
     ) {
-        self.advance_food_with_yard(seconds, grain, fish, None, None);
+        self.advance_food_with_yard(seconds, grain, fish, None, None, None);
     }
     pub fn advance_food_with_yard(
         &mut self,
@@ -70,6 +73,7 @@ impl Household {
         fish: &mut [crate::fishing::FishLocation],
         poultry: Option<&mut crate::poultry::Poultry>,
         dairy: Option<&mut crate::dairy::Dairy>,
+        hunt: Option<&mut crate::hunting::Hunt>,
     ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
@@ -79,6 +83,7 @@ impl Household {
                 && !fish.contains(&crate::fishing::FishLocation::Home(self.id))
                 && !poultry.as_ref().is_some_and(|p| p.pantry() > 0)
                 && !dairy.as_ref().is_some_and(|p| p.pantry() > 0)
+                && !hunt.as_ref().is_some_and(|h| h.pantry() > 0)
             {
                 return;
             }
@@ -103,6 +108,11 @@ impl Household {
                 used += 1;
                 self.fish_used = self.fish_used.saturating_add(1);
             }
+        }
+        if let Some(hunt) = hunt {
+            let game = hunt.eat(due - used);
+            used += game;
+            self.game_used = self.game_used.saturating_add(game);
         }
         if let Some(dairy) = dairy {
             let milk = dairy.eat(due - used);

@@ -40,6 +40,22 @@ inspired the fictional child's name. His kinship, the division of chores,
 hen colors, nest construction and compressed cycle are game choices rather
 than archaeological reconstructions.
 
+## Woodland outings and food
+
+Sven is a named member of the first household. In a new game he can head out
+while the household routine is active, outside winter, and while there is room
+for a game bundle. Sometimes he returns empty-handed. On a successful outing
+he carries one actual bundle home and sets it on a dedicated shelf. The
+household eats that bundle using the same ration clock as its other food;
+none is added merely by leaving the village.
+
+Select **Hunt** in the strategy inspector, click Sven, or cycle residents
+with **I** in either view. Previous saves retain their old residents and
+cargo on load. Switch the routine on with **F8** (off and then on if already
+active) to welcome Sven in an older save. Switching it off while out does not
+cancel his delivery. The outing uses an abstract game outcome; it does not
+simulate historical methods or assume a particular quarry, tool or catch rate.
+
 ## Grazing cows and milk
 
 Two cows walk between patches beyond the sheep enclosure, stand and crop the
