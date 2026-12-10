@@ -29,10 +29,11 @@ const PATCHES: [[Patch; 4]; COWS] = [
         Patch::new(6.52, -7.54, 6.7),
     ],
     [
-        Patch::new(9.23, -8.13, 5.7),
-        Patch::new(9.92, -7.40, 10.4),
-        Patch::new(10.47, -8.37, 8.2),
-        Patch::new(9.88, -9.19, 7.3),
+        // Leave room for the milker between either flank and the wall at x=11.
+        Patch::new(9.07, -8.13, 5.7),
+        Patch::new(9.55, -6.87, 10.4),
+        Patch::new(9.92, -8.37, 8.2),
+        Patch::new(9.33, -9.19, 7.3),
     ],
 ];
 
