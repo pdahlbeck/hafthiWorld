@@ -99,6 +99,7 @@ impl Snapshot {
             || !s.forestry.valid(&s.logs, &s.trees)
             || !s.homestead_valid()
             || !s.expansion.valid(&s.logs, s.homestead.arrived)
+            || !crate::expansion::valid_supplies(s)
             || s.household.id != 1
             || s.household
                 .fish_used
@@ -156,13 +157,22 @@ impl Snapshot {
             return Err("The saved session has inconsistent person records.".into());
         }
         // Every physical carried item must belong to exactly one resident.
+        use crate::expansion::Cargo;
+        let family_cargo: Vec<_> = crate::expansion::cargo(&s.expansion).collect();
         let cargo = [
             (
                 s.logs
                     .iter()
                     .map(|l| *l == crate::simulation::LogLocation::Carried)
                     .collect::<Vec<_>>(),
-                self.workers.iter().map(|w| w.carrying).collect::<Vec<_>>(),
+                self.workers
+                    .iter()
+                    .map(|w| w.carrying)
+                    .chain(family_cargo.iter().filter_map(|c| match *c {
+                        Cargo::Wood(i) => Some(Some(i)),
+                        _ => None,
+                    }))
+                    .collect::<Vec<_>>(),
             ),
             (
                 s.farm
@@ -170,7 +180,14 @@ impl Snapshot {
                     .iter()
                     .map(|l| *l == crate::farming::GrainLocation::Carried)
                     .collect(),
-                self.workers.iter().map(|w| w.carrying_grain).collect(),
+                self.workers
+                    .iter()
+                    .map(|w| w.carrying_grain)
+                    .chain(family_cargo.iter().filter_map(|c| match *c {
+                        Cargo::Grain(i) => Some(Some(i)),
+                        _ => None,
+                    }))
+                    .collect(),
             ),
             (
                 s.flock
@@ -200,7 +217,14 @@ impl Snapshot {
                         )
                     })
                     .collect(),
-                self.workers.iter().map(|w| w.carrying_fish).collect(),
+                self.workers
+                    .iter()
+                    .map(|w| w.carrying_fish)
+                    .chain(family_cargo.iter().filter_map(|c| match *c {
+                        Cargo::Fish(i) => Some(Some(i)),
+                        _ => None,
+                    }))
+                    .collect(),
             ),
         ];
         for (slots, carriers) in cargo {

@@ -193,6 +193,35 @@ fn setup_site(
         perceptual_roughness: 1.,
         ..default()
     });
+    if site > 0 {
+        // Two low outdoor racks flank the approach. Visible contents are the
+        // existing grain/fish/log meshes, not decorative duplicate goods.
+        let id = crate::expansion::id_for(site - 1);
+        let pantry = crate::expansion::pantry_position(id, 1) + Vec2::new(0., 0.14);
+        let fuel = crate::expansion::fuel_position(id, 0).xz();
+        for (p, width) in [(pantry, 0.86), (fuel + Vec2::new(0.20, 0.), 0.72)] {
+            let at = Vec3::new(p.x, crate::landscape::height(p), p.y);
+            for (offset, size) in [
+                (Vec3::new(0., 0.14, 0.), Vec3::new(width, 0.09, 0.60)),
+                (
+                    Vec3::new(-width * 0.38, 0.06, 0.),
+                    Vec3::new(0.10, 0.12, 0.56),
+                ),
+                (
+                    Vec3::new(width * 0.38, 0.06, 0.),
+                    Vec3::new(0.10, 0.12, 0.56),
+                ),
+            ] {
+                commands.spawn((
+                    Part { site, stage: 4 },
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(wood.clone()),
+                    Transform::from_translation(at + offset).with_scale(size),
+                    Visibility::Hidden,
+                ));
+            }
+        }
+    }
     // Shared authored roof/materials, scaled for a modest outlying timber house.
     for (stage, offset, size, mat) in [
         (0, Vec3::new(0., 0.24, 0.), Vec3::new(2.8, 0.10, 3.8), stone),

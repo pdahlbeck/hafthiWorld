@@ -52,9 +52,11 @@ impl Settlement {
                 .salt
                 .iter()
                 .all(|&s| s == SaltLocation::Consumed)
-            || !self.fishery.fish.iter().all(|&f| {
-                f == FishLocation::Eaten(self.household.id)
-                    || (self.homestead.arrived && f == FishLocation::Eaten(2))
+            || !self.fishery.fish.iter().all(|&f| match f {
+                FishLocation::Eaten(id) if id == self.household.id => true,
+                FishLocation::Eaten(2) => self.homestead.arrived,
+                FishLocation::Eaten(id) => crate::expansion::stores(&self.expansion, id).is_some(),
+                _ => false,
             })
         {
             return Some(

@@ -485,12 +485,23 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!(
+            let mut details = format!(
                 "FARMSTEAD {home_id}\n{names}\n\n{}\nTimber installed: {} / {}",
                 f.phase.label(),
                 s.count(LogLocation::ExpansionBuilt(home_id)),
                 crate::homestead::TIMBER_COST
-            )
+            );
+            if let Some(home) = crate::expansion::stores(&s.expansion, home_id) {
+                let grain = s.farm.count(crate::farming::GrainLocation::Home(home_id));
+                let fish = s.fishery.count(crate::fishing::FishLocation::Home(home_id));
+                let wood = s.count(LogLocation::Home(home_id));
+                details.push_str(&format!(
+                    "\n\nPantry: {grain} grain / {fish} salted fish\nFood eaten: {} | missed: {}\nFirewood: {wood} | burned: {}\n{}",
+                    home.food_used, home.missed_rations, home.hearth.burned,
+                    home.hearth.status(s.calendar.season(), wood)
+                ));
+            }
+            details
         }
         Subject::Resident(id) if crate::expansion::member(id).is_some() => {
             let (slot, _) = crate::expansion::member(id).unwrap();

@@ -291,12 +291,13 @@ fn sync(
             }
             MemberVisual::Limb { id, side, arm } => {
                 if let Some(pose) = pose(&s, id) {
-                    let hauling = id == crate::hunting::HUNTER
-                        && arm
+                    let hauling = arm
                         && side < 0.
-                        && s.hunt
-                            .as_ref()
-                            .is_some_and(|h| matches!(h.catch, crate::hunting::Catch::Carried(_)));
+                        && ((id == crate::hunting::HUNTER
+                            && s.hunt.as_ref().is_some_and(|h| {
+                                matches!(h.catch, crate::hunting::Catch::Carried(_))
+                            }))
+                            || crate::expansion::is_carrying(&s.expansion, id));
                     let pitch = if hauling { -0.75 } else { side * pose.stride };
                     tr.rotation = Quat::from_rotation_x(pitch);
                 }
