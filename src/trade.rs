@@ -10,14 +10,21 @@ const TRADE_STOCK: Vec2 = Vec2::new(-6.3, 4.4);
 const BOOTH_SETBACK: f32 = 0.39;
 const STALL_ORIGIN: Vec2 = Vec2::new(TRADE_STOCK.x, TRADE_STOCK.y + BOOTH_SETBACK);
 const BACK_X: f32 = -1.08;
-const FRONT_X: f32 = 0.66;
+const NORTH_POST_X: f32 = 0.66;
+const SOUTH_POST_X: f32 = 0.45;
 const FRAME_Z: f32 = 1.08;
 
 /// Only solid wood blocks movement; the open front and the stock are accessible.
 pub fn booth_blocks(p: Vec2) -> bool {
     let p = p - STALL_ORIGIN;
     ((p.x - BACK_X).abs() < 0.15 && p.y.abs() < FRAME_Z + 0.12)
-        || ((p.x - FRONT_X).abs() < 0.14 && (p.y.abs() - FRAME_Z).abs() < 0.14)
+        || [-FRAME_Z, FRAME_Z]
+            .into_iter()
+            .any(|z| (p.x - front_post_x(z)).abs() < 0.14 && (p.y - z).abs() < 0.14)
+}
+
+fn front_post_x(z: f32) -> f32 {
+    if z < 0. { NORTH_POST_X } else { SOUTH_POST_X }
 }
 pub const TRADE_WORK: Vec2 = Vec2::new(-5.65, 4.4);
 pub const WOOL_PRICE: usize = 2;
@@ -143,48 +150,59 @@ fn setup(
             Visibility::Inherited,
         ))
         .with_children(|stall| {
-            let mut board = |name, material: &Handle<StandardMaterial>, at, size, tip| {
+            let mut board = |name, material: &Handle<StandardMaterial>, at, size, orientation| {
                 stall.spawn((
                     Name::new(name),
                     Mesh3d(cube.clone()),
                     MeshMaterial3d(material.clone()),
                     Transform::from_translation(at)
                         .with_scale(size)
-                        .with_rotation(Quat::from_rotation_z(tip)),
+                        .with_rotation(orientation),
                 ));
             };
             // Open to the existing work point, with a timber back against the shore wind.
-            for x in [BACK_X, FRONT_X] {
-                let top = if x == BACK_X { 1.68 } else { 2.22 };
+            for front in [false, true] {
+                let top = if front { 2.16 } else { 1.68 };
                 for z in [-FRAME_Z, FRAME_Z] {
+                    // The northern post clears the wool mat; the southern post
+                    // stays back from the existing fishing path.
+                    let x = if front { front_post_x(z) } else { BACK_X };
                     board(
                         "Limestone post footing",
                         &limestone,
                         Vec3::new(x, 0.025, z),
                         Vec3::new(0.27, 0.12, 0.28),
-                        0.,
+                        Quat::IDENTITY,
                     );
                     board(
                         "Squared booth post",
                         &timber,
                         Vec3::new(x, top * 0.5, z),
                         Vec3::new(0.18, top, 0.18),
-                        0.,
+                        Quat::IDENTITY,
                     );
                     board(
                         "Eaves cleat",
                         &boards[0],
                         Vec3::new(x, top - 0.29, z - z.signum() * 0.15),
                         Vec3::new(0.10, 0.49, 0.11),
-                        0.,
+                        Quat::IDENTITY,
                     );
                 }
+                let (x, yaw) = if front {
+                    (
+                        (NORTH_POST_X + SOUTH_POST_X) * 0.5,
+                        ((SOUTH_POST_X - NORTH_POST_X) / (2. * FRAME_Z)).atan(),
+                    )
+                } else {
+                    (BACK_X, 0.)
+                };
                 board(
                     "Eaves beam",
                     &timber,
                     Vec3::new(x, top, 0.),
                     Vec3::new(0.17, 0.13, 2.32),
-                    0.,
+                    Quat::from_rotation_y(yaw),
                 );
             }
             for i in 0..12 {
@@ -193,7 +211,7 @@ fn setup(
                     &boards[i % boards.len()],
                     Vec3::new(BACK_X - 0.015, 0.78, (i as f32 - 5.5) * 0.172),
                     Vec3::new(0.084, 1.45 + 0.04 * (i % 3) as f32, 0.169),
-                    0.,
+                    Quat::IDENTITY,
                 );
             }
             let pitch: f32 = 0.268;
@@ -207,7 +225,7 @@ fn setup(
                         &shakes[(i + 2 * row) % shakes.len()],
                         Vec3::new(x, 1.75 + (x - BACK_X) * pitch.tan() + row as f32 * 0.014, z),
                         Vec3::new(0.55, 0.065, 0.325),
-                        pitch,
+                        Quat::from_rotation_z(pitch),
                     );
                 }
             }
@@ -219,14 +237,14 @@ fn setup(
                     &timber,
                     Vec3::new(-0.05, 0.025, z - BOOTH_SETBACK),
                     Vec3::new(1.34, 0.075, 0.56),
-                    0.,
+                    Quat::IDENTITY,
                 );
                 board(
                     "Stock display",
                     material,
                     Vec3::new(-0.05, 0.065, z - BOOTH_SETBACK),
                     Vec3::new(1.28, 0.022, 0.50),
-                    0.,
+                    Quat::IDENTITY,
                 );
             }
         });
@@ -484,7 +502,7 @@ mod tests {
         assert_eq!(s.barter.count(SaltLocation::Stored), SALT_UNITS);
     }
     #[test]
-    fn booth_leaves_barter_shipping_and_farmstead_approaches_clear() {
+    fn booth_leaves_barter_shipping_fishing_and_farmstead_approaches_clear() {
         let landing = crate::shipping::LANDING_WORK;
         for i in 0..=100 {
             let t = i as f32 / 100.;
@@ -492,12 +510,18 @@ mod tests {
             assert!(crate::world::walkable(
                 STOCKPILE.lerp(crate::homestead::GATE, t)
             ));
+            assert!(crate::world::walkable(
+                STOCKPILE.lerp(crate::fishing::FISHING_SPOT, t)
+            ));
+            assert!(crate::world::walkable(
+                crate::simulation::COASTAL_REST.lerp(crate::fishing::FISHING_SPOT, t)
+            ));
         }
         assert!(!crate::world::walkable(
             STALL_ORIGIN + Vec2::new(BACK_X, 0.)
         ));
         assert!(!crate::world::walkable(
-            STALL_ORIGIN + Vec2::new(FRONT_X, FRAME_Z)
+            STALL_ORIGIN + Vec2::new(SOUTH_POST_X, FRAME_Z)
         ));
         for i in 0..WOOL_UNITS {
             assert!(crate::world::walkable(wool_position(i)));
