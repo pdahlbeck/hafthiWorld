@@ -1,4 +1,5 @@
 //! A small grazing herd and one persistent, physical milk delivery at a time.
+use crate::grazing::{Patch, sample};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,25 @@ pub const SHELF: Vec2 = Vec2::new(0.78, 3.73);
 const PANTRY_STOP: Vec2 = Vec2::new(1.38, 3.55);
 const COW_CENTRES: [Vec2; COWS] = [Vec2::new(7.10, -6.94), Vec2::new(9.23, -8.13)];
 const PERIOD: [f64; COWS] = [24.0, 29.0];
+const PATCHES: [[Patch; 4]; COWS] = [
+    [
+        Patch::new(7.05, -6.94, 3.8),
+        Patch::new(7.95, -6.56, 9.0),
+        Patch::new(7.73, -7.63, 10.1),
+        Patch::new(6.52, -7.54, 6.7),
+    ],
+    [
+        // Leave room for the milker between either flank and the wall at x=11.
+        Patch::new(9.07, -8.13, 5.7),
+        Patch::new(9.55, -6.87, 10.4),
+        Patch::new(9.92, -8.37, 8.2),
+        Patch::new(9.33, -9.19, 7.3),
+    ],
+];
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 const REFILL: [f64; COWS] = [65.0, 79.0];
 const SPEED: f32 = 1.17;
 const MILK_TIME: f64 = 3.5;
@@ -100,6 +120,10 @@ pub struct Dairy {
     pub produced: u64,
     pub delivered: u64,
     grazing: [f64; COWS],
+    // Legacy cows keep their exact position while a saved milking approach
+    // is in progress. Switch to the wider pasture only after that job leg.
+    #[serde(default, skip_serializing_if = "is_false")]
+    patch_grazing: bool,
     until_ready: [f64; COWS],
 }
 impl Default for Dairy {
@@ -110,6 +134,7 @@ impl Default for Dairy {
             produced: 0,
             delivered: 0,
             grazing: [3., 13.],
+            patch_grazing: true,
             until_ready: [9., 25.],
         }
     }
@@ -132,12 +157,20 @@ impl Dairy {
     }
 
     pub fn cow(&self, id: usize) -> CowPose {
+        let waiting = self.waiting_for_milker(id);
+        if self.patch_grazing {
+            let pose = sample(&PATCHES[id], 0.40, self.grazing[id]);
+            return CowPose {
+                position: pose.position,
+                yaw: pose.yaw,
+                step: if waiting { 0.0 } else { pose.step },
+                lower_head: if waiting { 0.0 } else { pose.head_down },
+            };
+        }
         let t = self.grazing[id] as f32;
         let angle = std::f32::consts::TAU * t / PERIOD[id] as f32;
         let position = COW_CENTRES[id] + Vec2::new(0.56 * angle.cos(), 0.35 * angle.sin());
         let tangent = Vec2::new(-0.56 * angle.sin(), 0.35 * angle.cos());
-        let waiting = self.milker.cow == Some(id)
-            && matches!(self.milker.phase, Chore::Closing | Chore::Milking);
         CowPose {
             position,
             yaw: tangent.x.atan2(tangent.y),
@@ -148,6 +181,10 @@ impl Dairy {
                 0.25 + 0.75 * (t * 0.71).sin().max(0.)
             },
         }
+    }
+
+    fn waiting_for_milker(&self, id: usize) -> bool {
+        self.milker.cow == Some(id) && matches!(self.milker.phase, Chore::Closing | Chore::Milking)
     }
 
     fn approach(&self, id: usize) -> Vec2 {
@@ -171,12 +208,16 @@ impl Dairy {
         while left > 0.0 {
             let dt = left.min(0.125);
             left -= dt;
+            if !self.patch_grazing && !(0..COWS).any(|i| self.waiting_for_milker(i)) {
+                self.patch_grazing = true;
+            }
             for i in 0..COWS {
                 self.until_ready[i] = (self.until_ready[i] - dt).max(0.0);
-                if self.milker.cow != Some(i)
-                    || !matches!(self.milker.phase, Chore::Closing | Chore::Milking)
-                {
-                    self.grazing[i] = (self.grazing[i] + dt) % PERIOD[i];
+                if !self.waiting_for_milker(i) {
+                    self.grazing[i] += dt;
+                    if !self.patch_grazing {
+                        self.grazing[i] %= PERIOD[i];
+                    }
                 }
             }
             self.advance_milker(dt, allow_new);
@@ -339,7 +380,7 @@ impl Dairy {
                 .grazing
                 .iter()
                 .zip(PERIOD)
-                .all(|(&t, period)| (0.0..period).contains(&t))
+                .all(|(&t, period)| t.is_finite() && t >= 0.0 && (self.patch_grazing || t < period))
             && self
                 .until_ready
                 .iter()
@@ -367,8 +408,9 @@ mod tests {
         let initial = d.cow(0).position;
         d.advance(6., false);
         assert!(d.cow(0).position.distance(initial) > 0.3);
+        d.advance(1.0, false);
         assert!(d.cow(0).lower_head > 0.);
-        d.advance(15., false);
+        d.advance(14., false);
         assert_eq!(d.milker.phase, Chore::Inside);
         assert_eq!(d.produced, 0);
         let mut outside = false;
@@ -395,6 +437,69 @@ mod tests {
         assert_eq!(d.milk[slot], Milk::Pantry(cow));
         assert_eq!(d.delivered, 1);
         assert_eq!(d.milker.phase, Chore::Inside);
+    }
+
+    #[test]
+    fn cow_routes_include_still_grazing_and_walkable_milking_approaches() {
+        let mut d = Dairy::default();
+        for cow in 0..COWS {
+            let mut near = Vec2::splat(f32::INFINITY);
+            let mut far = Vec2::splat(f32::NEG_INFINITY);
+            let mut at_rest = false;
+            for step in 0..1200 {
+                d.grazing[cow] = f64::from(step) / 20.0;
+                let pose = d.cow(cow);
+                near = near.min(pose.position);
+                far = far.max(pose.position);
+                assert!(
+                    crate::world::walkable(pose.position),
+                    "cow {cow} at {}",
+                    pose.position
+                );
+                let approach = d.approach(cow);
+                for i in 0..=24 {
+                    let p = ROUTE[4].lerp(approach, i as f32 / 24.0);
+                    assert!(
+                        crate::world::walkable(p),
+                        "access to cow {cow} blocked at {p}, toward {approach}"
+                    );
+                }
+                if pose.lower_head > 0.6 {
+                    at_rest = true;
+                    assert_eq!(pose.step, 0.0);
+                }
+            }
+            assert!(at_rest && (far - near).max_element() > 1.15);
+        }
+    }
+
+    #[test]
+    fn held_cow_stays_at_the_legacy_position_until_old_milking_finishes() {
+        let mut original = Dairy {
+            patch_grazing: false,
+            ..Dairy::default()
+        };
+        while original.milker.phase != Chore::Milking {
+            original.advance(0.125, true);
+            original.patch_grazing = false;
+            for (clock, period) in original.grazing.iter_mut().zip(PERIOD) {
+                *clock %= period;
+            }
+        }
+        let cow = original.milker.cow.unwrap();
+        let held = original.cow(cow);
+        let before = serde_json::to_string(&original).unwrap();
+        assert!(!before.contains("patch_grazing"));
+        let mut restored: Dairy = serde_json::from_str(&before).unwrap();
+        assert_eq!(serde_json::to_string(&restored).unwrap(), before);
+        restored.advance(0.5, false);
+        assert!(restored.valid(0));
+        assert_eq!(restored.cow(cow).position, held.position);
+        assert_eq!(restored.cow(cow).yaw, held.yaw);
+        assert_eq!(restored.cow(cow).step, 0.0);
+        restored.advance(60.0, false);
+        assert!(restored.patch_grazing && restored.valid(0));
+        assert_eq!(restored.delivered, 1);
     }
 
     #[test]

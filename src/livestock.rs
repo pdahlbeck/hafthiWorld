@@ -1,4 +1,5 @@
 //! A persistent flock, timed fleece regrowth and physical wool transport.
+use crate::grazing::{Patch, Pose, sample};
 use crate::simulation::{STOCKPILE, Settlement, Worker};
 use bevy::prelude::*;
 
@@ -34,15 +35,35 @@ pub struct Flock {
     #[serde(with = "crate::session::vectors")]
     pub ground: [Vec2; WOOL_UNITS],
 }
-fn home(i: usize) -> Vec2 {
-    Vec2::new(6.1 + i as f32 * 1.4, -3.7)
+const PATCHES: [[Patch; 4]; SHEEP_COUNT] = [
+    [
+        Patch::new(6.10, -3.70, 5.0),
+        Patch::new(6.38, -2.72, 8.5),
+        Patch::new(5.89, -2.94, 6.0),
+        Patch::new(5.94, -4.13, 9.0),
+    ],
+    [
+        Patch::new(7.50, -3.70, 7.5),
+        Patch::new(7.85, -4.13, 5.5),
+        Patch::new(7.90, -2.71, 8.0),
+        Patch::new(7.29, -2.92, 6.8),
+    ],
+];
+impl Sheep {
+    fn grazing(&self, id: usize) -> Pose {
+        sample(&PATCHES[id], 0.47, self.grazing_seconds)
+    }
+
+    fn held(&self) -> bool {
+        self.ordered && !self.shorn
+    }
 }
 impl Default for Flock {
     fn default() -> Self {
         Self {
             sheep: std::array::from_fn(|i| Sheep {
-                position: home(i),
-                yaw: std::f32::consts::FRAC_PI_2,
+                position: PATCHES[i][0].at,
+                yaw: sample(&PATCHES[i], 0.47, 0.0).yaw,
                 ordered: false,
                 shorn: false,
                 grazing_seconds: 0.0,
@@ -74,13 +95,13 @@ impl Flock {
         for (i, sheep) in self.sheep.iter_mut().enumerate() {
             // An ordered sheep holds still for the worker; after shearing it can
             // graze again. Ground wool keeps its own fixed drop position.
-            if sheep.ordered && !sheep.shorn {
+            if sheep.held() {
                 continue;
             }
             sheep.grazing_seconds += seconds;
-            let phase = (sheep.grazing_seconds * (0.25 + i as f64 * 0.05)) as f32;
-            sheep.position = home(i) + Vec2::new(phase.sin() * 0.18, (phase.cos() - 1.0) * 0.12);
-            sheep.yaw = (phase.cos() * 0.18).atan2(-phase.sin() * 0.12);
+            let pose = sheep.grazing(i);
+            sheep.position = pose.position;
+            sheep.yaw = pose.yaw;
         }
     }
     pub fn clip(&mut self, i: usize) -> bool {
@@ -119,6 +140,7 @@ enum LivestockVisual {
     Animal(usize),
     Coat(usize),
     Head(usize),
+    Leg(usize, bool, bool),
     Wool(usize),
 }
 #[derive(Resource)]
@@ -181,6 +203,7 @@ fn setup(
                             MeshMaterial3d(dark.clone()),
                             Transform::from_xyz(x, 0.27, z)
                                 .with_scale(Vec3::new(0.075, 0.50, 0.075)),
+                            LivestockVisual::Leg(i, x > 0.0, z > 0.0),
                         ));
                     }
                 }
@@ -267,11 +290,23 @@ fn sync(
             }
             LivestockVisual::Head(i) => {
                 let sheep = &flock.sheep[i];
-                transform.rotation = Quat::from_rotation_x(if sheep.ordered && !sheep.shorn {
+                let lower = if sheep.held() {
                     0.0
                 } else {
-                    0.35 + (sheep.grazing_seconds as f32 * 1.5).sin() * 0.12
-                });
+                    sheep.grazing(i).head_down
+                };
+                transform.rotation = Quat::from_rotation_x(0.68 * lower);
+            }
+            LivestockVisual::Leg(i, right, front) => {
+                let sheep = &flock.sheep[i];
+                let swing = if sheep.held() {
+                    0.0
+                } else {
+                    sheep.grazing(i).step
+                };
+                let swing = if right == front { swing } else { -swing };
+                transform.rotation = Quat::from_rotation_x(swing);
+                transform.translation.z = if front { 0.32 } else { -0.32 } - swing.sin() * 0.18;
             }
             LivestockVisual::Wool(i) => {
                 let (p, y) = match flock.wool[i] {
@@ -384,6 +419,34 @@ mod tests {
         assert_eq!(a.sheep[0].position, before);
     }
     #[test]
+    fn sheep_travel_between_patches_and_stand_still_while_grazing() {
+        let mut flock = Flock::default();
+        let start = flock.sheep.map(|s| s.position);
+        let mut farthest = [0.0_f32; SHEEP_COUNT];
+        let mut grazed_still = [0; SHEEP_COUNT];
+        for _ in 0..1200 {
+            let old = flock.sheep;
+            flock.graze(0.05);
+            for (i, sheep) in flock.sheep.iter().enumerate() {
+                let pose = sheep.grazing(i);
+                assert!(crate::world::walkable(sheep.position));
+                assert!(sheep.position.distance(old[i].position) <= 0.024);
+                farthest[i] = farthest[i].max(sheep.position.distance(start[i]));
+                if pose.head_down > 0.6 {
+                    assert_eq!(pose.step, 0.0);
+                    if old[i].grazing(i).head_down > 0.6 {
+                        assert_eq!(old[i].position, sheep.position);
+                        assert_eq!(old[i].yaw, sheep.yaw);
+                        grazed_still[i] += 1;
+                    }
+                }
+            }
+        }
+        assert!(farthest.iter().all(|&d| d > 0.90));
+        assert!(grazed_still.iter().all(|&frames| frames > 300));
+    }
+
+    #[test]
     fn shearing_requires_orders_and_transports_exactly_four_finite_bundles() {
         let mut s = Settlement::default();
         let mut w = Worker::default();
@@ -445,7 +508,12 @@ mod tests {
             assert!(fence_blocks(p));
             assert!(!crate::world::walkable(p));
         }
-        for p in [PASTURE_GATE, Vec2::new(6.5, -2.4), home(0), home(1)] {
+        for p in [
+            PASTURE_GATE,
+            Vec2::new(6.5, -2.4),
+            PATCHES[0][0].at,
+            PATCHES[1][0].at,
+        ] {
             assert!(crate::world::walkable(p));
         }
         assert!(crate::world::slide(Vec2::new(6.8, -4.0), Vec2::new(0.0, -3.0)).y > -4.9);
@@ -468,7 +536,7 @@ mod tests {
             .query_filtered::<Entity, With<LivestockVisual>>()
             .iter(app.world())
             .collect();
-        assert_eq!(ids.len(), SHEEP_COUNT * 3 + WOOL_UNITS);
+        assert_eq!(ids.len(), SHEEP_COUNT * 7 + WOOL_UNITS);
         let worker = app
             .world_mut()
             .query_filtered::<Entity, With<Worker>>()
