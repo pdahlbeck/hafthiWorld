@@ -316,7 +316,8 @@ fn issue_orders(
         settlement.household_routine = !settlement.household_routine;
         ui.feedback = if settlement.household_routine {
             settlement.establish_yard();
-            "Household routine on: field, pantry, egg gathering and milking jobs start on their own."
+            settlement.establish_hunter();
+            "Household routine on: field, pantry, eggs, milk and hunting start on their own."
         } else {
             "Household routine off: work in progress finishes; new jobs need orders."
         };

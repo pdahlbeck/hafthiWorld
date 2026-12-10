@@ -84,6 +84,9 @@ impl FamilyYard {
     }
 }
 pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
+    if id == crate::hunting::HUNTER {
+        return Some(s.hunt.as_ref()?.pose());
+    }
     if let Some(i) = HOME_TWO_MEMBERS.iter().position(|&member| member == id) {
         Some(s.homestead.family.as_ref()?.pose(i))
     } else {
@@ -100,7 +103,9 @@ impl Plugin for SettlerPlugin {
 #[derive(Component)]
 enum MemberVisual {
     Body(u32),
-    Limb(u32, f32),
+    Limb { id: u32, side: f32, arm: bool },
+    CatchBundle,
+    GameShelf,
 }
 fn setup(
     mut commands: Commands,
@@ -115,6 +120,7 @@ fn setup(
     for (i, id) in HOME_TWO_MEMBERS
         .into_iter()
         .chain(crate::expansion::IDS.into_iter().flatten())
+        .chain([crate::hunting::HUNTER])
         .enumerate()
     {
         let wool = materials.add(
@@ -170,7 +176,11 @@ fn setup(
                         (1.2, 0.254, 0.47, wool.clone(), -side),
                     ] {
                         c.spawn((
-                            MemberVisual::Limb(id, direction),
+                            MemberVisual::Limb {
+                                id,
+                                side: direction,
+                                arm: y > 1.0,
+                            },
                             Transform::from_xyz(x * side, y, 0.),
                             Visibility::Inherited,
                         ))
@@ -186,6 +196,50 @@ fn setup(
                 }
             });
     }
+    let shelf = crate::hunting::SHELF;
+    let pine = materials.add(Color::srgb(0.39, 0.28, 0.17));
+    commands
+        .spawn((
+            MemberVisual::GameShelf,
+            Transform::from_xyz(shelf.x, crate::landscape::height(shelf), shelf.y),
+            Visibility::Hidden,
+        ))
+        .with_children(|c| {
+            c.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(pine.clone()),
+                Transform::from_xyz(0.0, 0.22, 0.0).with_scale(Vec3::new(0.56, 0.065, 0.4)),
+            ));
+            for side in [-1.0, 1.0] {
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(pine.clone()),
+                    Transform::from_xyz(side * 0.21, 0.12, 0.0)
+                        .with_scale(Vec3::new(0.10, 0.24, 0.30)),
+                ));
+            }
+        });
+    let linen = materials.add(Color::srgb(0.64, 0.53, 0.35));
+    let strap = materials.add(Color::srgb(0.41, 0.26, 0.17));
+    commands
+        .spawn((
+            MemberVisual::CatchBundle,
+            Name::new("One physical game bundle"),
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .with_children(|c| {
+            c.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(linen),
+                Transform::from_scale(Vec3::new(0.33, 0.22, 0.23)),
+            ));
+            c.spawn((
+                Mesh3d(cube),
+                MeshMaterial3d(strap),
+                Transform::from_scale(Vec3::new(0.042, 0.228, 0.239)),
+            ));
+        });
 }
 fn sync(
     s: Res<crate::simulation::Settlement>,
@@ -204,9 +258,47 @@ fn sync(
                     .with_rotation(Quat::from_rotation_y(pose.yaw))
                     .with_scale(Vec3::splat(pose.scale));
             }
-            MemberVisual::Limb(id, side) => {
+            MemberVisual::GameShelf => {
+                *visible = if s.hunt.is_some() {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
+            MemberVisual::CatchBundle => {
+                let Some(hunt) = &s.hunt else {
+                    *visible = Visibility::Hidden;
+                    continue;
+                };
+                match hunt.catch {
+                    crate::hunting::Catch::None => *visible = Visibility::Hidden,
+                    crate::hunting::Catch::Carried(_) => {
+                        let p = hunt.position;
+                        let rotation = Quat::from_rotation_y(hunt.facing);
+                        let origin = Vec3::new(p.x, crate::landscape::height(p), p.y);
+                        *tr = Transform::from_translation(
+                            origin + rotation * Vec3::new(0.27, 0.93, 0.28),
+                        )
+                        .with_rotation(rotation);
+                        *visible = Visibility::Inherited;
+                    }
+                    crate::hunting::Catch::Pantry(_) => {
+                        let p = crate::hunting::SHELF;
+                        *tr = Transform::from_xyz(p.x, crate::landscape::height(p) + 0.33, p.y);
+                        *visible = Visibility::Inherited;
+                    }
+                }
+            }
+            MemberVisual::Limb { id, side, arm } => {
                 if let Some(pose) = pose(&s, id) {
-                    tr.rotation = Quat::from_rotation_x(side * pose.stride);
+                    let hauling = id == crate::hunting::HUNTER
+                        && arm
+                        && side < 0.
+                        && s.hunt
+                            .as_ref()
+                            .is_some_and(|h| matches!(h.catch, crate::hunting::Catch::Carried(_)));
+                    let pitch = if hauling { -0.75 } else { side * pose.stride };
+                    tr.rotation = Quat::from_rotation_x(pitch);
                 }
             }
         }

@@ -252,6 +252,7 @@ fn pick_subject<'a>(
     for id in crate::settlers::HOME_TWO_MEMBERS
         .into_iter()
         .chain(s.expansion.residents())
+        .chain([crate::hunting::HUNTER])
     {
         if let Some(pose) = crate::settlers::pose(s, id) {
             let p = pose.position;
@@ -525,6 +526,23 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 pose.activity
             )
         }
+        Subject::Resident(id) if id == crate::hunting::HUNTER => {
+            let (Some(h), Some(person)) = (&s.hunt, s.people.get(id)) else {
+                return "Resident unavailable".into();
+            };
+            let cargo = match h.catch {
+                crate::hunting::Catch::Carried(i) => format!("game bundle #{i}"),
+                _ => "empty hands".into(),
+            };
+            format!(
+                "{} (#{id})\nAge: {} | Household: {}\nRole: hunting\n\n{}\nCarrying: {cargo}\nBundles brought home: {}",
+                person.name,
+                person.age(s.calendar.year),
+                s.household.id,
+                h.phase.label(),
+                h.delivered
+            )
+        }
         Subject::Resident(id) if id == crate::dairy::MILKER => {
             let (Some(d), Some(person)) = (&s.dairy, s.people.get(id)) else {
                 return "Resident unavailable".into();
@@ -655,11 +673,16 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     d.delivered
                 )
             });
+            let game = s.hunt.as_ref().map_or(0, |h| h.pantry());
+            let hunt_text = s.hunt.as_ref().map_or(String::new(), |h| {
+                format!("\nGame: {game} in pantry | {} brought home", h.delivered)
+            });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}{hunt_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
                 workers.iter().filter(|w| w.home_id == id).count() + s.chore_residents().count(),
-                s.household
-                    .status(grain + fish + eggs + s.dairy.as_ref().map_or(0, |d| d.pantry())),
+                s.household.status(
+                    grain + fish + eggs + game + s.dairy.as_ref().map_or(0, |d| d.pantry())
+                ),
                 s.household.food_used,
                 s.household.missed_rations,
                 if s.household.started {
@@ -741,6 +764,7 @@ fn setup(mut commands: Commands) {
                         ("R3", Some(Subject::Resident(3))),
                         ("R4", Some(Subject::Resident(crate::poultry::CHILD))),
                         ("R5", Some(Subject::Resident(crate::dairy::MILKER))),
+                        ("Hunt", Some(Subject::Resident(crate::hunting::HUNTER))),
                         ("Boat", Some(Subject::Boat)),
                         ("Close", None),
                     ] {

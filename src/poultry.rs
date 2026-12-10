@@ -394,6 +394,7 @@ mod tests {
             &mut [],
             Some(&mut p),
             None,
+            None,
         );
         assert_eq!(home.food_used, 1);
         assert_eq!(home.eggs_used, 1);

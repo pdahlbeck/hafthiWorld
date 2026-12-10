@@ -106,6 +106,19 @@ impl People {
             });
     }
 
+    pub fn register_hunter(&mut self, year: u64) {
+        self.0
+            .entry(crate::hunting::HUNTER)
+            .or_insert_with(|| Person {
+                name: "Sven".into(),
+                birth_year: i64::try_from(year).unwrap_or(i64::MAX).saturating_sub(32),
+                sibling: None,
+                parent: None,
+                spouse: None,
+                deeds: Vec::new(),
+            });
+    }
+
     pub fn register_home_two(&mut self, year: u64) {
         use crate::settlers::HOME_TWO_MEMBERS;
         let [partner, elder, younger] = HOME_TWO_MEMBERS;
