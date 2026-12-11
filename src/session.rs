@@ -1029,10 +1029,11 @@ mod tests {
                     .as_object_mut()
                     .unwrap()
                     .remove("expansion");
-                old_payload["settlement"]["homestead"]
+                let home = old_payload["settlement"]["homestead"]
                     .as_object_mut()
-                    .unwrap()
-                    .remove("family");
+                    .unwrap();
+                home.remove("family");
+                home.remove("first_birth_year");
                 old_file.payload = serde_json::to_string(&old_payload).unwrap();
                 old_file.checksum = checksum(old_file.payload.as_bytes());
                 let migrated = Snapshot::decode(&serde_json::to_vec(&old_file).unwrap()).unwrap();
@@ -1042,10 +1043,11 @@ mod tests {
                 let migrated_payload = serde_json::to_value(&migrated).unwrap();
                 let mut current_payload =
                     serde_json::to_value(Snapshot::decode(&encoded).unwrap()).unwrap();
-                current_payload["settlement"]["homestead"]
+                let home = current_payload["settlement"]["homestead"]
                     .as_object_mut()
-                    .unwrap()
-                    .remove("family");
+                    .unwrap();
+                home.remove("family");
+                home.remove("first_birth_year");
                 current_payload["settlement"]
                     .as_object_mut()
                     .unwrap()
@@ -1056,6 +1058,7 @@ mod tests {
                 for id in crate::settlers::HOME_TWO_MEMBERS
                     .into_iter()
                     .chain(crate::expansion::IDS.into_iter().flatten())
+                    .chain([crate::settlers::HOME_TWO_BORN])
                 {
                     people.remove(&id.to_string());
                 }
