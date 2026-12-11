@@ -430,6 +430,24 @@ fn job(task: Task) -> &'static str {
         Task::StoringSalt => "Storing imported salt",
     }
 }
+fn append_deeds(text: &mut String, person: Option<&crate::people::Person>) {
+    let deeds = person.map_or(&[][..], |p| p.deeds.as_slice());
+    if deeds.is_empty() {
+        text.push_str("\n\nNo deeds recorded yet");
+    } else {
+        let _ = write!(text, "\n\nRecent deeds ({})", deeds.len());
+        for deed in deeds.iter().rev().take(2) {
+            let _ = write!(
+                text,
+                "\nY{} {}: {}",
+                deed.date.year,
+                deed.date.season().label(),
+                deed.kind.label(),
+            );
+        }
+    }
+}
+
 fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String {
     match subject {
         Subject::Timber => {
@@ -530,12 +548,14 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             } else {
                 format!("Household: {id_home}")
             };
-            format!(
+            let mut text = format!(
                 "{} (#{id})\nAge: {} | {status}\n{kin}\n\n{}",
                 person.name,
                 person.age(s.calendar.year),
                 pose.activity
-            )
+            );
+            append_deeds(&mut text, Some(person));
+            text
         }
         Subject::Resident(id) if id == crate::hunting::HUNTER => {
             let (Some(h), Some(person)) = (&s.hunt, s.people.get(id)) else {
@@ -652,21 +672,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 job(w.task),
                 cargo(w, s),
             );
-            let deeds = person.map_or(&[][..], |p| p.deeds.as_slice());
-            if deeds.is_empty() {
-                text.push_str("\n\nNo deeds recorded yet");
-            } else {
-                let _ = write!(text, "\n\nRecent deeds ({})", deeds.len());
-                for deed in deeds.iter().rev().take(2) {
-                    let _ = write!(
-                        text,
-                        "\nY{} {}: {}",
-                        deed.date.year,
-                        deed.date.season().label(),
-                        deed.kind.label(),
-                    );
-                }
-            }
+            append_deeds(&mut text, person);
             text
         }
         Subject::Home => {

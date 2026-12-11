@@ -124,7 +124,8 @@ The resident inspector (**I** in either view) shows the two latest dated deeds
 and a total. A deed belongs to the worker who actually finishes assembling the
 second farmstead, delivers traded salt to storage, or places an actual wool
 bundle aboard the collection boat. Each loaded bundle earns one entry for the
-resident who handled it, not for the visiting crew. Ordering a job, carrying
+resident who handled it, not for the visiting crew. A new farmstead builder
+records one deed only when their family home is finished. Ordering a job, carrying
 a pouch that has not arrived, and inviting someone to the finished farmstead
 do not record deeds. The date comes from the game calendar, not real time.
 Deeds survive saving and loading. Earlier saves without history start with no

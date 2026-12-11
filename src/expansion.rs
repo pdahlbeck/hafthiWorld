@@ -193,6 +193,11 @@ impl Expansion {
                     if f.elapsed >= ASSEMBLY {
                         f.phase = Phase::Settled;
                         f.elapsed = 0.;
+                        s.people.record(
+                            IDS[slot][0],
+                            s.calendar.date(),
+                            crate::people::DeedKind::FinishedOwnFarmstead,
+                        );
                     }
                 }
                 Phase::Settled => {
@@ -550,6 +555,53 @@ mod tests {
             s.calendar.year,
             [1, 3].into_iter().chain(s.additional_residents())
         ));
+    }
+
+    #[test]
+    fn only_the_builder_records_completion_of_each_new_farmstead() {
+        use crate::people::{Deed, DeedKind};
+        let (mut s, _) = test_village();
+        for (slot, &[builder, partner, child]) in IDS.iter().enumerate() {
+            wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+            assert!(s.people.get(builder).unwrap().deeds.is_empty());
+            assert!(receive_request(&mut s).contains("welcomed"));
+            wait_for(&mut s, |s| {
+                s.expansion.families[slot].phase == Phase::Assembling
+            });
+            assert!(s.people.get(builder).unwrap().deeds.is_empty());
+            advance(&mut s, ASSEMBLY - 0.125);
+            assert_eq!(s.expansion.families[slot].phase, Phase::Assembling);
+            assert!(s.people.get(builder).unwrap().deeds.is_empty());
+
+            let saved = serde_json::to_string(&s).unwrap();
+            s = serde_json::from_str(&saved).unwrap();
+            s.calendar.advance(90.);
+            let date = s.calendar.date();
+            advance(&mut s, 0.125);
+            assert_eq!(s.expansion.families[slot].phase, Phase::Settled);
+            let expected = [Deed {
+                date,
+                kind: DeedKind::FinishedOwnFarmstead,
+            }];
+            assert_eq!(s.people.get(builder).unwrap().deeds, expected);
+            assert!(s.people.get(partner).unwrap().deeds.is_empty());
+            assert!(s.people.get(child).unwrap().deeds.is_empty());
+
+            let completed = serde_json::to_string(&s).unwrap();
+            s = serde_json::from_str(&completed).unwrap();
+            advance(&mut s, 0.125);
+            assert_eq!(s.people.get(builder).unwrap().deeds, expected);
+
+            // A completed home in a pre-deed save never receives a backfill.
+            let mut older: serde_json::Value = serde_json::from_str(&completed).unwrap();
+            older["people"][builder.to_string()]
+                .as_object_mut()
+                .unwrap()
+                .remove("deeds");
+            let mut older: Settlement = serde_json::from_value(older).unwrap();
+            advance(&mut older, 0.125);
+            assert!(older.people.get(builder).unwrap().deeds.is_empty());
+        }
     }
 
     #[test]
