@@ -8,6 +8,7 @@ pub type PersonId = u32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeedKind {
     FinishedSecondFarmstead,
+    FinishedOwnFarmstead,
     DeliveredSalt,
     LoadedWoolBundle,
 }
@@ -15,6 +16,7 @@ impl DeedKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::FinishedSecondFarmstead => "Finished farmstead 2",
+            Self::FinishedOwnFarmstead => "Finished building the family farmstead",
             Self::DeliveredSalt => "Delivered traded salt",
             Self::LoadedWoolBundle => "Loaded a wool bundle",
         }
