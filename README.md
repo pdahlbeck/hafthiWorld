@@ -115,6 +115,8 @@ records were added assigns the same authored identities to the residents who
 were already present, without replacing their jobs, cargo or household ties.
 Their names, inspired by [Pilgårds G 280, Boge, dated 950–1000](https://runor.raa.se/inscription?id=7354fa45-142e-48f8-a87d-a4fba19932ac),
 are used for fictional residents, not reconstructions of the people on the stone.
+In both views, the inspector shows known spouses, siblings, parents and
+children from the same resident records. Unknown relatives are not guessed.
 Ages and kinship are authored; births, deaths, inheritance and reputation are
 not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
 
