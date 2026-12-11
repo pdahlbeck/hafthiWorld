@@ -249,8 +249,18 @@ fn pick_subject<'a>(
             hits.push((Subject::Resident(crate::poultry::CHILD), distance));
         }
     }
-    for id in crate::settlers::HOME_TWO_MEMBERS
-        .into_iter()
+    if let Some(child) = crate::settlers::carried_child(s) {
+        if let Some(distance) = ray_box(
+            origin,
+            direction,
+            child.translation,
+            Vec3::new(0.19, 0.27, 0.15),
+        ) {
+            hits.push((Subject::Resident(crate::settlers::HOME_TWO_BORN), distance));
+        }
+    }
+    for id in s
+        .home_two_family_ids()
         .chain(s.expansion.residents())
         .chain([crate::hunting::HUNTER])
     {
@@ -438,11 +448,14 @@ fn resident_header(s: &Settlement, id: u32, status: &str) -> String {
         .map_or_else(|| "unknown".into(), |p| p.age(s.calendar.year).to_string());
     let mut text = format!("{name} (#{id})\nAge: {age} | {status}");
     if let Some(person) = s.people.get(id) {
-        for (relation, other) in [("Spouse", person.spouse), ("Sibling", person.sibling)] {
-            if let Some(relative) = other.and_then(|id| s.people.get(id)) {
-                let _ = write!(text, "\n{relation}: {}", relative.name);
-            }
+        if let Some(spouse) = person.spouse.and_then(|id| s.people.get(id)) {
+            let _ = write!(text, "\nSpouse: {}", spouse.name);
         }
+        let siblings = s
+            .people
+            .siblings_of(id)
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
         let parents = s
             .people
             .parents_of(id)
@@ -454,6 +467,7 @@ fn resident_header(s: &Settlement, id: u32, status: &str) -> String {
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>();
         for (names, singular, plural) in [
+            (siblings, "Sibling", "Siblings"),
             (parents, "Parent", "Parents"),
             (children, "Child", "Children"),
         ] {
@@ -513,7 +527,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             });
             let names = [3]
                 .into_iter()
-                .chain(crate::settlers::HOME_TWO_MEMBERS)
+                .chain(s.home_two_family_ids())
                 .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -628,6 +642,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 "{header}\nRole: household child\n\n{}\nCarrying: {cargo}\nEggs brought home: {}",
                 p.child.phase.label(),
                 p.delivered
+            )
+        }
+        Subject::Resident(id) if id == crate::settlers::HOME_TWO_BORN => {
+            let Some(person) = s.people.get(id) else {
+                return "Resident unavailable".into();
+            };
+            let header = resident_header(s, id, "Household: 2");
+            let activity =
+                crate::settlers::pose(s, id).map_or("Carried by Ragnhild", |p| p.activity);
+            format!(
+                "{header}\n\nBorn: Year {} spring\n{activity}",
+                person.birth_year
             )
         }
         Subject::Resident(id) if crate::settlers::HOME_TWO_MEMBERS.contains(&id) => {

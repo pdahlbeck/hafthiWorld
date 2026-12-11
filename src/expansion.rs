@@ -681,9 +681,13 @@ mod tests {
             assert_eq!(stores(&s.expansion, id).unwrap().hearth.burned, 1);
         }
         assert!(valid_supplies(&s));
-        assert_eq!(
-            serde_json::to_string(&s.people).unwrap(),
-            serde_json::to_string(&residents).unwrap()
-        );
+        let mut final_roster = serde_json::to_value(&s.people).unwrap();
+        let birth = final_roster
+            .as_object_mut()
+            .unwrap()
+            .remove(&crate::settlers::HOME_TWO_BORN.to_string())
+            .unwrap();
+        assert_eq!(birth["birth_year"], 2);
+        assert_eq!(final_roster, serde_json::to_value(&residents).unwrap());
     }
 }

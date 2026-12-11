@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const HOME_TWO_PARTNER: u32 = 6;
+pub const HOME_TWO_BORN: u32 = 16;
 pub const HOME_TWO_ELDER: u32 = 7;
 pub const HOME_TWO_YOUNGER: u32 = 8;
 pub const HOME_TWO_MEMBERS: [u32; 3] = [HOME_TWO_PARTNER, HOME_TWO_ELDER, HOME_TWO_YOUNGER];
@@ -83,7 +84,34 @@ impl FamilyYard {
         unreachable!()
     }
 }
+pub fn carried_child(s: &crate::simulation::Settlement) -> Option<Transform> {
+    let child = s.people.get(HOME_TWO_BORN)?;
+    if child.age(s.calendar.year) >= 2 {
+        return None;
+    }
+    let mother = s.homestead.family.as_ref()?.pose(0);
+    let at = mother.position;
+    let facing = Quat::from_rotation_y(mother.yaw);
+    let origin = Vec3::new(at.x, crate::landscape::height(at), at.y);
+    Some(
+        Transform::from_translation(origin + facing * Vec3::new(0.06, 1.15, 0.255))
+            .with_rotation(facing * Quat::from_rotation_z(-0.49)),
+    )
+}
+
 pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
+    if id == HOME_TWO_BORN {
+        let age = s.people.get(id)?.age(s.calendar.year);
+        if age < 2 {
+            return None;
+        }
+        let mut pose = s.homestead.family.as_ref()?.pose(0);
+        // A small offset stays in the pedestrian yard and leaves the adult visible.
+        pose.position += Vec2::new(0.45, 0.35);
+        pose.scale = 0.4 + (age.saturating_sub(2).min(8) as f32 * 0.035);
+        pose.activity = "Walking near family in the yard";
+        return Some(pose);
+    }
     if id == crate::hunting::HUNTER {
         return Some(s.hunt.as_ref()?.pose());
     }
@@ -106,6 +134,7 @@ enum MemberVisual {
     Limb { id: u32, side: f32, arm: bool },
     CatchBundle,
     GameShelf,
+    SwaddledChild,
 }
 fn setup(
     mut commands: Commands,
@@ -120,7 +149,7 @@ fn setup(
     for (i, id) in HOME_TWO_MEMBERS
         .into_iter()
         .chain(crate::expansion::IDS.into_iter().flatten())
-        .chain([crate::hunting::HUNTER])
+        .chain([crate::hunting::HUNTER, HOME_TWO_BORN])
         .enumerate()
     {
         let wool = materials.add(
@@ -196,6 +225,26 @@ fn setup(
                 }
             });
     }
+    let wrap = materials.add(Color::srgb(0.66, 0.51, 0.29));
+    commands
+        .spawn((
+            MemberVisual::SwaddledChild,
+            Name::new("Swaddled child #16"),
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .with_children(|c| {
+            c.spawn((
+                Mesh3d(cube.clone()),
+                MeshMaterial3d(wrap),
+                Transform::from_scale(Vec3::new(0.17, 0.33, 0.16)),
+            ));
+            c.spawn((
+                Mesh3d(ball.clone()),
+                MeshMaterial3d(skin.clone()),
+                Transform::from_xyz(0., 0.17, 0.02).with_scale(Vec3::splat(0.081)),
+            ));
+        });
     let shelf = crate::hunting::SHELF;
     let pine = materials.add(Color::srgb(0.39, 0.28, 0.17));
     commands
@@ -258,6 +307,14 @@ fn sync(
                     .with_rotation(Quat::from_rotation_y(pose.yaw))
                     .with_scale(Vec3::splat(pose.scale));
             }
+            MemberVisual::SwaddledChild => {
+                if let Some(at) = carried_child(&s) {
+                    *tr = at;
+                    *visible = Visibility::Inherited;
+                } else {
+                    *visible = Visibility::Hidden;
+                }
+            }
             MemberVisual::GameShelf => {
                 *visible = if s.hunt.is_some() {
                     Visibility::Inherited
@@ -298,7 +355,14 @@ fn sync(
                                 matches!(h.catch, crate::hunting::Catch::Carried(_))
                             }))
                             || crate::expansion::is_carrying(&s.expansion, id));
-                    let pitch = if hauling { -0.75 } else { side * pose.stride };
+                    let cradling = id == HOME_TWO_PARTNER && arm && carried_child(&s).is_some();
+                    let pitch = if cradling {
+                        -0.95
+                    } else if hauling {
+                        -0.75
+                    } else {
+                        side * pose.stride
+                    };
                     tr.rotation = Quat::from_rotation_x(pitch);
                 }
             }

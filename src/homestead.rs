@@ -18,6 +18,8 @@ pub struct Homestead {
     pub arrived: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<crate::settlers::FamilyYard>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_birth_year: Option<u64>,
     pub household: Household,
 }
 impl Default for Homestead {
@@ -30,6 +32,7 @@ impl Default for Homestead {
             invited: false,
             arrived: false,
             family: None,
+            first_birth_year: None,
             household,
         }
     }
@@ -124,9 +127,64 @@ impl Settlement {
         }
         "The second farmstead is ready. The family is on its way."
     }
+    pub fn home_two_family_ids(&self) -> impl Iterator<Item = u32> {
+        self.homestead
+            .family
+            .iter()
+            .flat_map(|_| crate::settlers::HOME_TWO_MEMBERS)
+            .chain(
+                self.people
+                    .get(crate::settlers::HOME_TWO_BORN)
+                    .map(|_| crate::settlers::HOME_TWO_BORN),
+            )
+    }
+
+    pub(crate) fn advance_first_birth(&mut self, previous_year: u64) {
+        use crate::settlers::{HOME_TWO_BORN, HOME_TWO_PARTNER};
+        if !self.homestead.arrived
+            || self.homestead.family.is_none()
+            || self.people.get(3).is_none()
+            || self.people.get(HOME_TWO_PARTNER).is_none()
+            || self.people.get(HOME_TWO_BORN).is_some()
+        {
+            return;
+        }
+        let Some(next_year) = previous_year
+            .checked_add(1)
+            .filter(|year| i64::try_from(*year).is_ok())
+        else {
+            return;
+        };
+        let birth_year = *self.homestead.first_birth_year.get_or_insert(next_year);
+        if self.calendar.year >= birth_year {
+            self.people.register_home_two_birth(birth_year);
+        }
+    }
+
+    fn home_two_birth_valid(&self) -> bool {
+        let home = &self.homestead;
+        let child = self.people.get(crate::settlers::HOME_TWO_BORN);
+        match home.first_birth_year {
+            None => child.is_none(),
+            Some(year) => {
+                let current = self.calendar.year;
+                home.family.is_some()
+                    && year >= 2
+                    && year <= current.saturating_add(1)
+                    && i64::try_from(year).is_ok()
+                    && if year <= current {
+                        child.is_some_and(|p| p.birth_year == year as i64)
+                    } else {
+                        child.is_none()
+                    }
+            }
+        }
+    }
+
     pub fn homestead_valid(&self) -> bool {
         let h = &self.homestead;
-        h.household.id == 2
+        self.home_two_birth_valid()
+            && h.household.id == 2
             && self.homestead_timbers() <= TIMBER_COST
             && (!h.complete || (h.ordered && self.homestead_timbers() == TIMBER_COST))
             && (!h.invited || h.complete)
