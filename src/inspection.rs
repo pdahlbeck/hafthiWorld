@@ -430,6 +430,42 @@ fn job(task: Task) -> &'static str {
         Task::StoringSalt => "Storing imported salt",
     }
 }
+fn resident_header(s: &Settlement, id: u32, status: &str) -> String {
+    let name = s.people.get(id).map_or("Resident", |p| p.name.as_str());
+    let age = s
+        .people
+        .get(id)
+        .map_or_else(|| "unknown".into(), |p| p.age(s.calendar.year).to_string());
+    let mut text = format!("{name} (#{id})\nAge: {age} | {status}");
+    if let Some(person) = s.people.get(id) {
+        for (relation, other) in [("Spouse", person.spouse), ("Sibling", person.sibling)] {
+            if let Some(relative) = other.and_then(|id| s.people.get(id)) {
+                let _ = write!(text, "\n{relation}: {}", relative.name);
+            }
+        }
+        let parents = s
+            .people
+            .parents_of(id)
+            .map(|(_, p)| p.name.as_str())
+            .collect::<Vec<_>>();
+        let children = s
+            .people
+            .children_of(id)
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        for (names, singular, plural) in [
+            (parents, "Parent", "Parents"),
+            (children, "Child", "Children"),
+        ] {
+            if !names.is_empty() {
+                let label = if names.len() == 1 { singular } else { plural };
+                let _ = write!(text, "\n{label}: {}", names.join(", "));
+            }
+        }
+    }
+    text
+}
+
 fn append_deeds(text: &mut String, person: Option<&crate::people::Person>) {
     let deeds = person.map_or(&[][..], |p| p.deeds.as_slice());
     if deeds.is_empty() {
@@ -527,18 +563,6 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             else {
                 return "Resident unavailable".into();
             };
-            let kin = person
-                .spouse
-                .and_then(|id| s.people.get(id))
-                .map(|partner| format!("Spouse: {}", partner.name))
-                .unwrap_or_else(|| {
-                    let parents = crate::expansion::IDS[slot][..2]
-                        .iter()
-                        .filter_map(|&id| s.people.get(id).map(|p| p.name.as_str()))
-                        .collect::<Vec<_>>()
-                        .join(" and ");
-                    format!("Parents: {parents}")
-                });
             let id_home = crate::expansion::id_for(slot);
             let status = if matches!(
                 s.expansion.families[slot].phase,
@@ -548,34 +572,28 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             } else {
                 format!("Household: {id_home}")
             };
-            let mut text = format!(
-                "{} (#{id})\nAge: {} | {status}\n{kin}\n\n{}",
-                person.name,
-                person.age(s.calendar.year),
-                pose.activity
-            );
+            let mut text = resident_header(s, id, &status);
+            let _ = write!(text, "\n\n{}", pose.activity);
             append_deeds(&mut text, Some(person));
             text
         }
         Subject::Resident(id) if id == crate::hunting::HUNTER => {
-            let (Some(h), Some(person)) = (&s.hunt, s.people.get(id)) else {
+            let (Some(h), Some(_)) = (&s.hunt, s.people.get(id)) else {
                 return "Resident unavailable".into();
             };
             let cargo = match h.catch {
                 crate::hunting::Catch::Carried(i) => format!("game bundle #{i}"),
                 _ => "empty hands".into(),
             };
+            let header = resident_header(s, id, &format!("Household: {}", s.household.id));
             format!(
-                "{} (#{id})\nAge: {} | Household: {}\nRole: hunting\n\n{}\nCarrying: {cargo}\nBundles brought home: {}",
-                person.name,
-                person.age(s.calendar.year),
-                s.household.id,
+                "{header}\nRole: hunting\n\n{}\nCarrying: {cargo}\nBundles brought home: {}",
                 h.phase.label(),
                 h.delivered
             )
         }
         Subject::Resident(id) if id == crate::dairy::MILKER => {
-            let (Some(d), Some(person)) = (&s.dairy, s.people.get(id)) else {
+            let (Some(d), Some(_)) = (&s.dairy, s.people.get(id)) else {
                 return "Resident unavailable".into();
             };
             let cargo = match d.milker.slot {
@@ -589,79 +607,48 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .milker
                 .cow
                 .map_or_else(|| "none".into(), |i| (i + 1).to_string());
+            let header = resident_header(s, id, &format!("Household: {}", s.household.id));
             format!(
-                "{} (#{id})\nAge: {} | Household: {}\nRole: tending cattle\n\n{}\nCow: {cow}\nCarrying: {cargo}\nMilk brought home: {}",
-                person.name,
-                person.age(s.calendar.year),
-                s.household.id,
+                "{header}\nRole: tending cattle\n\n{}\nCow: {cow}\nCarrying: {cargo}\nMilk brought home: {}",
                 d.milker.phase.label(),
                 d.delivered
             )
         }
         Subject::Resident(id) if id == crate::poultry::CHILD => {
-            let (Some(p), Some(person)) = (&s.poultry, s.people.get(id)) else {
+            let (Some(p), Some(_)) = (&s.poultry, s.people.get(id)) else {
                 return "Resident unavailable".into();
             };
-            let parent = person
-                .parent
-                .and_then(|id| s.people.get(id))
-                .map_or("unknown", |p| &p.name);
             let held = p
                 .child
                 .egg
                 .filter(|&i| p.eggs[i] == crate::poultry::Egg::Carried);
             let cargo = held.map_or_else(|| "empty basket".into(), |i| format!("egg #{}", i + 1));
+            let header = resident_header(s, id, &format!("Household: {}", s.household.id));
             format!(
-                "{} (#{id})\nAge: {} | Household: {}\nParent: {parent}\nRole: household child\n\n{}\nCarrying: {cargo}\nEggs brought home: {}",
-                person.name,
-                person.age(s.calendar.year),
-                s.household.id,
+                "{header}\nRole: household child\n\n{}\nCarrying: {cargo}\nEggs brought home: {}",
                 p.child.phase.label(),
                 p.delivered
             )
         }
         Subject::Resident(id) if crate::settlers::HOME_TWO_MEMBERS.contains(&id) => {
-            let (Some(pose), Some(person)) = (crate::settlers::pose(s, id), s.people.get(id))
-            else {
+            let (Some(pose), Some(_)) = (crate::settlers::pose(s, id), s.people.get(id)) else {
                 return "Resident unavailable".into();
             };
-            let relation = if let Some(spouse) = person.spouse.and_then(|id| s.people.get(id)) {
-                format!("Spouse: {}", spouse.name)
-            } else {
-                let parents = [3, crate::settlers::HOME_TWO_PARTNER]
-                    .into_iter()
-                    .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
-                    .collect::<Vec<_>>()
-                    .join(" and ");
-                format!("Parents: {parents}")
-            };
-            format!(
-                "{} (#{id})\nAge: {} | Household: 2\n{relation}\n\n{}",
-                person.name,
-                person.age(s.calendar.year),
-                pose.activity
-            )
+            let header = resident_header(s, id, "Household: 2");
+            format!("{header}\n\n{}", pose.activity)
         }
         Subject::Resident(id) => {
             let Some(w) = workers.iter().find(|w| w.id == id) else {
                 return "Resident unavailable".into();
             };
             let person = s.people.get(id);
-            let name = person.map_or("Resident", |p| p.name.as_str());
-            let age =
-                person.map_or_else(|| "unknown".into(), |p| p.age(s.calendar.year).to_string());
-            let sibling = person
-                .and_then(|p| p.sibling)
-                .and_then(|id| s.people.get(id))
-                .map_or("none in settlement", |p| p.name.as_str());
+            let header = resident_header(s, id, &format!("Household: {}", w.home_id));
             let coastal_owner = s
                 .coastal_owner
                 .and_then(|id| s.people.get(id))
                 .map_or("nobody", |p| p.name.as_str());
             let mut text = format!(
-                "{name} (#{})\nAge: {age} | Household: {}\nSibling: {sibling}\nRole: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {coastal_owner}",
-                w.id,
-                w.home_id,
+                "{header}\nRole: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {coastal_owner}",
                 if w.role == crate::simulation::WorkerRole::Coastal {
                     "coastal worker"
                 } else if w.home_id == 2 {
@@ -1097,6 +1084,67 @@ mod tests {
         assert!(text.contains("Age: 31 | Household: 2"));
         assert!(text.contains("Sibling: Hegbjarn"));
     }
+    #[test]
+    fn known_family_links_are_reciprocal_and_identical_in_both_inspectors() {
+        let mut app = app();
+        let mut s = Settlement::playable();
+        s.people.register(3);
+        s.people.register_home_two(s.calendar.year);
+        s.people.register_expansion(0, s.calendar.year);
+        s.homestead.family = Some(Default::default());
+        let reload: Settlement = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(reload.people, s.people);
+        assert!(resident_header(&reload, 9, "Visiting family").contains("Child: Tove"));
+        assert!(resident_header(&reload, 10, "Visiting family").contains("Child: Tove"));
+        assert!(resident_header(&reload, 11, "Visiting family").contains("Parents: Asgaut, Inga"));
+        // Unspawned expansion residents should not appear among the active,
+        // selectable subjects of this UI fixture.
+        s = Settlement::playable();
+        s.people.register(3);
+        s.people.register_home_two(s.calendar.year);
+        s.homestead.family = Some(Default::default());
+        app.world_mut().insert_resource(s);
+        let mut neighbor = Worker::for_home(2);
+        neighbor.id = 3;
+        app.world_mut().spawn(neighbor);
+        let expected = [
+            (1, "Sibling: Rodvisl", "Child: Hjorulf"),
+            (3, "Spouse: Ragnhild", "Children: Orm, Liv"),
+            (4, "Parent: Hegbjarn", "Role: household child"),
+            (6, "Spouse: Rodvisl", "Children: Orm, Liv"),
+            (7, "Parents: Rodvisl, Ragnhild", "Sibling: Liv"),
+            (8, "Parents: Rodvisl, Ragnhild", "Sibling: Orm"),
+        ];
+        let before = serde_json::to_vec(app.world().resource::<Settlement>()).unwrap();
+        let mut strategy = Vec::new();
+        for mode in [CameraMode::Strategy, CameraMode::FirstPerson] {
+            app.world_mut().resource_mut::<CameraRig>().mode = mode;
+            for (i, (id, first, second)) in expected.into_iter().enumerate() {
+                app.world_mut().resource_mut::<Inspection>().subject = Some(Subject::Resident(id));
+                app.update();
+                let world = app.world_mut();
+                let text = world
+                    .query_filtered::<&Text, With<InspectorText>>()
+                    .single(world)
+                    .unwrap();
+                assert!(text.contains(first) && text.contains(second), "{text:?}");
+                if id == 4 {
+                    assert!(!text.contains("Eilikn"));
+                    assert!(!text.contains("Parents:"));
+                }
+                if mode == CameraMode::Strategy {
+                    strategy.push(text.0.clone());
+                } else {
+                    assert_eq!(text.0, strategy[i]);
+                }
+            }
+        }
+        assert_eq!(
+            serde_json::to_vec(app.world().resource::<Settlement>()).unwrap(),
+            before
+        );
+    }
+
     #[test]
     fn descriptions_follow_actual_owned_food_and_the_current_cargo_slot() {
         let mut s = Settlement::default();

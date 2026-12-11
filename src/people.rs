@@ -179,6 +179,35 @@ impl People {
         self.0.get(&id)
     }
 
+    /// Authored parent pairs were already displayed for these families. Keep
+    /// that relationship independent of the adults' current partners, and
+    /// never fill in a parent for a child whose other parent is unknown.
+    pub fn parents_of(&self, id: PersonId) -> impl Iterator<Item = (PersonId, &Person)> {
+        let primary = self.get(id).and_then(|person| person.parent);
+        let other = match (id, primary) {
+            (crate::settlers::HOME_TWO_ELDER | crate::settlers::HOME_TWO_YOUNGER, Some(3)) => {
+                Some(crate::settlers::HOME_TWO_PARTNER)
+            }
+            (_, Some(parent)) => crate::expansion::member(id).and_then(|(slot, offset)| {
+                let [head, partner, _] = crate::expansion::IDS[slot];
+                (offset == 2 && head == parent).then_some(partner)
+            }),
+            _ => None,
+        };
+        [primary, other]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.get(id).map(|person| (id, person)))
+    }
+
+    pub fn children_of(&self, id: PersonId) -> impl Iterator<Item = &Person> {
+        self.0.iter().filter_map(move |(&child, person)| {
+            self.parents_of(child)
+                .any(|(parent, _)| parent == id)
+                .then_some(person)
+        })
+    }
+
     pub fn record(&mut self, id: PersonId, date: Date, kind: DeedKind) {
         if let Some(person) = self.0.get_mut(&id) {
             person.deeds.push(Deed { date, kind });
