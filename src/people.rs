@@ -9,12 +9,14 @@ pub type PersonId = u32;
 pub enum DeedKind {
     FinishedSecondFarmstead,
     DeliveredSalt,
+    LoadedWoolBundle,
 }
 impl DeedKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::FinishedSecondFarmstead => "Finished farmstead 2",
             Self::DeliveredSalt => "Delivered traded salt",
+            Self::LoadedWoolBundle => "Loaded a wool bundle",
         }
     }
 }
