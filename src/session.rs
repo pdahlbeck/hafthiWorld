@@ -1159,6 +1159,87 @@ mod tests {
         Snapshot::decode(&bytes(&mut restored)).unwrap();
     }
     #[test]
+    fn one_calendar_birth_adds_a_real_child_not_a_worker_and_survives_view_and_save_changes() {
+        use crate::{
+            calendar::YEAR_SECONDS,
+            settlers::{self, HOME_TWO_BORN},
+            simulation::LogLocation,
+        };
+        let mut game = app();
+        let mut original = Snapshot::capture(game.world_mut());
+        let s = &mut original.settlement;
+        s.homestead.ordered = true;
+        s.homestead.complete = true;
+        s.homestead.invited = true;
+        s.homestead.arrived = true;
+        s.homestead.family = Some(Default::default());
+        s.logs[0] = LogLocation::Homestead;
+        s.logs[1] = LogLocation::Homestead;
+        s.people.register(3);
+        s.people.register_home_two(s.calendar.year);
+        s.calendar.advance(YEAR_SECONDS - 0.25);
+        original.seconds = YEAR_SECONDS - 0.25;
+        let mut resident = Worker::for_home(2);
+        resident.id = 3;
+        original.workers.push(resident);
+        let old_encoded = original.encode().unwrap();
+        let mut upcoming = Snapshot::decode(&old_encoded).unwrap();
+        assert_eq!(upcoming.encode().unwrap(), old_encoded);
+        assert!(upcoming.settlement.people.get(HOME_TWO_BORN).is_none());
+        let step = |snap: &mut Snapshot, delta: f32| {
+            snap.workers[0].advance(delta, &mut snap.settlement);
+            snap.seconds += f64::from(delta);
+        };
+        step(&mut upcoming, 0.125);
+        assert!(upcoming.settlement.people.get(HOME_TWO_BORN).is_none());
+        let mut restored = Snapshot::decode(&upcoming.encode().unwrap()).unwrap();
+        step(&mut restored, 0.125);
+        let s = &restored.settlement;
+        let child = s.people.get(HOME_TWO_BORN).unwrap();
+        assert_eq!(child.birth_year, 2);
+        assert_eq!(child.age(s.calendar.year), 0);
+        assert_eq!(
+            s.people
+                .parents_of(HOME_TWO_BORN)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [3, 6]
+        );
+        assert_eq!(
+            s.people
+                .siblings_of(HOME_TWO_BORN)
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Orm", "Liv"]
+        );
+        assert!(settlers::carried_child(s).is_some());
+        assert_eq!(restored.workers.len(), 2);
+
+        let born = restored.encode().unwrap();
+        restored.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), born);
+        let mut after = Snapshot::decode(&born).unwrap();
+        step(&mut after, (2. * YEAR_SECONDS) as f32);
+        let s = &after.settlement;
+        assert_eq!(s.people.get(HOME_TWO_BORN).unwrap().age(s.calendar.year), 2);
+        assert!(settlers::carried_child(s).is_none());
+        assert!(crate::world::walkable(
+            settlers::pose(s, HOME_TWO_BORN).unwrap().position
+        ));
+        assert_eq!(
+            s.additional_residents()
+                .filter(|&id| id == HOME_TWO_BORN)
+                .count(),
+            1
+        );
+        assert_eq!(after.workers.len(), 2);
+        let later = after.encode().unwrap();
+        assert_eq!(Snapshot::decode(&later).unwrap().encode().unwrap(), later);
+    }
+
+    #[test]
     fn legacy_snapshot_without_second_household_still_loads() {
         let mut game = app();
         let mut value = serde_json::to_value(Snapshot::capture(game.world_mut())).unwrap();

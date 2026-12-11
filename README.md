@@ -117,7 +117,14 @@ Their names, inspired by [Pilgårds G 280, Boge, dated 950–1000](https://runor
 are used for fictional residents, not reconstructions of the people on the stone.
 In both views, the inspector shows known spouses, siblings, parents and
 children from the same resident records. Unknown relatives are not guessed.
-Ages and kinship are authored; births, deaths, inheritance and reputation are
+The second farmstead has one scripted first birth on the next new year
+after the family settles (or the next future new year when an older save
+resumes). The child has a stable identity, is carried initially and joins the
+yard as a walking child at age two. This is a prototype pacing choice, not
+a historical demographic claim. The fictional name Fridbjorn draws on the
+name form on the later [Valla runestone G 325](https://runor.raa.se/inscription?id=66da8926-44b0-47c5-8d7c-c825fdd6d8d6),
+dated 1000–1099, not on evidence for this character. The child does not do adult work or change
+ration quantities. Further births, deaths, inheritance and reputation are
 not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
 
 ## Resident deeds

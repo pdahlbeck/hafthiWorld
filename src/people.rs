@@ -152,6 +152,19 @@ impl People {
         }
     }
 
+    pub(crate) fn register_home_two_birth(&mut self, birth_year: u64) {
+        self.0
+            .entry(crate::settlers::HOME_TWO_BORN)
+            .or_insert_with(|| Person {
+                name: "Fridbjorn".into(),
+                birth_year: i64::try_from(birth_year).expect("validated birth year"),
+                parent: Some(3),
+                spouse: None,
+                sibling: None,
+                deeds: Vec::new(),
+            });
+    }
+
     pub fn register_expansion(&mut self, slot: usize, year: u64) {
         let [head, partner, child] = crate::expansion::IDS[slot];
         let year = i64::try_from(year).unwrap_or(i64::MAX);
@@ -185,9 +198,12 @@ impl People {
     pub fn parents_of(&self, id: PersonId) -> impl Iterator<Item = (PersonId, &Person)> {
         let primary = self.get(id).and_then(|person| person.parent);
         let other = match (id, primary) {
-            (crate::settlers::HOME_TWO_ELDER | crate::settlers::HOME_TWO_YOUNGER, Some(3)) => {
-                Some(crate::settlers::HOME_TWO_PARTNER)
-            }
+            (
+                crate::settlers::HOME_TWO_ELDER
+                | crate::settlers::HOME_TWO_YOUNGER
+                | crate::settlers::HOME_TWO_BORN,
+                Some(3),
+            ) => Some(crate::settlers::HOME_TWO_PARTNER),
             (_, Some(parent)) => crate::expansion::member(id).and_then(|(slot, offset)| {
                 let [head, partner, _] = crate::expansion::IDS[slot];
                 (offset == 2 && head == parent).then_some(partner)
@@ -198,6 +214,19 @@ impl People {
             .into_iter()
             .flatten()
             .filter_map(|id| self.get(id).map(|person| (id, person)))
+    }
+
+    pub fn siblings_of(&self, id: PersonId) -> impl Iterator<Item = &Person> {
+        let explicit = self.get(id).and_then(|person| person.sibling);
+        self.0.iter().filter_map(move |(&other, person)| {
+            (id != other
+                && (explicit == Some(other)
+                    || self.parents_of(id).any(|(parent, _)| {
+                        self.parents_of(other)
+                            .any(|(other_parent, _)| parent == other_parent)
+                    })))
+            .then_some(person)
+        })
     }
 
     pub fn children_of(&self, id: PersonId) -> impl Iterator<Item = &Person> {
@@ -245,9 +274,9 @@ impl People {
                     && person.parent
                         == match id {
                             crate::poultry::CHILD => Some(1),
-                            crate::settlers::HOME_TWO_ELDER | crate::settlers::HOME_TWO_YOUNGER => {
-                                Some(3)
-                            }
+                            crate::settlers::HOME_TWO_ELDER
+                            | crate::settlers::HOME_TWO_YOUNGER
+                            | crate::settlers::HOME_TWO_BORN => Some(3),
                             _ => crate::expansion::member(id).and_then(|(slot, offset)| {
                                 (offset == 2).then_some(crate::expansion::IDS[slot][0])
                             }),

@@ -174,12 +174,7 @@ impl Settlement {
 
     pub fn additional_residents(&self) -> impl Iterator<Item = u32> {
         self.chore_residents()
-            .chain(
-                self.homestead
-                    .family
-                    .iter()
-                    .flat_map(|_| crate::settlers::HOME_TWO_MEMBERS),
-            )
+            .chain(self.home_two_family_ids())
             .chain(self.expansion.residents())
     }
 
@@ -207,7 +202,9 @@ impl Settlement {
     fn advance_environment(&mut self, seconds: f64) {
         self.voyage
             .advance(seconds, &mut self.flock.wool, &self.barter.salt);
+        let previous_year = self.calendar.year;
         let growth_seconds = self.calendar.advance(seconds);
+        self.advance_first_birth(previous_year);
         self.farm.grow(growth_seconds);
         self.forestry.advance(growth_seconds, &mut self.trees);
         self.household.hearth.advance(
