@@ -168,7 +168,7 @@ impl People {
     pub fn register_expansion(&mut self, slot: usize, year: u64) {
         let [head, partner, child] = crate::expansion::IDS[slot];
         let year = i64::try_from(year).unwrap_or(i64::MAX);
-        let names = [["Asgaut", "Inga", "Tove"], ["Hallvard", "Alva", "Gorm"]][slot];
+        let names = crate::expansion::NAMES[slot];
         for (i, (id, age, parent, spouse)) in [
             (head, 31, None, Some(partner)),
             (partner, 29, None, Some(head)),

@@ -305,7 +305,9 @@ fn sync(
                         continue;
                     }
                     GrainLocation::Home(2) => crate::homestead::pantry(i),
-                    GrainLocation::Home(id @ 3..=4) => crate::expansion::pantry_position(id, i),
+                    GrainLocation::Home(id) if crate::expansion::slot_for(id).is_some() => {
+                        crate::expansion::pantry_position(id, i)
+                    }
                     GrainLocation::Home(_) => crate::household::pantry_position(i),
                     GrainLocation::Ground => grain_position(i),
                     GrainLocation::Carried => {
@@ -334,7 +336,7 @@ fn sync(
                         1.0
                     } else {
                         0.43
-                    } + if matches!(farm.grain[i], GrainLocation::Home(3..=4))
+                    } + if matches!(farm.grain[i], GrainLocation::Home(id) if crate::expansion::slot_for(id).is_some())
                         || crate::expansion::carrier(
                             &settlement.expansion,
                             crate::expansion::Cargo::Grain(i),

@@ -127,9 +127,9 @@ dated 1000–1099, not on evidence for this character. The child does not do adu
 ration quantities. Further births, deaths, inheritance and reputation are
 not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
 
-## Farmsteads 3 and 4 grow their own grain
+## New farmsteads grow their own grain
 
-With household routines on (**F8**), Asgaut and Hallvard each work a separate
+With household routines on (**F8**), Asgaut, Hallvard and Botulf each work a separate
 small field near their own farmstead. Each starts with one household-owned seed
 batch rather than taking seed from the shared store. They sow in season, reap
 and carry the sacks home. One sack from each harvest is reserved for that
@@ -202,10 +202,11 @@ After farmstead 2 is occupied, other families occasionally walk up from the
 shore path. When the HUD says a family wants to settle, press **G**. They need a
 clear available plot and two unreserved timber units. The new family brings
 the logs from shared storage themselves, puts up the walls and roof, then
-settles into their yard. There are two additional authored plots, for four
-houses in total. The plots and family members are inspectable in strategy;
+settles into their yard. After farms 3 and 4 are occupied, Botulf, Astrid and Ulf
+can arrive later and build farmstead 5. There are now three authored expansion
+plots, not unrestricted free building. The plots and families are inspectable in strategy;
 **I** cycles all current people in both views. The new houses, families and
-in-flight timber are saved. With household routines on (**F8**), the two new
+in-flight timber are saved. With household routines on (**F8**), the new
 families fetch one meal's worth of grain or salted fish and one bundle of fuel
 at a time from the shared stores. They leave the last unreserved ration and
 respect timber already needed for construction or existing fuel requests.

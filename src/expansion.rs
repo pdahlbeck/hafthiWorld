@@ -15,16 +15,30 @@ use crate::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const SITES: [Vec2; 2] = [Vec2::new(-16.5, -0.5), Vec2::new(-21.0, -4.5)];
-const WAIT: [f64; 2] = [42., 118.];
+// Keep earlier slots stable: site index defines the permanent household ID.
+pub const SITES: [Vec2; 3] = [
+    Vec2::new(-16.5, -0.5),
+    Vec2::new(-21.0, -4.5),
+    Vec2::new(-26.6, -8.0),
+];
+const WAIT: [f64; SITES.len()] = [42., 118., 171.];
 const ASSEMBLY: f64 = 10.;
 const SPEED: f32 = 1.15;
 pub const VISITOR_STOP: Vec2 = Vec2::new(-10.2, 2.8);
 const ENTRY: Vec2 = Vec2::new(-14.1, 4.25);
-pub const IDS: [[u32; 3]; 2] = [[9, 10, 11], [12, 13, 14]];
+pub const IDS: [[u32; 3]; SITES.len()] = [[9, 10, 11], [12, 13, 14], [17, 18, 19]];
+pub const NAMES: [[&str; 3]; SITES.len()] = [
+    ["Asgaut", "Inga", "Tove"],
+    ["Hallvard", "Alva", "Gorm"],
+    ["Botulf", "Astrid", "Ulf"],
+];
 
 pub fn id_for(slot: usize) -> u32 {
     3 + slot as u32
+}
+pub fn slot_for(home: u32) -> Option<usize> {
+    let slot = home.checked_sub(id_for(0))? as usize;
+    (slot < SITES.len()).then_some(slot)
 }
 pub fn door(slot: usize) -> Vec2 {
     SITES[slot] + Vec2::new(0., 2.7)
@@ -133,7 +147,7 @@ impl Expansion {
                 .enumerate()
                 .any(|(slot, &blocked)| blocked && in_footprint(slot, p))
         };
-        // A single supply trip can claim the surplus at a time. When both
+        // A single supply trip can claim the surplus at a time. When several
         // pantries are empty, give the less-fed household the next chance,
         // not whichever house happens to be closer to the stockpile.
         let food_turn = self
@@ -510,6 +524,19 @@ mod tests {
         (s, worker)
     }
 
+    fn add_woodland_surplus(s: &mut Settlement, stored_target: usize) {
+        let mut worker = Worker::default();
+        s.toggle_woodland();
+        for _ in 0..12_000 {
+            worker.advance(0.0625, s);
+            if s.stored() == stored_target {
+                break;
+            }
+        }
+        s.toggle_woodland();
+        assert_eq!(s.stored(), stored_target);
+    }
+
     fn wait_for(s: &mut Settlement, mut pred: impl FnMut(&Settlement) -> bool) {
         for _ in 0..3000 {
             advance(s, 0.125);
@@ -522,9 +549,10 @@ mod tests {
     }
 
     #[test]
-    fn sporadic_families_physically_build_two_distinct_houses_on_clear_ground() {
+    fn sporadic_families_physically_build_three_distinct_houses_on_clear_ground() {
         let (mut s, _) = test_village();
         assert!(crate::world::walkable(ENTRY));
+        add_woodland_surplus(&mut s, 6);
         let initial_inventory = s.logs.len();
         for slot in 0..SITES.len() {
             assert!(
@@ -544,7 +572,7 @@ mod tests {
             assert_eq!(s.logs, held_inventory);
             s.forestry.priority = TimberPriority::Winter;
             s.household.hearth.request();
-            if slot == 1 {
+            if slot + 1 == SITES.len() {
                 assert!(receive_request(&mut s).contains("unreserved"));
                 assert_eq!(s.expansion.ready(), Some(slot));
             }
@@ -581,7 +609,7 @@ mod tests {
         assert_eq!(s.stored(), 0);
         assert_eq!(s.logs.len(), initial_inventory);
         assert_eq!(s.count(LogLocation::Homestead), 2);
-        assert_eq!(s.expansion.residents().count(), 6);
+        assert_eq!(s.expansion.residents().count(), 9);
         assert!(s.people.valid_for(
             s.calendar.year,
             [1, 3].into_iter().chain(s.additional_residents())
@@ -592,6 +620,7 @@ mod tests {
     fn only_the_builder_records_completion_of_each_new_farmstead() {
         use crate::people::{Deed, DeedKind};
         let (mut s, _) = test_village();
+        add_woodland_surplus(&mut s, 6);
         for (slot, &[builder, partner, child]) in IDS.iter().enumerate() {
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
             assert!(s.people.get(builder).unwrap().deeds.is_empty());
@@ -713,9 +742,10 @@ mod tests {
     }
 
     #[test]
-    fn both_farms_reuse_the_field_rules_without_sharing_seed_grain_or_routes() {
+    fn all_migrant_farms_reuse_fields_without_sharing_seed_grain_or_routes() {
         use crate::farming::{GRAIN_UNITS, GrainLocation as Grain, SeedLocation};
         let (mut s, _) = test_village();
+        add_woodland_surplus(&mut s, 6);
         for slot in 0..SITES.len() {
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
             assert!(receive_request(&mut s).contains("welcomed"));
@@ -724,7 +754,11 @@ mod tests {
             });
         }
         let clear = |p| !blocks(p, &s.expansion);
-        assert!(fields::CENTERS[0].distance(fields::CENTERS[1]) > 3.0);
+        for (i, a) in fields::CENTERS.iter().enumerate() {
+            for b in &fields::CENTERS[..i] {
+                assert!(a.distance(*b) > 3.0);
+            }
+        }
         for slot in 0..SITES.len() {
             for x in -2..=2 {
                 for y in -1..=1 {
@@ -787,7 +821,7 @@ mod tests {
             assert!(stores(&s.expansion, id).unwrap().food_used >= 3);
             // Equal small sack indices in two plots are not interchangeable.
             let mut corrupted = field.clone();
-            corrupted.farm.grain[1] = Grain::Home(id_for(1 - slot));
+            corrupted.farm.grain[1] = Grain::Home(id_for((slot + 1) % SITES.len()));
             assert!(!corrupted.valid(id));
         }
     }
@@ -796,7 +830,7 @@ mod tests {
     fn both_settled_families_carry_owned_food_and_winter_fuel_without_taking_reserves() {
         use crate::{farming::GrainLocation as Grain, fishing::FishLocation as Fish};
         let (mut s, _) = test_village();
-        for slot in 0..SITES.len() {
+        for slot in 0..2 {
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
             assert!(receive_request(&mut s).contains("welcomed"));
             wait_for(&mut s, |s| {
@@ -822,7 +856,7 @@ mod tests {
         s = serde_json::from_str(&payload).unwrap();
         assert_eq!(serde_json::to_string(&s).unwrap(), payload);
         assert!(valid_supplies(&s));
-        for slot in 0..SITES.len() {
+        for slot in 0..2 {
             wait_for(&mut s, |s| {
                 crate::homestead::delivered_food(s, id_for(slot)) == 1
             });
