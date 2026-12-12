@@ -143,7 +143,9 @@ impl Expansion {
             .filter(|(slot, f)| {
                 f.phase == Phase::Settled
                     && crate::homestead::delivered_food(s, id_for(*slot)) == 0
-                    && f.field.as_ref().is_none_or(|field| field.food() == 0)
+                    && f.field
+                        .as_ref()
+                        .is_none_or(|field| field.food(id_for(*slot)) == 0)
             })
             .min_by_key(|(slot, f)| {
                 (
@@ -209,15 +211,11 @@ impl Expansion {
                 Phase::Settled => {
                     f.yard.advance(seconds);
                     let mut supplies = f.supplies.take().unwrap_or_else(|| Supplies::new(home_id));
-                    if slot == fields::SLOT
-                        && f.field.is_none()
-                        && s.household_routine
-                        && s.calendar.can_sow()
-                    {
+                    if f.field.is_none() && s.household_routine && s.calendar.can_sow() {
                         f.field = Some(Default::default());
                     }
                     let field_on_job = if let Some(mut field) = f.field.take() {
-                        let working = supplies.idle() && field.work(f, seconds, s, &obstacle);
+                        let working = supplies.idle() && field.work(f, slot, seconds, s, &obstacle);
                         f.field = Some(field);
                         working
                     } else {
@@ -269,9 +267,8 @@ impl Expansion {
                         .as_ref()
                         .is_none_or(|supply| f.phase == Phase::Settled && supply.valid(id))
                     && f.field.as_ref().is_none_or(|field| {
-                        slot == fields::SLOT
-                            && f.phase == Phase::Settled
-                            && field.valid()
+                        f.phase == Phase::Settled
+                            && field.valid(id)
                             && f.supplies
                                 .as_ref()
                                 .is_some_and(|s| s.idle() || field.activity().is_none())
@@ -648,7 +645,7 @@ mod tests {
         assert!(s.expansion.families[0].field.is_none());
         for x in -2..=2 {
             for y in -1..=1 {
-                let p = fields::CENTER + Vec2::new(x as f32 * 0.6, y as f32 * 0.65);
+                let p = fields::CENTERS[0] + Vec2::new(x as f32 * 0.6, y as f32 * 0.65);
                 assert!(crate::world::walkable(p) && !blocks(p, &s.expansion), "{p}");
             }
         }
@@ -713,6 +710,86 @@ mod tests {
         assert_eq!(field.farm.harvests, 2, "{field:?}");
         assert_eq!(field.farm.phase, CropPhase::Harvested);
         assert_eq!(field.farm.seed_batches_saved, 1);
+    }
+
+    #[test]
+    fn both_farms_reuse_the_field_rules_without_sharing_seed_grain_or_routes() {
+        use crate::farming::{GRAIN_UNITS, GrainLocation as Grain, SeedLocation};
+        let (mut s, _) = test_village();
+        for slot in 0..SITES.len() {
+            wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+            assert!(receive_request(&mut s).contains("welcomed"));
+            wait_for(&mut s, |s| {
+                s.expansion.families[slot].phase == Phase::Settled
+            });
+        }
+        let clear = |p| !blocks(p, &s.expansion);
+        assert!(fields::CENTERS[0].distance(fields::CENTERS[1]) > 3.0);
+        for slot in 0..SITES.len() {
+            for x in -2..=2 {
+                for y in -1..=1 {
+                    let p = fields::CENTERS[slot] + Vec2::new(x as f32 * 0.6, y as f32 * 0.65);
+                    assert!(crate::world::walkable(p) && clear(p), "plot {slot} at {p}");
+                }
+            }
+            for p in (0..GRAIN_UNITS)
+                .map(|i| fields::grain_at(slot, i))
+                .chain([fields::WORK[slot]])
+            {
+                assert!(
+                    Route::plan_avoiding(door(slot), p, &|p| !clear(p)).is_some()
+                        && Route::plan_avoiding(p, door(slot), &|p| !clear(p)).is_some(),
+                    "plot {slot} at {p}"
+                );
+            }
+        }
+        let founding_grain = s.farm.grain;
+        let mut saw_seed_on_road = [false; SITES.len()];
+        let mut saw_food_on_road = [false; SITES.len()];
+        let mut exact_roundtrip = false;
+        s.household_routine = true;
+        let dt = 0.125;
+        for _ in 0..9500 {
+            let winter = dt - s.calendar.advance(dt);
+            advance_needs(&mut s, dt, winter);
+            advance(&mut s, dt);
+            assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+            assert!(valid_supplies(&s));
+            for (slot, f) in s.expansion.families.iter().enumerate() {
+                if let Some(field) = &f.field {
+                    assert!(field.valid(id_for(slot)));
+                    saw_seed_on_road[slot] |= field.farm.seeds == SeedLocation::Carried;
+                    saw_food_on_road[slot] |=
+                        field.farm.seed_batches_saved > 0 && field.farm.count(Grain::Carried) > 0;
+                }
+            }
+            if saw_food_on_road.iter().all(|seen| *seen) && !exact_roundtrip {
+                let payload = serde_json::to_string(&s).unwrap();
+                s = serde_json::from_str(&payload).unwrap();
+                assert_eq!(serde_json::to_string(&s).unwrap(), payload);
+                exact_roundtrip = true;
+            }
+            if s.expansion.families.iter().all(|f| {
+                f.field
+                    .as_ref()
+                    .is_some_and(|field| field.farm.harvests >= 2)
+            }) {
+                break;
+            }
+        }
+        assert!(exact_roundtrip && saw_seed_on_road.iter().all(|seen| *seen));
+        assert_eq!(s.farm.grain, founding_grain);
+        for (slot, f) in s.expansion.families.iter().enumerate() {
+            let field = f.field.as_ref().unwrap();
+            let id = id_for(slot);
+            assert!(field.farm.harvests >= 2, "{field:?}");
+            assert!(field.farm.seed_batches_saved >= 1);
+            assert!(stores(&s.expansion, id).unwrap().food_used >= 3);
+            // Equal small sack indices in two plots are not interchangeable.
+            let mut corrupted = field.clone();
+            corrupted.farm.grain[1] = Grain::Home(id_for(1 - slot));
+            assert!(!corrupted.valid(id));
+        }
     }
 
     #[test]

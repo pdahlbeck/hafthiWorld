@@ -1,6 +1,6 @@
 //! An owned field uses the same grain and seed rules as the founding field.
 //! Its sacks never enter the shared store or another household's inventory.
-use super::{Family, door, id_for, pantry_position};
+use super::{Family, SITES, door, id_for, pantry_position};
 use crate::{
     farming::{CropPhase, Farm, GRAIN_UNITS, GrainLocation, SeedLocation},
     simulation::Settlement,
@@ -8,9 +8,9 @@ use crate::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub const SLOT: usize = 0;
-pub const CENTER: Vec2 = Vec2::new(-16.15, 4.65);
-const WORK: Vec2 = Vec2::new(-16.15, 3.78);
+// Plot geometry is derived from the permanent household slot, not the save.
+pub(super) const CENTERS: [Vec2; SITES.len()] = [Vec2::new(-16.15, 4.65), Vec2::new(-22.50, 1.80)];
+pub(super) const WORK: [Vec2; SITES.len()] = [Vec2::new(-16.15, 3.78), Vec2::new(-22.50, 0.93)];
 const HANDLING: f64 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -49,18 +49,19 @@ impl LocalField {
         matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
     }
 
-    pub fn food(&self) -> usize {
-        self.farm.count(GrainLocation::Home(id_for(SLOT)))
+    pub fn food(&self, home: u32) -> usize {
+        self.farm.count(GrainLocation::Home(home))
     }
 
     pub(super) fn work(
         &mut self,
         f: &mut Family,
+        slot: usize,
         dt: f64,
         s: &Settlement,
         blocked: &impl Fn(Vec2) -> bool,
     ) -> bool {
-        let home = id_for(SLOT);
+        let home = id_for(slot);
         if self.job == Job::Idle {
             if !s.household_routine {
                 return false;
@@ -71,7 +72,7 @@ impl LocalField {
                 .iter()
                 .position(|g| *g == GrainLocation::Ground)
                 && (self.farm.seeds == SeedLocation::Sown
-                    || self.food()
+                    || self.food(home)
                         + s.farm.count(GrainLocation::Home(home))
                         + s.fishery.count(crate::fishing::FishLocation::Home(home))
                         == 0)
@@ -90,9 +91,9 @@ impl LocalField {
             }
         }
         let target = match self.job {
-            Job::FetchSeed | Job::ReturnSeed | Job::Haul(_) => door(SLOT),
-            Job::Sow | Job::Reap => WORK,
-            Job::PickUp(i) => grain_at(i),
+            Job::FetchSeed | Job::ReturnSeed | Job::Haul(_) => door(slot),
+            Job::Sow | Job::Reap => WORK[slot],
+            Job::PickUp(i) => grain_at(slot, i),
             Job::Idle => unreachable!(),
         };
         if !f.walk_to(target, dt, blocked) {
@@ -143,9 +144,8 @@ impl LocalField {
         true
     }
 
-    pub fn valid(&self) -> bool {
+    pub fn valid(&self, home: u32) -> bool {
         let f = &self.farm;
-        let home = id_for(SLOT);
         (0.0..HANDLING).contains(&self.elapsed)
             && (self.job != Job::Idle || self.elapsed == 0.0)
             && (0.0..=crate::farming::GROW_SECONDS).contains(&f.growth)
@@ -216,16 +216,21 @@ impl LocalField {
     }
 }
 
-fn grain_at(i: usize) -> Vec2 {
-    WORK + Vec2::new((i as f32 - 1.5) * 0.43, 0.18)
+pub(super) fn grain_at(slot: usize, i: usize) -> Vec2 {
+    WORK[slot] + Vec2::new((i as f32 - 1.5) * 0.43, 0.18)
 }
 
-#[derive(Component)]
 enum Part {
     Bed,
     Plant,
     Seed,
     Sack(usize),
+}
+
+#[derive(Component)]
+struct FieldVisual {
+    slot: usize,
+    part: Part,
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -241,55 +246,64 @@ fn setup(
     let soil = materials.add(Color::srgb(0.30, 0.20, 0.12));
     let stalk = meshes.add(Cuboid::new(0.028, 0.48, 0.028));
     let gold = materials.add(Color::srgb(0.70, 0.53, 0.22));
-    for row in 0..4 {
-        let at = CENTER + Vec2::new(0., row as f32 * 0.33 - 0.5);
-        commands.spawn((
-            Mesh3d(bed.clone()),
-            MeshMaterial3d(soil.clone()),
-            Part::Bed,
-            Transform::from_xyz(at.x, crate::landscape::height(at) + 0.035, at.y)
-                .with_scale(Vec3::new(2.40, 0.065, 0.29)),
-            Visibility::Hidden,
-        ));
-        for col in 0..9 {
-            let at = at + Vec2::X * (col as f32 - 4.) * 0.25;
+    let sack = meshes.add(Sphere::new(0.17).mesh().ico(2).expect("grain sack"));
+    let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
+    for (slot, center) in CENTERS.into_iter().enumerate() {
+        for row in 0..4 {
+            let at = center + Vec2::new(0., row as f32 * 0.33 - 0.5);
             commands.spawn((
-                Mesh3d(stalk.clone()),
-                MeshMaterial3d(gold.clone()),
-                Part::Plant,
-                Transform::from_xyz(at.x, crate::landscape::height(at) + 0.22, at.y),
+                Mesh3d(bed.clone()),
+                MeshMaterial3d(soil.clone()),
+                FieldVisual {
+                    slot,
+                    part: Part::Bed,
+                },
+                Transform::from_xyz(at.x, crate::landscape::height(at) + 0.035, at.y)
+                    .with_scale(Vec3::new(2.40, 0.065, 0.29)),
                 Visibility::Hidden,
+            ));
+            for col in 0..9 {
+                let at = at + Vec2::X * (col as f32 - 4.) * 0.25;
+                commands.spawn((
+                    Mesh3d(stalk.clone()),
+                    MeshMaterial3d(gold.clone()),
+                    FieldVisual {
+                        slot,
+                        part: Part::Plant,
+                    },
+                    Transform::from_xyz(at.x, crate::landscape::height(at) + 0.22, at.y),
+                    Visibility::Hidden,
+                ));
+            }
+        }
+        for part in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {
+            commands.spawn((
+                Mesh3d(sack.clone()),
+                MeshMaterial3d(cloth.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                FieldVisual { slot, part },
             ));
         }
     }
-    let sack = meshes.add(Sphere::new(0.17).mesh().ico(2).expect("grain sack"));
-    let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
-    for item in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {
-        commands.spawn((
-            Mesh3d(sack.clone()),
-            MeshMaterial3d(cloth.clone()),
-            Transform::default(),
-            Visibility::Hidden,
-            item,
-        ));
-    }
 }
 
-fn sync(s: Res<Settlement>, mut query: Query<(&Part, &mut Transform, &mut Visibility)>) {
-    let field = s
-        .expansion
-        .families
-        .get(SLOT)
-        .and_then(|f| f.field.as_ref().map(|field| (f, field)));
-    for (part, mut tr, mut visible) in &mut query {
+fn sync(s: Res<Settlement>, mut query: Query<(&FieldVisual, &mut Transform, &mut Visibility)>) {
+    for (visual, mut tr, mut visible) in &mut query {
         *visible = Visibility::Hidden;
-        let Some((family, field)) = field else {
+        let slot = visual.slot;
+        let Some((family, field)) = s
+            .expansion
+            .families
+            .get(slot)
+            .and_then(|f| f.field.as_ref().map(|field| (f, field)))
+        else {
             continue;
         };
         let farm = &field.farm;
         let origin = family.position;
         let held = origin + Vec2::new(0.24, 0.19);
-        let location = match *part {
+        let location = match visual.part {
             Part::Bed => {
                 *visible = Visibility::Inherited;
                 continue;
@@ -305,13 +319,13 @@ fn sync(s: Res<Settlement>, mut query: Query<(&Part, &mut Transform, &mut Visibi
             }
             Part::Seed => match farm.seeds {
                 SeedLocation::Stored => {
-                    Some((pantry_position(id_for(SLOT), 3) - Vec2::X * 0.25, 0.19))
+                    Some((pantry_position(id_for(slot), 3) - Vec2::X * 0.25, 0.19))
                 }
                 SeedLocation::Carried => Some((held, 0.88)),
                 SeedLocation::Sown => None,
             },
             Part::Sack(i) => match farm.grain[i] {
-                GrainLocation::Ground => Some((grain_at(i), 0.13)),
+                GrainLocation::Ground => Some((grain_at(slot, i), 0.13)),
                 GrainLocation::Carried => Some((held, 0.88)),
                 GrainLocation::Home(id) => Some((pantry_position(id, 1), 0.19)),
                 _ => None,

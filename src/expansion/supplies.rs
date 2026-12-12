@@ -239,7 +239,7 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
     for (slot, f) in s.expansion.families.iter().enumerate() {
         let id = super::id_for(slot);
         if crate::homestead::delivered_food(s, id)
-            + f.field.as_ref().map_or(0, super::fields::LocalField::food)
+            + f.field.as_ref().map_or(0, |field| field.food(id))
             > FOOD_TARGET
             || s.count(LogLocation::Home(id)) > WOOD_TARGET
         {
