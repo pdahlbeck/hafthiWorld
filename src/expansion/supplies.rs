@@ -1,4 +1,4 @@
-//! Settlement logistics for the people who actually live at the third and fourth plots.
+//! Settlement logistics for the people who actually live at the migrant farmsteads.
 use super::{Expansion, Family, Phase, door};
 use crate::{
     farming::GrainLocation,
@@ -220,17 +220,19 @@ pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {
 }
 
 pub fn stores(expansion: &Expansion, id: u32) -> Option<&Household> {
-    let slot = id.checked_sub(3)? as usize;
+    let slot = super::slot_for(id)?;
     let f = expansion.families.get(slot)?;
     (f.phase == Phase::Settled).then_some(&f.supplies.as_ref()?.household)
 }
 
 pub fn pantry_position(id: u32, slot: usize) -> Vec2 {
-    door((id - 3) as usize) + Vec2::new(-1.28 + (slot % 3) as f32 * 0.26, 0.12)
+    door(super::slot_for(id).expect("known migrant farmstead"))
+        + Vec2::new(-1.28 + (slot % 3) as f32 * 0.26, 0.12)
 }
 
 pub fn fuel_position(id: u32, slot: usize) -> Vec3 {
-    let p = door((id - 3) as usize) + Vec2::new(1.0 + (slot % 3) as f32 * 0.25, 0.);
+    let p = door(super::slot_for(id).expect("known migrant farmstead"))
+        + Vec2::new(1.0 + (slot % 3) as f32 * 0.25, 0.);
     Vec3::new(p.x, crate::landscape::height(p) + 0.28, p.y)
 }
 

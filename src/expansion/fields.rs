@@ -9,8 +9,16 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 // Plot geometry is derived from the permanent household slot, not the save.
-pub(super) const CENTERS: [Vec2; SITES.len()] = [Vec2::new(-16.15, 4.65), Vec2::new(-22.50, 1.80)];
-pub(super) const WORK: [Vec2; SITES.len()] = [Vec2::new(-16.15, 3.78), Vec2::new(-22.50, 0.93)];
+pub(super) const CENTERS: [Vec2; SITES.len()] = [
+    Vec2::new(-16.15, 4.65),
+    Vec2::new(-22.50, 1.80),
+    Vec2::new(-27.05, -2.95),
+];
+pub(super) const WORK: [Vec2; SITES.len()] = [
+    Vec2::new(-16.15, 3.78),
+    Vec2::new(-22.50, 0.93),
+    Vec2::new(-27.05, -3.82),
+];
 const HANDLING: f64 = 2.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

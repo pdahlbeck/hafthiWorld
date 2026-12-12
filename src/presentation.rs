@@ -472,7 +472,7 @@ fn sync_logs(
         };
         t.translation = match state {
             LogLocation::Home(2) => crate::homestead::fuel(settlement.forestry.slots[log.0]),
-            LogLocation::Home(id @ 3..=4) => {
+            LogLocation::Home(id) if crate::expansion::slot_for(id).is_some() => {
                 crate::expansion::fuel_position(id, settlement.forestry.slots[log.0])
             }
             LogLocation::Home(_) => crate::hearth::log_position(settlement.forestry.slots[log.0]),
@@ -498,7 +498,8 @@ fn sync_logs(
                 Vec3::new(p.x, crate::landscape::height(p) + 0.95, p.y + 0.32)
             }
             LogLocation::ExpansionCargo(home_id) => {
-                let family = &settlement.expansion.families[(home_id - 3) as usize];
+                let slot = crate::expansion::slot_for(home_id).expect("known migrant farmstead");
+                let family = &settlement.expansion.families[slot];
                 let p = family.position;
                 Vec3::new(p.x, crate::landscape::height(p) + 1.04, p.y + 0.26)
             }
