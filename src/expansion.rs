@@ -1,6 +1,9 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
 pub(crate) mod fields;
+mod skills;
 mod supplies;
+
+pub(crate) use skills::Skill;
 
 use supplies::Supplies;
 pub(crate) use supplies::{Cargo, advance_needs, cargo, carrier, is_carrying, valid_supplies};
@@ -53,6 +56,8 @@ pub fn member(id: u32) -> Option<(usize, usize)> {
 pub struct Expansion {
     pub families: Vec<Family>,
     wait: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skill_seed: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -69,6 +74,8 @@ pub struct Family {
     pub supplies: Option<Supplies>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<fields::LocalField>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skills: Option<[Skill; 2]>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -95,6 +102,28 @@ impl Phase {
 }
 
 impl Expansion {
+    pub(crate) fn set_new_game_skill_seed(&mut self, seed: u64) {
+        self.skill_seed = Some(seed);
+    }
+
+    pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
+        let (slot, offset) = member(id)?;
+        self.families.get(slot)?.skills?.get(offset).copied()
+    }
+
+    pub(crate) fn arrival_preview(&self, people: &crate::people::People) -> Option<String> {
+        let slot = self.ready()?;
+        let [first, second, _] = IDS[slot];
+        let first = people.get(first)?.name.as_str();
+        let second = people.get(second)?.name.as_str();
+        let text = if let Some([a, b]) = self.families[slot].skills {
+            format!("{first}: {} | {second}: {}", a.label(), b.label())
+        } else {
+            format!("{first} and {second}")
+        };
+        Some(text)
+    }
+
     fn arrive(&mut self, people: &mut crate::people::People, year: u64) {
         let slot = self.families.len();
         self.wait = 0.;
@@ -109,12 +138,16 @@ impl Expansion {
             yard: default(),
             supplies: None,
             field: None,
+            skills: Some(skills::roll(
+                self.skill_seed.unwrap_or(0x7722f91e93382ab6),
+                slot,
+            )),
         });
         people.register_expansion(slot, year);
     }
 
     pub fn is_idle(&self) -> bool {
-        self.families.is_empty() && self.wait == 0.
+        self.families.is_empty() && self.wait == 0. && self.skill_seed.is_none()
     }
     pub fn ready(&self) -> Option<usize> {
         self.families.iter().position(|f| f.phase == Phase::Asking)
@@ -212,7 +245,7 @@ impl Expansion {
                 }
                 Phase::Assembling => {
                     f.elapsed += seconds;
-                    if f.elapsed >= ASSEMBLY {
+                    if f.elapsed >= f.assembly_seconds() {
                         f.phase = Phase::Settled;
                         f.elapsed = 0.;
                         s.people.record(
@@ -274,7 +307,8 @@ impl Expansion {
                     && f.facing.is_finite()
                     && f.route.as_ref().is_none_or(Route::valid)
                     && f.elapsed.is_finite()
-                    && (0.0..ASSEMBLY).contains(&f.elapsed)
+                    && (0.0..f.assembly_seconds()).contains(&f.elapsed)
+                    && f.skills.is_none_or(|[a, b]| a != b)
                     && (f.elapsed == 0. || f.phase == Phase::Assembling)
                     && f.yard.valid()
                     && f.supplies
@@ -319,6 +353,18 @@ impl Expansion {
     }
 }
 impl Family {
+    fn has_foremost_skill(&self, skill: Skill) -> bool {
+        self.skills.is_some_and(|skills| skills[0] == skill)
+    }
+
+    fn assembly_seconds(&self) -> f64 {
+        if self.has_foremost_skill(Skill::TimberFraming) {
+            ASSEMBLY * 0.8
+        } else {
+            ASSEMBLY
+        }
+    }
+
     fn walk_to(
         &mut self,
         destination: Vec2,
@@ -549,6 +595,58 @@ mod tests {
     }
 
     #[test]
+    fn migrant_offer_survives_saving_before_arrival_and_after_welcome() {
+        let (mut original, _) = test_village();
+        let seed = (0..1000)
+            .find(|&seed| skills::roll(seed, 0)[0] == Skill::TimberFraming)
+            .unwrap();
+        original.expansion.set_new_game_skill_seed(seed);
+        let payload = serde_json::to_string(&original).unwrap();
+        let mut s: Settlement = serde_json::from_str(&payload).unwrap();
+        wait_for(&mut original, |s| s.expansion.ready() == Some(0));
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [first, second, child] = IDS[0];
+        let before = s.expansion.arrival_preview(&s.people).unwrap();
+        assert_eq!(
+            original
+                .expansion
+                .arrival_preview(&original.people)
+                .unwrap(),
+            before
+        );
+        assert!(before.contains(Skill::TimberFraming.label()));
+        assert_eq!(s.expansion.skill_of(first), Some(Skill::TimberFraming));
+        let partner = s.expansion.skill_of(second).unwrap();
+        assert_ne!(partner, Skill::TimberFraming);
+        assert_eq!(s.expansion.skill_of(child), None);
+        let waiting = serde_json::to_string(&s).unwrap();
+        let mut s: Settlement = serde_json::from_str(&waiting).unwrap();
+        assert_eq!(s.expansion.arrival_preview(&s.people).unwrap(), before);
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| {
+            s.expansion.families[0].phase == Phase::Assembling
+        });
+        assert_eq!(s.count(LogLocation::ExpansionBuilt(3)), TIMBER_COST);
+        assert_eq!(s.expansion.families[0].assembly_seconds(), 8.);
+        advance(&mut s, 8.);
+        assert_eq!(s.expansion.families[0].phase, Phase::Settled);
+        assert_eq!(s.expansion.skill_of(first), Some(Skill::TimberFraming));
+        assert_eq!(s.expansion.skill_of(second), Some(partner));
+
+        // Old arrivals did not have these optional specialties. Loading and
+        // advancing must not assign them to residents already in the world.
+        let mut old: serde_json::Value = serde_json::to_value(&s).unwrap();
+        old["expansion"]["families"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("skills");
+        let mut old: Settlement = serde_json::from_value(old).unwrap();
+        advance(&mut old, 0.125);
+        assert!(old.expansion.skill_of(first).is_none());
+        assert_eq!(old.expansion.families[0].assembly_seconds(), ASSEMBLY);
+    }
+
+    #[test]
     fn sporadic_families_physically_build_three_distinct_houses_on_clear_ground() {
         let (mut s, _) = test_village();
         assert!(crate::world::walkable(ENTRY));
@@ -629,7 +727,8 @@ mod tests {
                 s.expansion.families[slot].phase == Phase::Assembling
             });
             assert!(s.people.get(builder).unwrap().deeds.is_empty());
-            advance(&mut s, ASSEMBLY - 0.125);
+            let assembly_seconds = s.expansion.families[slot].assembly_seconds();
+            advance(&mut s, assembly_seconds - 0.125);
             assert_eq!(s.expansion.families[slot].phase, Phase::Assembling);
             assert!(s.people.get(builder).unwrap().deeds.is_empty());
 

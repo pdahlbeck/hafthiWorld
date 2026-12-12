@@ -518,13 +518,12 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::NewHome => {
             let h = &s.homestead;
             let pantry = crate::homestead::food(s, 2);
-            let request = s.expansion.ready().map_or_else(String::new, |slot| {
-                let name = s
-                    .people
-                    .get(crate::expansion::IDS[slot][0])
-                    .map_or("A family", |p| p.name.as_str());
-                format!("\n{name}'s family wants to settle. G: welcome.")
-            });
+            let request = s
+                .expansion
+                .arrival_preview(&s.people)
+                .map_or_else(String::new, |preview| {
+                    format!("\nFamily at the path: {preview}\nG: welcome.")
+                });
             let names = [3]
                 .into_iter()
                 .chain(s.home_two_family_ids())
@@ -598,6 +597,9 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 format!("Household: {id_home}")
             };
             let mut text = resident_header(s, id, &status);
+            if let Some(skill) = s.expansion.skill_of(id) {
+                let _ = write!(text, "\nSpecialty: {}", skill.label());
+            }
             let _ = write!(text, "\n\n{}", pose.activity);
             append_deeds(&mut text, Some(person));
             text
