@@ -771,3 +771,26 @@ later spring/summer, then press U. Follow the next round in either view, save
 while wool is carried and reload. Expect four additional fish meals, two salting
 batches and one additional completed voyage after the work finishes. The three-
 round simulation regression checks twelve actual fish meals and six batches.
+
+## Specialties on the shore path
+
+New visiting families arrive with a specialty for each adult, drawn from 30
+skills. The same offer appears in the HUD in either camera and in the second
+farmstead's inspector. **I** shows an adult's own specialty before and after **G**;
+children do not arrive with a trade. A new playthrough chooses a fresh seed;
+saving and loading preserves that seed and each family already on the path.
+Older residents keep their previous records without newly assigned specialties.
+
+For now, the lead worker's timber framing speeds up assembly after both logs
+are delivered; grain growing speeds up sowing and reaping, not crop growth.
+Other specialties are biographies until their jobs are available. No specialty
+places resources in a pantry, changes ownership, or starts an unavailable job.
+A visitor can still be left waiting, but the prototype does not yet support
+turning a family away to make room for a different offer.
+
+These are game specialties, not an inventory of thirty formal Viking Age
+occupations. One person could perform many sorts of work. The
+[Historiska museet farm overview](https://historiska.se/utforska-historien/kunskapsbank/den-vikingatida-garden-i-myt-och-verklighet/)
+discusses spinning, weaving and smithing; the
+[Fröjel excavations](https://www.gotland-fieldschool.com/research/fr%C3%B6jel.html)
+document metal, bone and antler craft at a Gotlandic harbour, not every village.

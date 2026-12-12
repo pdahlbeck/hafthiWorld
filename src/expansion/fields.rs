@@ -1,6 +1,6 @@
 //! An owned field uses the same grain and seed rules as the founding field.
 //! Its sacks never enter the shared store or another household's inventory.
-use super::{Family, SITES, door, id_for, pantry_position};
+use super::{Family, SITES, Skill, door, id_for, pantry_position};
 use crate::{
     farming::{CropPhase, Farm, GRAIN_UNITS, GrainLocation, SeedLocation},
     simulation::Settlement,
@@ -108,7 +108,14 @@ impl LocalField {
             return true;
         }
         self.elapsed += dt;
-        if self.elapsed < HANDLING {
+        let handling = if matches!(self.job, Job::Sow | Job::Reap)
+            && f.has_foremost_skill(Skill::CropGrowing)
+        {
+            HANDLING * 0.8
+        } else {
+            HANDLING
+        };
+        if self.elapsed < handling {
             return true;
         }
         self.elapsed = 0.0;

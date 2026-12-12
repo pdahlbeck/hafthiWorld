@@ -67,7 +67,11 @@ fn main() -> AppExit {
         .insert_resource(if benchmark {
             simulation::Settlement::default()
         } else {
-            simulation::Settlement::playable()
+            use std::hash::{BuildHasher, RandomState};
+            let mut s = simulation::Settlement::playable();
+            s.expansion
+                .set_new_game_skill_seed(RandomState::new().hash_one("migrant specialties"));
+            s
         })
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {

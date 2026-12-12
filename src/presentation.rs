@@ -599,8 +599,8 @@ fn hud(
     let Some((id, w)) = workers.iter().find(|(_, w)| w.id == 1) else {
         return;
     };
-    let feedback = if s.expansion.ready().is_some() {
-        format!("A family wants to settle (G). {}", orders.feedback)
+    let feedback = if let Some(preview) = s.expansion.arrival_preview(&s.people) {
+        format!("Family at the path (G): {preview}\n{}", orders.feedback)
     } else {
         orders.feedback.to_owned()
     };
@@ -618,9 +618,19 @@ fn hud(
                 s.calendar.season().label(),
                 clock.0,
                 workers.iter().count() + s.additional_residents().count(),
-                (1..=4)
+                (1..=2)
                     .map(|id| crate::homestead::food(&s, id))
-                    .sum::<usize>(),
+                    .sum::<usize>()
+                    + s.expansion
+                        .families
+                        .iter()
+                        .enumerate()
+                        .map(|(slot, f)| {
+                            let id = crate::expansion::id_for(slot);
+                            crate::homestead::food(&s, id)
+                                + f.field.as_ref().map_or(0, |f| f.food(id))
+                        })
+                        .sum::<usize>(),
                 s.stored(),
                 orders.selected + 1,
                 feedback
