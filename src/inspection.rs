@@ -576,7 +576,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     "\nOwn field: {} | {} harvests\nOwn grain: {} in pantry | seed: {:?}",
                     farm.phase.label(),
                     farm.harvests,
-                    field.food(),
+                    field.food(home_id),
                     farm.seeds
                 );
             }
