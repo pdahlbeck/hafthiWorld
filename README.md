@@ -127,6 +127,16 @@ dated 1000–1099, not on evidence for this character. The child does not do adu
 ration quantities. Further births, deaths, inheritance and reputation are
 not yet simulated. See [issue #12](https://github.com/pdahlbeck/hafthiWorld/issues/12).
 
+## Farmstead 3's own crop
+
+With household routines on (**F8**), the first settled migrant farm can work a
+small field near its door. Its initial seed batch belongs to that household
+rather than the shared store. Asgaut sows only in season, reaps and carries each
+sack from field to pantry. One sack goes back to seed and the rest supply the
+same household ration clock. Shared surplus remains a fallback when the field
+has no available jobs or meal. The fourth farm still relies on village stocks.
+Yield, timings and field placement are prototype choices, not historical measurements.
+
 ## Resident deeds
 
 The resident inspector (**I** in either view) shows the two latest dated deeds

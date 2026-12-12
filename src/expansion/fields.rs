@@ -1,0 +1,325 @@
+//! An owned field uses the same grain and seed rules as the founding field.
+//! Its sacks never enter the shared store or another household's inventory.
+use super::{Family, door, id_for, pantry_position};
+use crate::{
+    farming::{CropPhase, Farm, GRAIN_UNITS, GrainLocation, SeedLocation},
+    simulation::Settlement,
+};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+pub const SLOT: usize = 0;
+pub const CENTER: Vec2 = Vec2::new(-16.15, 4.65);
+const WORK: Vec2 = Vec2::new(-16.15, 3.78);
+const HANDLING: f64 = 2.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+enum Job {
+    #[default]
+    Idle,
+    FetchSeed,
+    Sow,
+    ReturnSeed,
+    Reap,
+    PickUp(usize),
+    Haul(usize),
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LocalField {
+    pub farm: Farm,
+    job: Job,
+    elapsed: f64,
+}
+
+impl LocalField {
+    pub fn activity(&self) -> Option<&'static str> {
+        Some(match self.job {
+            Job::Idle => return None,
+            Job::FetchSeed => "Fetching seed from their own pantry",
+            Job::Sow => "Sowing their own field",
+            Job::ReturnSeed => "Returning seed before winter",
+            Job::Reap => "Reaping their own field",
+            Job::PickUp(_) => "Picking up their own harvested grain",
+            Job::Haul(_) => "Carrying their own grain home",
+        })
+    }
+
+    pub fn carrying(&self) -> bool {
+        matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
+    }
+
+    pub fn food(&self) -> usize {
+        self.farm.count(GrainLocation::Home(id_for(SLOT)))
+    }
+
+    pub(super) fn work(
+        &mut self,
+        f: &mut Family,
+        dt: f64,
+        s: &Settlement,
+        blocked: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        let home = id_for(SLOT);
+        if self.job == Job::Idle {
+            if !s.household_routine {
+                return false;
+            }
+            if let Some(i) = self
+                .farm
+                .grain
+                .iter()
+                .position(|g| *g == GrainLocation::Ground)
+                && (self.farm.seeds == SeedLocation::Sown
+                    || self.food()
+                        + s.farm.count(GrainLocation::Home(home))
+                        + s.fishery.count(crate::fishing::FishLocation::Home(home))
+                        == 0)
+            {
+                self.job = Job::PickUp(i);
+            } else if self.farm.phase == CropPhase::Ripe && self.farm.previous_grain_resolved() {
+                self.job = Job::Reap;
+            } else if s.calendar.can_sow()
+                && matches!(self.farm.phase, CropPhase::Fallow | CropPhase::Harvested)
+                && self.farm.seeds == SeedLocation::Stored
+                && self.farm.previous_grain_resolved()
+            {
+                self.job = Job::FetchSeed;
+            } else {
+                return false;
+            }
+        }
+        let target = match self.job {
+            Job::FetchSeed | Job::ReturnSeed | Job::Haul(_) => door(SLOT),
+            Job::Sow | Job::Reap => WORK,
+            Job::PickUp(i) => grain_at(i),
+            Job::Idle => unreachable!(),
+        };
+        if !f.walk_to(target, dt, blocked) {
+            return true;
+        }
+        self.elapsed += dt;
+        if self.elapsed < HANDLING {
+            return true;
+        }
+        self.elapsed = 0.0;
+        self.job = match self.job {
+            Job::FetchSeed if s.calendar.can_sow() => {
+                self.farm.seeds = SeedLocation::Carried;
+                Job::Sow
+            }
+            Job::FetchSeed => Job::Idle,
+            Job::ReturnSeed => {
+                self.farm.seeds = SeedLocation::Stored;
+                Job::Idle
+            }
+            Job::Sow if s.calendar.can_sow() => {
+                self.farm.seeds = SeedLocation::Stored;
+                assert!(self.farm.request_sow());
+                self.farm.seeds = SeedLocation::Sown;
+                self.farm.phase = CropPhase::Growing;
+                Job::Idle
+            }
+            Job::Sow => Job::ReturnSeed,
+            Job::Reap => {
+                assert!(self.farm.request_reap() && self.farm.reap());
+                Job::Idle
+            }
+            Job::PickUp(i) => {
+                self.farm.grain[i] = GrainLocation::Carried;
+                Job::Haul(i)
+            }
+            Job::Haul(i) => {
+                if self.farm.seeds == SeedLocation::Sown {
+                    self.farm.grain[i] = GrainLocation::Stored;
+                    assert!(self.farm.save_committed_seed(i));
+                } else {
+                    self.farm.grain[i] = GrainLocation::Home(home);
+                }
+                Job::Idle
+            }
+            Job::Idle => unreachable!(),
+        };
+        true
+    }
+
+    pub fn valid(&self) -> bool {
+        let f = &self.farm;
+        let home = id_for(SLOT);
+        (0.0..HANDLING).contains(&self.elapsed)
+            && (self.job != Job::Idle || self.elapsed == 0.0)
+            && (0.0..=crate::farming::GROW_SECONDS).contains(&f.growth)
+            && match f.phase {
+                CropPhase::Fallow => {
+                    f.harvests == 0
+                        && f.growth == 0.0
+                        && !f.grain.iter().any(|g| *g != GrainLocation::Unproduced)
+                }
+                CropPhase::SowOrdered => false,
+                CropPhase::Growing => {
+                    f.seeds == SeedLocation::Sown
+                        && f.growth < crate::farming::GROW_SECONDS
+                        && f.previous_grain_resolved()
+                }
+                CropPhase::Ripe => {
+                    f.seeds == SeedLocation::Sown
+                        && f.growth == crate::farming::GROW_SECONDS
+                        && f.previous_grain_resolved()
+                }
+                CropPhase::Harvested => {
+                    f.harvests > 0
+                        && f.growth == crate::farming::GROW_SECONDS
+                        && f.grain.iter().all(|g| *g != GrainLocation::Unproduced)
+                }
+            }
+            && !f.harvest_ordered
+            && !f.reserve_ordered
+            && f.seed_batches_saved
+                == if f.phase == CropPhase::Harvested && f.seeds == SeedLocation::Sown {
+                    f.harvests.saturating_sub(1)
+                } else {
+                    f.harvests
+                }
+            && f.count(GrainLocation::SavedSeed)
+                == usize::from(
+                    f.harvests > 0
+                        && !(f.phase == CropPhase::Harvested && f.seeds == SeedLocation::Sown),
+                )
+            && (f.seeds == SeedLocation::Carried) == matches!(self.job, Job::Sow | Job::ReturnSeed)
+            && f.grain.iter().enumerate().all(|(i, g)| match *g {
+                GrainLocation::Home(id) | GrainLocation::Consumed(id) => id == home,
+                GrainLocation::Carried => self.job == Job::Haul(i),
+                GrainLocation::Stored => false,
+                _ => true,
+            })
+            && match self.job {
+                Job::FetchSeed => {
+                    f.seeds == SeedLocation::Stored
+                        && matches!(f.phase, CropPhase::Fallow | CropPhase::Harvested)
+                        && f.previous_grain_resolved()
+                }
+                Job::Sow | Job::ReturnSeed => {
+                    matches!(f.phase, CropPhase::Fallow | CropPhase::Harvested)
+                        && f.previous_grain_resolved()
+                }
+                Job::Reap => f.phase == CropPhase::Ripe,
+                Job::PickUp(i) => {
+                    f.phase == CropPhase::Harvested
+                        && f.grain.get(i) == Some(&GrainLocation::Ground)
+                }
+                Job::Haul(i) => {
+                    f.phase == CropPhase::Harvested
+                        && f.grain.get(i) == Some(&GrainLocation::Carried)
+                }
+                Job::Idle => true,
+            }
+    }
+}
+
+fn grain_at(i: usize) -> Vec2 {
+    WORK + Vec2::new((i as f32 - 1.5) * 0.43, 0.18)
+}
+
+#[derive(Component)]
+enum Part {
+    Bed,
+    Plant,
+    Seed,
+    Sack(usize),
+}
+
+pub(crate) fn install(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(Update, sync);
+}
+
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let bed = meshes.add(crate::art::softened_box(Vec3::ONE, 0.08));
+    let soil = materials.add(Color::srgb(0.30, 0.20, 0.12));
+    let stalk = meshes.add(Cuboid::new(0.028, 0.48, 0.028));
+    let gold = materials.add(Color::srgb(0.70, 0.53, 0.22));
+    for row in 0..4 {
+        let at = CENTER + Vec2::new(0., row as f32 * 0.33 - 0.5);
+        commands.spawn((
+            Mesh3d(bed.clone()),
+            MeshMaterial3d(soil.clone()),
+            Part::Bed,
+            Transform::from_xyz(at.x, crate::landscape::height(at) + 0.035, at.y)
+                .with_scale(Vec3::new(2.40, 0.065, 0.29)),
+            Visibility::Hidden,
+        ));
+        for col in 0..9 {
+            let at = at + Vec2::X * (col as f32 - 4.) * 0.25;
+            commands.spawn((
+                Mesh3d(stalk.clone()),
+                MeshMaterial3d(gold.clone()),
+                Part::Plant,
+                Transform::from_xyz(at.x, crate::landscape::height(at) + 0.22, at.y),
+                Visibility::Hidden,
+            ));
+        }
+    }
+    let sack = meshes.add(Sphere::new(0.17).mesh().ico(2).expect("grain sack"));
+    let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
+    for item in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {
+        commands.spawn((
+            Mesh3d(sack.clone()),
+            MeshMaterial3d(cloth.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+            item,
+        ));
+    }
+}
+
+fn sync(s: Res<Settlement>, mut query: Query<(&Part, &mut Transform, &mut Visibility)>) {
+    let field = s
+        .expansion
+        .families
+        .get(SLOT)
+        .and_then(|f| f.field.as_ref().map(|field| (f, field)));
+    for (part, mut tr, mut visible) in &mut query {
+        *visible = Visibility::Hidden;
+        let Some((family, field)) = field else {
+            continue;
+        };
+        let farm = &field.farm;
+        let origin = family.position;
+        let held = origin + Vec2::new(0.24, 0.19);
+        let location = match *part {
+            Part::Bed => {
+                *visible = Visibility::Inherited;
+                continue;
+            }
+            Part::Plant => {
+                if matches!(farm.phase, CropPhase::Growing | CropPhase::Ripe) {
+                    let p = Vec2::new(tr.translation.x, tr.translation.z);
+                    tr.scale.y = 0.22 + 0.78 * farm.progress();
+                    tr.translation.y = crate::landscape::height(p) + 0.22 * tr.scale.y;
+                    *visible = Visibility::Inherited;
+                }
+                continue;
+            }
+            Part::Seed => match farm.seeds {
+                SeedLocation::Stored => {
+                    Some((pantry_position(id_for(SLOT), 3) - Vec2::X * 0.25, 0.19))
+                }
+                SeedLocation::Carried => Some((held, 0.88)),
+                SeedLocation::Sown => None,
+            },
+            Part::Sack(i) => match farm.grain[i] {
+                GrainLocation::Ground => Some((grain_at(i), 0.13)),
+                GrainLocation::Carried => Some((held, 0.88)),
+                GrainLocation::Home(id) => Some((pantry_position(id, 1), 0.19)),
+                _ => None,
+            },
+        };
+        if let Some((at, offset)) = location {
+            *visible = Visibility::Inherited;
+            tr.translation = Vec3::new(at.x, crate::landscape::height(at) + offset, at.y);
+        }
+    }
+}

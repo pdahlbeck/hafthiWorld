@@ -167,6 +167,7 @@ pub struct FarmingPlugin;
 impl Plugin for FarmingPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup).add_systems(Update, sync);
+        crate::expansion::fields::install(app);
     }
 }
 #[derive(Component)]
