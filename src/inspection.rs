@@ -569,6 +569,17 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
+            if let Some(field) = &f.field {
+                let farm = &field.farm;
+                let _ = write!(
+                    details,
+                    "\nOwn field: {} | {} harvests\nOwn grain: {} in pantry | seed: {:?}",
+                    farm.phase.label(),
+                    farm.harvests,
+                    field.food(),
+                    farm.seeds
+                );
+            }
             details
         }
         Subject::Resident(id) if crate::expansion::member(id).is_some() => {

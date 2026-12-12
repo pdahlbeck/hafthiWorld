@@ -47,6 +47,10 @@ impl Supplies {
         }
     }
 
+    pub(super) fn idle(&self) -> bool {
+        self.leg == Leg::Home
+    }
+
     pub(super) fn activity(&self) -> &'static str {
         match self.leg {
             Leg::Home => "Tending their own farmstead",
@@ -184,7 +188,18 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
     for f in &mut s.expansion.families {
         if let Some(supply) = &mut f.supplies {
             let home = &mut supply.household;
-            home.advance_food(dt, &mut s.farm.grain, &mut s.fishery.fish);
+            if let Some(field) = &mut f.field {
+                use crate::farming::GRAIN_UNITS;
+                field.farm.grow((dt - winter).max(0.0));
+                let mut both = [GrainLocation::Unproduced; GRAIN_UNITS * 2];
+                both[..GRAIN_UNITS].copy_from_slice(&field.farm.grain);
+                both[GRAIN_UNITS..].copy_from_slice(&s.farm.grain);
+                home.advance_food(dt, &mut both, &mut s.fishery.fish);
+                field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
+                s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
+            } else {
+                home.advance_food(dt, &mut s.farm.grain, &mut s.fishery.fish);
+            }
             home.hearth.advance(winter, home.id, &mut s.logs);
         }
     }
@@ -223,7 +238,9 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
     let owned = |id| id < 3 || stores(&s.expansion, id).is_some();
     for (slot, f) in s.expansion.families.iter().enumerate() {
         let id = super::id_for(slot);
-        if crate::homestead::delivered_food(s, id) > FOOD_TARGET
+        if crate::homestead::delivered_food(s, id)
+            + f.field.as_ref().map_or(0, super::fields::LocalField::food)
+            > FOOD_TARGET
             || s.count(LogLocation::Home(id)) > WOOD_TARGET
         {
             return false;
@@ -249,10 +266,13 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
     super::member(id).is_some_and(|(slot, offset)| {
         offset == 0
-            && expansion
-                .families
-                .get(slot)
-                .and_then(|f| f.supplies.as_ref())
-                .is_some_and(|supply| supply.cargo().is_some())
+            && expansion.families.get(slot).is_some_and(|f| {
+                f.supplies
+                    .as_ref()
+                    .is_some_and(|supply| supply.cargo().is_some())
+                    || f.field
+                        .as_ref()
+                        .is_some_and(super::fields::LocalField::carrying)
+            })
     })
 }

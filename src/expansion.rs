@@ -1,4 +1,5 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
+pub(crate) mod fields;
 mod supplies;
 
 use supplies::Supplies;
@@ -52,6 +53,8 @@ pub struct Family {
     pub yard: FamilyYard,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplies: Option<Supplies>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<fields::LocalField>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
@@ -91,6 +94,7 @@ impl Expansion {
             elapsed: 0.,
             yard: default(),
             supplies: None,
+            field: None,
         });
         people.register_expansion(slot, year);
     }
@@ -137,7 +141,9 @@ impl Expansion {
             .iter()
             .enumerate()
             .filter(|(slot, f)| {
-                f.phase == Phase::Settled && crate::homestead::delivered_food(s, id_for(*slot)) == 0
+                f.phase == Phase::Settled
+                    && crate::homestead::delivered_food(s, id_for(*slot)) == 0
+                    && f.field.as_ref().is_none_or(|field| field.food() == 0)
             })
             .min_by_key(|(slot, f)| {
                 (
@@ -203,7 +209,23 @@ impl Expansion {
                 Phase::Settled => {
                     f.yard.advance(seconds);
                     let mut supplies = f.supplies.take().unwrap_or_else(|| Supplies::new(home_id));
-                    supplies.advance(f, slot, seconds, s, &obstacle, food_turn == Some(slot));
+                    if slot == fields::SLOT
+                        && f.field.is_none()
+                        && s.household_routine
+                        && s.calendar.can_sow()
+                    {
+                        f.field = Some(Default::default());
+                    }
+                    let field_on_job = if let Some(mut field) = f.field.take() {
+                        let working = supplies.idle() && field.work(f, seconds, s, &obstacle);
+                        f.field = Some(field);
+                        working
+                    } else {
+                        false
+                    };
+                    if !field_on_job {
+                        supplies.advance(f, slot, seconds, s, &obstacle, food_turn == Some(slot));
+                    }
                     f.supplies = Some(supplies);
                 }
             }
@@ -246,6 +268,14 @@ impl Expansion {
                     && f.supplies
                         .as_ref()
                         .is_none_or(|supply| f.phase == Phase::Settled && supply.valid(id))
+                    && f.field.as_ref().is_none_or(|field| {
+                        slot == fields::SLOT
+                            && f.phase == Phase::Settled
+                            && field.valid()
+                            && f.supplies
+                                .as_ref()
+                                .is_some_and(|s| s.idle() || field.activity().is_none())
+                    })
                     && carries.as_slice() == f.cargo.as_slice()
                     && assigned == f.cargo.is_some()
                     && reserved + built + carries.len()
@@ -410,7 +440,11 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
                 } else {
                     0.
                 },
-                activity: supply.activity(),
+                activity: f
+                    .field
+                    .as_ref()
+                    .and_then(fields::LocalField::activity)
+                    .unwrap_or_else(|| supply.activity()),
             });
         }
         let mut pose = f.yard.pose(offset);
@@ -602,6 +636,83 @@ mod tests {
             advance(&mut older, 0.125);
             assert!(older.people.get(builder).unwrap().deeds.is_empty());
         }
+    }
+
+    #[test]
+    fn own_crop_moves_a_real_sack_to_the_home_and_keeps_seed_for_the_next_crop() {
+        use crate::farming::{CropPhase, GrainLocation as Grain, SeedLocation};
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        assert!(s.expansion.families[0].field.is_none());
+        for x in -2..=2 {
+            for y in -1..=1 {
+                let p = fields::CENTER + Vec2::new(x as f32 * 0.6, y as f32 * 0.65);
+                assert!(crate::world::walkable(p) && !blocks(p, &s.expansion), "{p}");
+            }
+        }
+        let shared = s.farm.grain;
+        s.household_routine = true;
+        let dt = 0.125;
+        let mut seed_carried = false;
+        let mut food_carried = false;
+        let mut exact_roundtrip = false;
+        for _ in 0..7200 {
+            let winter = dt - s.calendar.advance(dt);
+            advance_needs(&mut s, dt, winter);
+            advance(&mut s, dt);
+            assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+            assert!(valid_supplies(&s));
+            let Some(field) = s.expansion.families[0].field.as_ref() else {
+                assert!(!s.calendar.can_sow());
+                continue;
+            };
+            seed_carried |= field.farm.seeds == SeedLocation::Carried;
+            if field.farm.seed_batches_saved > 0 && field.farm.count(Grain::Carried) == 1 {
+                food_carried = true;
+                if !exact_roundtrip {
+                    let before = serde_json::to_string(&s).unwrap();
+                    s = serde_json::from_str(&before).unwrap();
+                    assert_eq!(serde_json::to_string(&s).unwrap(), before);
+                    exact_roundtrip = true;
+                    // F8 off finishes the sack already picked up; no new work until re-enabled.
+                    s.household_routine = false;
+                }
+            }
+            if exact_roundtrip
+                && !s.household_routine
+                && stores(&s.expansion, 3).unwrap().food_used == 1
+            {
+                assert_eq!(
+                    s.expansion.families[0]
+                        .field
+                        .as_ref()
+                        .unwrap()
+                        .farm
+                        .count(Grain::Consumed(3)),
+                    1
+                );
+                s.household_routine = true;
+            }
+            if s.expansion.families[0]
+                .field
+                .as_ref()
+                .unwrap()
+                .farm
+                .harvests
+                >= 2
+            {
+                break;
+            }
+        }
+        let field = s.expansion.families[0].field.as_ref().unwrap();
+        assert!(seed_carried && food_carried && exact_roundtrip);
+        assert_eq!(s.farm.grain, shared);
+        assert_eq!(stores(&s.expansion, 3).unwrap().food_used, 3);
+        assert_eq!(field.farm.harvests, 2, "{field:?}");
+        assert_eq!(field.farm.phase, CropPhase::Harvested);
+        assert_eq!(field.farm.seed_batches_saved, 1);
     }
 
     #[test]
