@@ -100,6 +100,11 @@ impl Snapshot {
             || !s.homestead_valid()
             || !s.expansion.valid(&s.logs, s.homestead.arrived)
             || !crate::expansion::valid_supplies(s)
+            || !s.expansion.valid_salter(s)
+            || (s.expansion.salter_has_batch()
+                && self.workers.iter().any(|w| {
+                    w.task == crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)
+                }))
             || s.household.id != 1
             || s.household
                 .fish_used

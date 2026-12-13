@@ -797,3 +797,16 @@ occupations. One person could perform many sorts of work. The
 discusses spinning, weaving and smithing; the
 [Fröjel excavations](https://www.gotland-fieldschool.com/research/fr%C3%B6jel.html)
 document metal, bone and antler craft at a Gotlandic harbour, not every village.
+
+### A fish-preserving specialist at work
+
+With **F8** enabled, the existing **L** salting order can hand off a batch to
+a settled adult with the fish-preserving specialty. The coastal worker delivers
+the usual two fresh fish and one traded salt pouch and can move on to other
+work. The specialist walks to the table and visibly works the batch. The crew
+then carries the two original preserved fish back to storage. The specialist
+earns a dated deed for completing it, not for volunteering or walking. A family
+without the skill keeps the original workflow. Turning F8 off does not abandon
+a handed-off batch and older in-progress salting remains with the same worker.
+The curing time and ingredient ratios are game abstractions, not instructions
+for preserving actual food.

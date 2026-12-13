@@ -562,9 +562,13 @@ impl Worker {
         false
     }
     fn choose_salting(&mut self, s: &mut Settlement) -> bool {
-        if self.can_take_coastal(s)
-            && let Some(salt) = s.fishery.salting_salt(&s.barter.salt)
-        {
+        if !self.can_take_coastal(s) {
+            return false;
+        }
+        if let Some(fish) = s.fishery.first(FishLocation::PreservedAtTable) {
+            return self.coastal_job(s, fish, CoastalTask::ToPickPreserved);
+        }
+        if let Some(salt) = s.fishery.salting_salt(&s.barter.salt) {
             return self.coastal_job(s, salt, CoastalTask::ToBrineStore);
         }
         false
