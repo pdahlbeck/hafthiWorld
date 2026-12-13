@@ -785,8 +785,11 @@ For now, the lead worker's timber framing speeds up assembly after both logs
 are delivered; grain growing speeds up sowing and reaping, not crop growth.
 Other specialties are biographies until their jobs are available. No specialty
 places resources in a pantry, changes ownership, or starts an unavailable job.
-A visitor can still be left waiting, but the prototype does not yet support
-turning a family away to make room for a different offer.
+Press **Backspace** when shown to decline a first offer. The family walks back
+along the path without taking any timber, and another family can visit the
+same empty plot later. They have separate identities and specialties. Each
+authored plot currently has one alternative family; you may leave it empty,
+but cannot keep asking for new draws.
 
 These are game specialties, not an inventory of thirty formal Viking Age
 occupations. One person could perform many sorts of work. The

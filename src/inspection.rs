@@ -294,10 +294,7 @@ fn pick_subject<'a>(
         hits.push((Subject::NewHome, distance));
     }
     for (slot, family) in s.expansion.families.iter().enumerate() {
-        if !matches!(
-            family.phase,
-            crate::expansion::Phase::Asking | crate::expansion::Phase::Approaching
-        ) {
+        if !family.phase.visiting() {
             let at = crate::expansion::SITES[slot];
             if let Some(distance) = ray_box(
                 origin,
@@ -518,12 +515,17 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::NewHome => {
             let h = &s.homestead;
             let pantry = crate::homestead::food(s, 2);
-            let request = s
-                .expansion
-                .arrival_preview(&s.people)
-                .map_or_else(String::new, |preview| {
-                    format!("\nFamily at the path: {preview}\nG: welcome.")
-                });
+            let request =
+                s.expansion
+                    .arrival_preview(&s.people)
+                    .map_or_else(String::new, |preview| {
+                        let choices = if s.expansion.can_decline() {
+                            "G: welcome | Backspace: decline"
+                        } else {
+                            "G: welcome"
+                        };
+                        format!("\nFamily at the path: {preview}\n{choices}")
+                    });
             let names = [3]
                 .into_iter()
                 .chain(s.home_two_family_ids())
@@ -547,7 +549,9 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 return "No family at this plot.".into();
             };
             let home_id = crate::expansion::id_for(slot);
-            let names = crate::expansion::IDS[slot]
+            let names = s
+                .expansion
+                .member_ids(slot)
                 .into_iter()
                 .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
@@ -588,10 +592,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 return "Resident unavailable".into();
             };
             let id_home = crate::expansion::id_for(slot);
-            let status = if matches!(
-                s.expansion.families[slot].phase,
-                crate::expansion::Phase::Asking | crate::expansion::Phase::Approaching
-            ) {
+            let status = if s.expansion.families[slot].phase.visiting() {
                 "Visiting family".into()
             } else {
                 format!("Household: {id_home}")
@@ -1129,7 +1130,7 @@ mod tests {
         let mut s = Settlement::playable();
         s.people.register(3);
         s.people.register_home_two(s.calendar.year);
-        s.people.register_expansion(0, s.calendar.year);
+        s.people.register_expansion(0, false, s.calendar.year);
         s.homestead.family = Some(Default::default());
         let reload: Settlement = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
         assert_eq!(reload.people, s.people);

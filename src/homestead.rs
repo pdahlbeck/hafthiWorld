@@ -440,7 +440,7 @@ fn sync(s: Res<Settlement>, mut parts: Query<(&Part, &mut Visibility)>) {
             s.expansion.families.get(slot).is_some_and(|family| {
                 let timber = s.count(LogLocation::ExpansionBuilt(id_for(slot)));
                 match part.stage {
-                    0 => !matches!(family.phase, Phase::Asking | Phase::Approaching),
+                    0 => !family.phase.visiting(),
                     1 => timber >= 1,
                     2 => timber >= TIMBER_COST,
                     _ => family.phase == Phase::Settled,

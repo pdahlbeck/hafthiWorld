@@ -150,6 +150,7 @@ fn setup(
         .into_iter()
         .chain(crate::expansion::IDS.into_iter().flatten())
         .chain([crate::hunting::HUNTER, HOME_TWO_BORN])
+        .chain(crate::expansion::alternate_resident_ids())
         .enumerate()
     {
         let wool = materials.add(
