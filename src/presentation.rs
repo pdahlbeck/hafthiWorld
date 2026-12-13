@@ -600,7 +600,15 @@ fn hud(
         return;
     };
     let feedback = if let Some(preview) = s.expansion.arrival_preview(&s.people) {
-        format!("Family at the path (G): {preview}\n{}", orders.feedback)
+        let choices = if s.expansion.can_decline() {
+            "G welcome / Backspace decline"
+        } else {
+            "G welcome"
+        };
+        format!(
+            "Family at the path: {preview}\n{choices}. {}",
+            orders.feedback
+        )
     } else {
         orders.feedback.to_owned()
     };

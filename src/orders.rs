@@ -322,6 +322,9 @@ fn issue_orders(
             "Household routine off: work in progress finishes; new jobs need orders."
         };
     }
+    if input.keys.just_pressed(KeyCode::Backspace) && !input.keys.just_pressed(KeyCode::KeyG) {
+        ui.feedback = crate::expansion::decline_request(&mut settlement);
+    }
     if input.keys.just_pressed(KeyCode::KeyG) {
         let visitor = settlement.expansion.ready();
         apply(OrderButton::Homestead, &mut ui, &mut settlement);

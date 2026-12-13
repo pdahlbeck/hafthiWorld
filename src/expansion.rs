@@ -46,10 +46,50 @@ pub fn slot_for(home: u32) -> Option<usize> {
 pub fn door(slot: usize) -> Vec2 {
     SITES[slot] + Vec2::new(0., 2.7)
 }
+const ALTERNATE_IDS: [[u32; 3]; SITES.len()] = [[20, 21, 22], [23, 24, 25], [26, 27, 28]];
+const ALTERNATE_NAMES: [[&str; 3]; SITES.len()] = [
+    ["Sten", "Sigrid", "Åke"],
+    ["Tore", "Yrsa", "Gunn"],
+    ["Einar", "Runa", "Kåre"],
+];
+const REPLACEMENT_WAIT: f64 = 36.;
+
+pub(crate) fn alternate_resident_ids() -> impl Iterator<Item = u32> {
+    ALTERNATE_IDS.into_iter().flatten()
+}
+
+pub(crate) fn candidate(slot: usize, alternate: bool) -> ([u32; 3], [&'static str; 3]) {
+    if alternate {
+        (ALTERNATE_IDS[slot], ALTERNATE_NAMES[slot])
+    } else {
+        (IDS[slot], NAMES[slot])
+    }
+}
+
+pub(crate) fn kin_group(id: u32) -> Option<([u32; 3], usize)> {
+    let (slot, offset) = member(id)?;
+    let group = if IDS[slot][offset] == id {
+        IDS[slot]
+    } else {
+        ALTERNATE_IDS[slot]
+    };
+    Some((group, offset))
+}
+
 pub fn member(id: u32) -> Option<(usize, usize)> {
     IDS.iter()
+        .chain(&ALTERNATE_IDS)
         .enumerate()
-        .find_map(|(slot, members)| members.iter().position(|&v| v == id).map(|i| (slot, i)))
+        .find_map(|(i, members)| {
+            members
+                .iter()
+                .position(|&v| v == id)
+                .map(|offset| (i % SITES.len(), offset))
+        })
+}
+
+fn no_declines(value: &u8) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -58,6 +98,8 @@ pub struct Expansion {
     wait: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skill_seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "no_declines")]
+    declined: u8,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -81,6 +123,7 @@ pub struct Family {
 pub enum Phase {
     Approaching,
     Asking,
+    Departing,
     ToSite,
     ToStore,
     CarryingWood,
@@ -88,10 +131,15 @@ pub enum Phase {
     Settled,
 }
 impl Phase {
+    pub fn visiting(self) -> bool {
+        matches!(self, Self::Asking | Self::Approaching | Self::Departing)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Approaching => "Arriving from the shore path",
             Self::Asking => "Waiting for permission to settle (G)",
+            Self::Departing => "Leaving along the shore path",
             Self::ToSite => "Walking to the new farmstead",
             Self::ToStore => "Walking to fetch timber",
             Self::CarryingWood => "Carrying building timber",
@@ -102,18 +150,44 @@ impl Phase {
 }
 
 impl Expansion {
+    fn alternate(&self, slot: usize) -> bool {
+        self.declined & (1 << slot) != 0
+    }
+
+    pub(crate) fn member_ids(&self, slot: usize) -> [u32; 3] {
+        candidate(slot, self.alternate(slot)).0
+    }
+
+    pub(crate) fn can_decline(&self) -> bool {
+        self.ready().is_some_and(|slot| !self.alternate(slot))
+    }
+
+    fn wait_limit(&self, slot: usize) -> f64 {
+        WAIT.get(slot).copied().map_or(1., |initial| {
+            if self.alternate(slot) {
+                REPLACEMENT_WAIT
+            } else {
+                initial
+            }
+        })
+    }
+
     pub(crate) fn set_new_game_skill_seed(&mut self, seed: u64) {
         self.skill_seed = Some(seed);
     }
 
     pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
         let (slot, offset) = member(id)?;
-        self.families.get(slot)?.skills?.get(offset).copied()
+        let family = self.families.get(slot)?;
+        (self.member_ids(slot)[offset] == id)
+            .then_some(family.skills?)?
+            .get(offset)
+            .copied()
     }
 
     pub(crate) fn arrival_preview(&self, people: &crate::people::People) -> Option<String> {
         let slot = self.ready()?;
-        let [first, second, _] = IDS[slot];
+        let [first, second, _] = self.member_ids(slot);
         let first = people.get(first)?.name.as_str();
         let second = people.get(second)?.name.as_str();
         let text = if let Some([a, b]) = self.families[slot].skills {
@@ -126,6 +200,7 @@ impl Expansion {
 
     fn arrive(&mut self, people: &mut crate::people::People, year: u64) {
         let slot = self.families.len();
+        let alternate = self.alternate(slot);
         self.wait = 0.;
         self.families.push(Family {
             phase: Phase::Approaching,
@@ -140,14 +215,17 @@ impl Expansion {
             field: None,
             skills: Some(skills::roll(
                 self.skill_seed.unwrap_or(0x7722f91e93382ab6),
-                slot,
+                slot + usize::from(alternate) * SITES.len(),
             )),
         });
-        people.register_expansion(slot, year);
+        people.register_expansion(slot, alternate, year);
     }
 
     pub fn is_idle(&self) -> bool {
-        self.families.is_empty() && self.wait == 0. && self.skill_seed.is_none()
+        self.families.is_empty()
+            && self.wait == 0.
+            && self.skill_seed.is_none()
+            && self.declined == 0
     }
     pub fn ready(&self) -> Option<usize> {
         self.families.iter().position(|f| f.phase == Phase::Asking)
@@ -165,14 +243,12 @@ impl Expansion {
                 .is_none_or(|f| f.phase == Phase::Settled)
         {
             self.wait += seconds;
-            if self.wait >= WAIT[count] {
+            if self.wait >= self.wait_limit(count) {
                 self.arrive(&mut s.people, s.calendar.year);
             }
         }
         let blocked: [bool; SITES.len()] = std::array::from_fn(|slot| {
-            self.families
-                .get(slot)
-                .is_some_and(|f| f.phase != Phase::Asking && f.phase != Phase::Approaching)
+            self.families.get(slot).is_some_and(|f| !f.phase.visiting())
         });
         let obstacle = |p| {
             blocked
@@ -201,6 +277,7 @@ impl Expansion {
                 )
             })
             .map(|(slot, _)| slot);
+        let mut left = None;
         for (slot, f) in self.families.iter_mut().enumerate() {
             let home_id = id_for(slot);
             match f.phase {
@@ -210,6 +287,11 @@ impl Expansion {
                     }
                 }
                 Phase::Asking => {}
+                Phase::Departing => {
+                    if f.walk_to(ENTRY, seconds, &obstacle) {
+                        left = Some(slot);
+                    }
+                }
                 Phase::ToSite => {
                     if f.walk_to(door(slot), seconds, &obstacle) {
                         f.reached_site = true;
@@ -249,7 +331,7 @@ impl Expansion {
                         f.phase = Phase::Settled;
                         f.elapsed = 0.;
                         s.people.record(
-                            IDS[slot][0],
+                            candidate(slot, self.declined & (1 << slot) != 0).0[0],
                             s.calendar.date(),
                             crate::people::DeedKind::FinishedOwnFarmstead,
                         );
@@ -275,14 +357,22 @@ impl Expansion {
                 }
             }
         }
+        if let Some(slot) = left {
+            debug_assert_eq!(slot + 1, self.families.len());
+            s.people.remove_visitors(self.member_ids(slot));
+            self.families.pop();
+            self.declined |= 1 << slot;
+            self.wait = 0.;
+        }
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
         self.families.len() <= SITES.len()
             && self.wait.is_finite()
             && self.wait >= 0.
-            && self.wait < WAIT.get(self.families.len()).copied().unwrap_or(1.)
-            && (eligible || self.families.is_empty())
+            && self.wait < self.wait_limit(self.families.len())
+            && self.declined >> (self.families.len() + 1).min(SITES.len()) == 0
+            && (eligible || (self.families.is_empty() && self.declined == 0))
             && self.families.iter().enumerate().all(|(slot, f)| {
                 let id = id_for(slot);
                 let built = logs
@@ -299,7 +389,7 @@ impl Expansion {
                     .iter()
                     .filter(|&&log| log == LogLocation::ExpansionReserved(id))
                     .count();
-                let registered = !matches!(f.phase, Phase::Asking | Phase::Approaching);
+                let registered = !f.phase.visiting();
                 let complete_wood = matches!(f.phase, Phase::Assembling | Phase::Settled);
                 let assigned = f.phase == Phase::CarryingWood;
                 f.position.is_finite()
@@ -330,8 +420,8 @@ impl Expansion {
                     } else {
                         built < TIMBER_COST
                     })
-                    && (!matches!(f.phase, Phase::Approaching | Phase::Asking)
-                        || (built == 0 && !f.reached_site))
+                    && (!f.phase.visiting() || (built == 0 && !f.reached_site))
+                    && (f.phase != Phase::Departing || !self.alternate(slot))
                     && (!matches!(
                         f.phase,
                         Phase::ToStore | Phase::CarryingWood | Phase::Assembling | Phase::Settled
@@ -349,7 +439,7 @@ impl Expansion {
     }
 
     pub fn residents(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.families.len()).flat_map(|slot| IDS[slot])
+        (0..self.families.len()).flat_map(|slot| self.member_ids(slot))
     }
 }
 impl Family {
@@ -395,6 +485,19 @@ impl Family {
         self.route = None;
         true
     }
+}
+
+pub fn decline_request(s: &mut Settlement) -> &'static str {
+    let Some(slot) = s.expansion.ready() else {
+        return "No family is waiting for an answer.";
+    };
+    if !s.expansion.can_decline() {
+        return "This is the last offer for this plot. Welcome them with G or leave the plot empty.";
+    }
+    let family = &mut s.expansion.families[slot];
+    family.phase = Phase::Departing;
+    family.route = None;
+    "Family declined. They will leave, and another family may visit later."
 }
 
 pub fn receive_request(s: &mut Settlement) -> &'static str {
@@ -483,6 +586,9 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let (slot, offset) = member(id)?;
     let f = s.expansion.families.get(slot)?;
+    if s.expansion.member_ids(slot)[offset] != id {
+        return None;
+    }
     if f.phase == Phase::Settled {
         if offset == 0
             && let Some(supply) = &f.supplies
@@ -511,7 +617,11 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let leader = offset == 0;
     let walking = matches!(
         f.phase,
-        Phase::Approaching | Phase::ToSite | Phase::ToStore | Phase::CarryingWood
+        Phase::Approaching
+            | Phase::Departing
+            | Phase::ToSite
+            | Phase::ToStore
+            | Phase::CarryingWood
     );
     let at = if leader {
         f.position
@@ -592,6 +702,63 @@ mod tests {
             }
         }
         panic!("request never reached expected phase: {:?}", s.expansion);
+    }
+
+    #[test]
+    fn declined_family_walks_away_before_a_distinct_offer_claims_the_same_plot() {
+        let (mut s, _) = test_village();
+        let goods = s.logs.clone();
+        let original_roster = s.people.clone();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let welcome = s.expansion.arrival_preview(&s.people).unwrap();
+        assert_eq!(s.expansion.member_ids(0), IDS[0]);
+        assert!(s.expansion.can_decline());
+        assert!(decline_request(&mut s).contains("Family declined"));
+        assert!(receive_request(&mut s).contains("No family"));
+        let start = s.expansion.families[0].position;
+        advance(&mut s, 0.125);
+        assert_ne!(s.expansion.families[0].position, start);
+        assert_eq!(s.expansion.families[0].phase, Phase::Departing);
+        assert_eq!(s.logs, goods);
+        let departing = serde_json::to_string(&s).unwrap();
+        let mut s: Settlement = serde_json::from_str(&departing).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), departing);
+        assert!(pose(&s, IDS[0][0]).is_some());
+        assert!(pose(&s, ALTERNATE_IDS[0][0]).is_none());
+        wait_for(&mut s, |s| s.expansion.families.is_empty());
+        assert_eq!(s.people, original_roster);
+        assert!(pose(&s, IDS[0][0]).is_none());
+        assert_eq!(s.logs, goods);
+        advance(&mut s, REPLACEMENT_WAIT - 0.125);
+        assert!(s.expansion.families.is_empty());
+        let waiting = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&waiting).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), waiting);
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [head, partner, child] = ALTERNATE_IDS[0];
+        assert!(!s.expansion.can_decline());
+        assert!(decline_request(&mut s).contains("last offer"));
+        assert_eq!(s.expansion.member_ids(0), [head, partner, child]);
+        assert_ne!(s.expansion.arrival_preview(&s.people).unwrap(), welcome);
+        assert_eq!(
+            s.people
+                .parents_of(child)
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [head, partner]
+        );
+        assert!(pose(&s, head).is_some());
+        assert!(pose(&s, IDS[0][0]).is_none());
+        assert_eq!(s.logs, goods);
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        assert_eq!(s.count(LogLocation::ExpansionBuilt(3)), TIMBER_COST);
+        assert_eq!(s.people.get(head).unwrap().deeds.len(), 1);
+        assert!(s.people.get(IDS[0][0]).is_none());
+        assert!(s.people.valid_for(
+            s.calendar.year,
+            [1, 3].into_iter().chain(s.additional_residents())
+        ));
     }
 
     #[test]

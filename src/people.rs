@@ -165,10 +165,9 @@ impl People {
             });
     }
 
-    pub fn register_expansion(&mut self, slot: usize, year: u64) {
-        let [head, partner, child] = crate::expansion::IDS[slot];
+    pub fn register_expansion(&mut self, slot: usize, alternate: bool, year: u64) {
+        let ([head, partner, child], names) = crate::expansion::candidate(slot, alternate);
         let year = i64::try_from(year).unwrap_or(i64::MAX);
-        let names = crate::expansion::NAMES[slot];
         for (i, (id, age, parent, spouse)) in [
             (head, 31, None, Some(partner)),
             (partner, 29, None, Some(head)),
@@ -188,6 +187,12 @@ impl People {
         }
     }
 
+    pub(crate) fn remove_visitors(&mut self, ids: [PersonId; 3]) {
+        for id in ids {
+            self.0.remove(&id);
+        }
+    }
+
     pub fn get(&self, id: PersonId) -> Option<&Person> {
         self.0.get(&id)
     }
@@ -204,10 +209,11 @@ impl People {
                 | crate::settlers::HOME_TWO_BORN,
                 Some(3),
             ) => Some(crate::settlers::HOME_TWO_PARTNER),
-            (_, Some(parent)) => crate::expansion::member(id).and_then(|(slot, offset)| {
-                let [head, partner, _] = crate::expansion::IDS[slot];
-                (offset == 2 && head == parent).then_some(partner)
-            }),
+            (_, Some(parent)) => {
+                crate::expansion::kin_group(id).and_then(|([head, partner, _], offset)| {
+                    (offset == 2 && head == parent).then_some(partner)
+                })
+            }
             _ => None,
         };
         [primary, other]
@@ -277,9 +283,8 @@ impl People {
                             crate::settlers::HOME_TWO_ELDER
                             | crate::settlers::HOME_TWO_YOUNGER
                             | crate::settlers::HOME_TWO_BORN => Some(3),
-                            _ => crate::expansion::member(id).and_then(|(slot, offset)| {
-                                (offset == 2).then_some(crate::expansion::IDS[slot][0])
-                            }),
+                            _ => crate::expansion::kin_group(id)
+                                .and_then(|([head, _, _], offset)| (offset == 2).then_some(head)),
                         }
                     && person.spouse.is_none_or(|other| {
                         other != id && self.get(other).is_some_and(|p| p.spouse == Some(id))
