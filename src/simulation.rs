@@ -1,4 +1,6 @@
 //! Fixed-step logistics, independent of cameras, input and rendering.
+#[path = "booth_support.rs"]
+pub(crate) mod booth_support;
 #[path = "coastal_work.rs"]
 mod coastal_work;
 #[path = "homestead_work.rs"]
@@ -56,6 +58,7 @@ pub enum LogLocation {
     Stored,
     Installed,
     Homestead,
+    BoothShelf,
     ExpansionReserved(u32),
     ExpansionCargo(u32),
     ExpansionBuilt(u32),
@@ -84,6 +87,8 @@ pub struct Settlement {
     #[serde(default, skip_serializing_if = "crate::expansion::Expansion::is_idle")]
     pub expansion: crate::expansion::Expansion,
     pub barter: Barter,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub booth_support_ordered: bool,
     pub calendar: Calendar,
     pub fishery: Fishery,
     #[serde(default)]
@@ -116,6 +121,7 @@ impl Default for Settlement {
             homestead: crate::homestead::Homestead::default(),
             expansion: Default::default(),
             barter: Barter::default(),
+            booth_support_ordered: false,
             calendar: Calendar::default(),
             fishery: Fishery::default(),
             shore_cycles: crate::shore_cycles::ShoreCycles::default(),
@@ -296,6 +302,7 @@ pub enum Task {
     Planting,
     NewHome(crate::homestead::Job, crate::homestead::Phase),
     Coastal(CoastalTask),
+    BoothSupport(booth_support::Phase),
     ToCrewRest,
     Idle,
     ToTree,
@@ -488,7 +495,8 @@ impl Worker {
             && self.target >= crate::woodland::FIRST_TREE;
         let requires_route = match self.task {
             Task::ToTree => felling,
-            Task::FromWoodland => true,
+            Task::FromWoodland
+            | Task::BoothSupport(booth_support::Phase::Fetch | booth_support::Phase::Carry) => true,
             Task::ToLog => !self.building_delivery && s.woodland_log(self.target),
             Task::ToStockpile => self.carrying.is_some_and(|i| s.woodland_log(i)),
             _ => false,
@@ -656,7 +664,7 @@ impl Worker {
         {
             return true;
         }
-        if self.choose_new_build(settlement) {
+        if self.choose_new_build(settlement) || self.choose_booth_support(settlement) {
             return true;
         }
         if let Some(wool) = settlement.barter.wool_candidate(&settlement.flock.wool) {
@@ -836,6 +844,9 @@ impl Worker {
                     self.advance_new_home(&mut seconds, settlement, job, phase)
                 }
                 Task::Coastal(task) => self.advance_coastal(&mut seconds, settlement, task),
+                Task::BoothSupport(phase) => {
+                    self.advance_booth_support(&mut seconds, settlement, phase)
+                }
                 Task::Idle => {
                     if !self.choose_task(settlement) {
                         break;

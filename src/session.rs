@@ -101,6 +101,7 @@ impl Snapshot {
             || !s.expansion.valid(&s.logs, s.homestead.arrived)
             || !crate::expansion::valid_supplies(s)
             || !s.expansion.valid_salter(s)
+            || !s.valid_booth_support(&self.workers)
             || (s.expansion.salter_has_batch()
                 && self.workers.iter().any(|w| {
                     w.task == crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)

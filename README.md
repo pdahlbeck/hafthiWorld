@@ -810,3 +810,17 @@ without the skill keeps the original workflow. Turning F8 off does not abandon
 a handed-off batch and older in-progress salting remains with the same worker.
 The curing time and ingredient ratios are game abstractions, not instructions
 for preserving actual food.
+
+## Local standing at the shore booth
+
+After the first real wool-for-salt exchange, press **F6** to contribute a
+shared shelf to the booth. The founder's household needs three portions in
+its pantry and one spare log beyond known building and winter reserves.
+The founder finishes the current assignment first, then checks the available
+surplus, carries the real log and works at the booth. It is not possible
+to finish the shelf without giving up a log and some of the founder's time.
+The installed shelf is visible in both views; the **I** card records a
+dated deed and separate standing at that particular booth. This is one
+local recognition, not a title of rank or a historical claim about trade law.
+Prices, shipments and merchant stock are unchanged; old saves have no shelf
+or standing until the work is actually done.

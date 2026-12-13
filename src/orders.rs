@@ -312,6 +312,9 @@ fn issue_orders(
         apply(OrderButton::TimberPriority, &mut ui, &mut settlement);
         input.inspection.subject = Some(crate::inspection::Subject::Timber);
     }
+    if input.keys.just_pressed(KeyCode::F6) {
+        ui.feedback = settlement.order_booth_support();
+    }
     if input.keys.just_pressed(KeyCode::F8) {
         settlement.household_routine = !settlement.household_routine;
         ui.feedback = if settlement.household_routine {
