@@ -361,6 +361,8 @@ fn sync(
                         -0.95
                     } else if hauling {
                         -0.75
+                    } else if arm && let Some(t) = s.expansion.salting_motion(id) {
+                        -0.85 + (t * 6. + side).sin() * 0.21
                     } else {
                         side * pose.stride
                     };

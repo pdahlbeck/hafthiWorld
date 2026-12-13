@@ -1,5 +1,6 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
 pub(crate) mod fields;
+pub(crate) mod salting;
 mod skills;
 mod supplies;
 
@@ -100,6 +101,8 @@ pub struct Expansion {
     skill_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "no_declines")]
     declined: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    salter: Option<salting::Salter>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -265,6 +268,7 @@ impl Expansion {
             .enumerate()
             .filter(|(slot, f)| {
                 f.phase == Phase::Settled
+                    && self.salter_id() != Some(self.member_ids(*slot)[0])
                     && crate::homestead::delivered_food(s, id_for(*slot)) == 0
                     && f.field
                         .as_ref()
@@ -278,6 +282,7 @@ impl Expansion {
             })
             .map(|(slot, _)| slot);
         let mut left = None;
+        let salter = self.salter_id();
         for (slot, f) in self.families.iter_mut().enumerate() {
             let home_id = id_for(slot);
             match f.phase {
@@ -339,6 +344,10 @@ impl Expansion {
                 }
                 Phase::Settled => {
                     f.yard.advance(seconds);
+                    if salter == Some(candidate(slot, self.declined & (1 << slot) != 0).0[0]) {
+                        // Sowing, hauling and salting cannot use the same person.
+                        continue;
+                    }
                     let mut supplies = f.supplies.take().unwrap_or_else(|| Supplies::new(home_id));
                     if f.field.is_none() && s.household_routine && s.calendar.can_sow() {
                         f.field = Some(Default::default());
@@ -364,6 +373,7 @@ impl Expansion {
             self.declined |= 1 << slot;
             self.wait = 0.;
         }
+        self.advance_salter(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -443,6 +453,15 @@ impl Expansion {
     }
 }
 impl Family {
+    fn free_for_salting(&self) -> bool {
+        self.route.is_none()
+            && self.supplies.as_ref().is_some_and(Supplies::idle)
+            && self
+                .field
+                .as_ref()
+                .is_none_or(|field| field.activity().is_none())
+    }
+
     fn has_foremost_skill(&self, skill: Skill) -> bool {
         self.skills.is_some_and(|skills| skills[0] == skill)
     }
@@ -589,6 +608,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
     }
+    if let Some(pose) = s.expansion.salter_pose(id) {
+        return Some(pose);
+    }
     if f.phase == Phase::Settled {
         if offset == 0
             && let Some(supply) = &f.supplies
@@ -702,6 +724,69 @@ mod tests {
             }
         }
         panic!("request never reached expected phase: {:?}", s.expansion);
+    }
+
+    #[test]
+    fn settled_specialist_walks_and_preserves_a_real_batch_while_crew_can_work() {
+        use crate::{fishing::FishLocation as Fish, people::DeedKind, trade::SaltLocation as Salt};
+        let (mut s, _) = test_village();
+        let seed = (0..1000)
+            .find(|&seed| skills::roll(seed, 0)[1] == Skill::FishPreserving)
+            .unwrap();
+        s.expansion.set_new_game_skill_seed(seed);
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = true;
+        let id = IDS[0][1];
+        s.fishery.request_salting();
+        s.fishery.fish[0] = Fish::RawAtTable;
+        s.fishery.fish[1] = Fish::CarriedRaw;
+        s.barter.salt[0] = Salt::AtSalting;
+        let mut crew = Worker::default();
+        crew.position = crate::fishing::SALTING_WORK;
+        crew.task = crate::simulation::Task::Coastal(crate::fishing::CoastalTask::DepositRaw);
+        crew.carrying_fish = Some(1);
+        s.coastal_owner = Some(crew.id);
+        for _ in 0..15 {
+            crew.advance(0.125, &mut s);
+            if s.expansion.salter_id() == Some(id) {
+                break;
+            }
+        }
+        assert_eq!(s.expansion.salter_id(), Some(id));
+        assert_eq!(s.fishery.count(Fish::RawAtTable), 2);
+        assert!(s.people.get(id).unwrap().deeds.is_empty());
+        assert!(!salting::claim(&mut s));
+        let start = pose(&s, id).unwrap().position;
+        s.household_routine = false;
+        advance(&mut s, 0.125);
+        assert_ne!(pose(&s, id).unwrap().position, start);
+        assert!(s.expansion.valid_salter(&s));
+        let payload = serde_json::to_string(&s).unwrap();
+        let mut s: Settlement = serde_json::from_str(&payload).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), payload);
+        wait_for(&mut s, |s| s.expansion.salting_motion(id).is_some());
+        assert_eq!(s.barter.salt[0], Salt::AtSalting);
+        assert_eq!(s.fishery.batches, 0);
+        wait_for(&mut s, |s| s.fishery.count(Fish::PreservedAtTable) == 2);
+        assert_eq!(s.barter.salt[0], Salt::Consumed);
+        assert_eq!(
+            s.people.get(id).unwrap().deeds[0].kind,
+            DeedKind::PreservedFishBatch
+        );
+        for _ in 0..1600 {
+            crew.advance(0.125, &mut s);
+            advance(&mut s, 0.125);
+            assert!(s.expansion.valid_salter(&s));
+            if s.expansion.salter_id().is_none() && s.fishery.count(Fish::PreservedStored) == 2 {
+                break;
+            }
+        }
+        assert!(s.expansion.salter_id().is_none());
+        assert_eq!(s.fishery.count(Fish::PreservedStored), 2);
+        assert_eq!(s.fishery.batches, 1);
+        assert_eq!(s.people.get(id).unwrap().deeds.len(), 1);
     }
 
     #[test]

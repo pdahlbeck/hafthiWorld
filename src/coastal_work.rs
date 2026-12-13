@@ -149,7 +149,11 @@ impl Worker {
                 let fish = self.carrying_fish.take().expect("raw salting cargo");
                 s.fishery.fish[fish] = F::RawAtTable;
                 if s.fishery.count(F::RawAtTable) == BATCH_SIZE {
-                    self.coastal_start(C::Salting);
+                    if crate::expansion::salting::claim(s) {
+                        self.start(Task::Idle);
+                    } else {
+                        self.coastal_start(C::Salting);
+                    }
                 } else {
                     self.target = s.fishery.first(F::RawStored).expect("second raw fish");
                     self.coastal_start(C::BackForRaw);
