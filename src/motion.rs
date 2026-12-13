@@ -38,6 +38,10 @@ pub fn walking(task: Task) -> bool {
             | Task::ToTradeStore
             | Task::ToTrader
             | Task::FromTrader
+            | Task::BoothSupport(
+                crate::simulation::booth_support::Phase::Fetch
+                    | crate::simulation::booth_support::Phase::Carry
+            )
             | Task::Coastal(
                 C::ToExportPile
                     | C::ToBoat
@@ -103,6 +107,7 @@ pub fn pose(w: &Worker, s: &Settlement, seconds: f64, side: f32, arm: bool) -> (
         | Task::Sowing
         | Task::Shearing
         | Task::PreparingSeeds
+        | Task::BoothSupport(crate::simulation::booth_support::Phase::Fit)
         | Task::Coastal(C::Salting) => -0.65 + (seconds as f32 * 5.).sin() * 0.16,
         Task::Coastal(C::Fishing | C::FishingAfloat) => -0.48 + (seconds as f32 * 2.).sin() * 0.10,
         _ if walking(w.task) => -cycle * 0.30,

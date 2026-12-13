@@ -464,6 +464,7 @@ fn sync_logs(
                 | LogLocation::Installed
                 | LogLocation::Homestead
                 | LogLocation::ExpansionBuilt(_)
+                | LogLocation::BoothShelf
                 | LogLocation::Burned(_)
         ) {
             Visibility::Hidden

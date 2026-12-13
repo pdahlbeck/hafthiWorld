@@ -352,6 +352,7 @@ fn cargo(worker: &Worker, s: &Settlement) -> String {
 fn job(task: Task) -> &'static str {
     match task {
         Task::Idle => "Resting / waiting for work",
+        Task::BoothSupport(phase) => phase.label(),
         Task::ToCrewRest => "Returning to coastal rest spot",
         Task::Coastal(task) => match task {
             C::ToExportPile => "Walking to shore booth's wool",
@@ -444,6 +445,9 @@ fn resident_header(s: &Settlement, id: u32, status: &str) -> String {
         .get(id)
         .map_or_else(|| "unknown".into(), |p| p.age(s.calendar.year).to_string());
     let mut text = format!("{name} (#{id})\nAge: {age} | {status}");
+    if id == 1 && s.booth_supported() {
+        text.push_str("\nStanding at the shore booth: Patron");
+    }
     if let Some(person) = s.people.get(id) {
         if let Some(spouse) = person.spouse.and_then(|id| s.people.get(id)) {
             let _ = write!(text, "\nSpouse: {}", spouse.name);

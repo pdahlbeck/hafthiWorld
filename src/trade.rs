@@ -111,11 +111,24 @@ pub fn salt_position(index: usize) -> Vec2 {
 pub struct TradePlugin;
 impl Plugin for TradePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, sync);
+        app.add_systems(Startup, setup)
+            .add_systems(Update, (sync, shelf_visibility));
     }
 }
 #[derive(Component)]
 struct ShoreTradeBooth;
+#[derive(Component)]
+struct SharedBoothShelf;
+
+fn shelf_visibility(s: Res<Settlement>, mut parts: Query<&mut Visibility, With<SharedBoothShelf>>) {
+    for mut visibility in &mut parts {
+        *visibility = if s.booth_supported() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+}
 #[derive(Component)]
 struct SaltVisual(usize);
 fn setup(
@@ -248,6 +261,27 @@ fn setup(
                 );
             }
         });
+    // A wall-hung shelf in the existing booth footprint. It does not change
+    // cargo locations, offer quantities, or block the open approach.
+    for (offset, size) in [
+        (Vec3::new(-0.88, 0.79, 0.), Vec3::new(0.34, 0.07, 0.88)),
+        (Vec3::new(-0.91, 0.69, -0.29), Vec3::new(0.20, 0.19, 0.09)),
+        (Vec3::new(-0.91, 0.69, 0.29), Vec3::new(0.20, 0.19, 0.09)),
+    ] {
+        commands.spawn((
+            SharedBoothShelf,
+            Name::new("Household-funded trade shelf"),
+            Mesh3d(cube.clone()),
+            MeshMaterial3d(boards[1].clone()),
+            Transform::from_xyz(
+                STALL_ORIGIN.x + offset.x,
+                offset.y,
+                STALL_ORIGIN.y + offset.z,
+            )
+            .with_scale(size),
+            Visibility::Hidden,
+        ));
+    }
     let pouch = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("valid salt pouch"));
     for i in 0..SALT_UNITS {
         commands.spawn((
