@@ -386,7 +386,8 @@ fn setup(
 fn sync(
     s: Res<Settlement>,
     mut boats: Query<(&mut Transform, &mut Visibility), With<Boat>>,
-    mut status: Query<&mut Text, With<ShippingStatus>>,
+    mut status: Query<(&mut Text, &mut Node), With<ShippingStatus>>,
+    inspection: Option<Res<crate::inspection::Inspection>>,
 ) {
     for (mut t, mut visible) in &mut boats {
         let p = s.voyage.position();
@@ -398,7 +399,15 @@ fn sync(
             Visibility::Hidden
         };
     }
-    for mut text in &mut status {
+    for (mut text, mut node) in &mut status {
+        node.display = if inspection
+            .as_ref()
+            .is_some_and(|i| matches!(i.subject, Some(crate::inspection::Subject::Resident(_))))
+        {
+            Display::None
+        } else {
+            Display::Flex
+        };
         let completed =
             s.shore_cycles.retired_rounds + u64::from(s.voyage.phase == VoyagePhase::Completed);
         let next = if s.voyage.phase == VoyagePhase::Completed {

@@ -1180,7 +1180,7 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         if let Some(deed) = p.deeds.last() {
             let _ = write!(
                 text,
-                "\nLast deed: Y{} {} · {}",
+                "\nLast deed: Y{} {}: {}",
                 deed.date.year,
                 deed.date.season().label(),
                 deed.kind.label()

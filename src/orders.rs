@@ -29,7 +29,7 @@ impl Default for OrderState {
     fn default() -> Self {
         Self {
             selected: 0,
-            feedback: "Select a tree, then order harvest. Order the rack when ready.",
+            feedback: "Click a resident for chores, or select a tree to harvest.",
         }
     }
 }
