@@ -34,9 +34,11 @@ enum ResidentAction {
     SaltFish,
     CollectEgg,
     FeedHens,
+    MilkCow,
+    Hunt,
 }
 impl ResidentAction {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 12] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -47,6 +49,8 @@ impl ResidentAction {
         Self::SaltFish,
         Self::CollectEgg,
         Self::FeedHens,
+        Self::MilkCow,
+        Self::Hunt,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -60,12 +64,20 @@ impl ResidentAction {
             Self::SaltFish => "Send fish to salting",
             Self::CollectEgg => "Collect egg",
             Self::FeedHens => "Feed hens",
+            Self::MilkCow => "Milk a cow",
+            Self::Hunt => "Go hunting",
         }
     }
 
     fn allowed(self, id: u32, s: &Settlement, worker: Option<&Worker>) -> bool {
         if id == crate::poultry::CHILD {
             return s.poultry.is_some() && matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if id == crate::dairy::MILKER {
+            return s.dairy.is_some() && self == Self::MilkCow;
+        }
+        if id == crate::hunting::HUNTER {
+            return s.hunt.is_some() && self == Self::Hunt;
         }
         let Some(w) = worker.filter(|w| w.id == id) else {
             return false;
@@ -119,6 +131,14 @@ impl ResidentAction {
                     Self::FeedHens => {
                         "Feeding is underway or a handful is still at the feeding spot."
                     }
+                    Self::MilkCow if s.dairy.as_mut().is_some_and(|d| d.order_trip()) => {
+                        "Milking queued for Eilikn; waits for a ready cow and pantry room."
+                    }
+                    Self::MilkCow => "Eilikn already has a milking trip queued.",
+                    Self::Hunt if s.hunt.as_mut().is_some_and(|h| h.order_trip()) => {
+                        "Hunt queued for Sven; waits for hunting season and an empty game shelf."
+                    }
+                    Self::Hunt => "Sven already has an outing queued.",
                     _ => return,
                 };
                 return;
@@ -1176,6 +1196,17 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             }
         }
     }
+    if id == crate::dairy::MILKER && s.dairy.as_ref().is_some_and(|d| d.trip_queued()) {
+        text.push_str("\nQueued: milk a ready cow");
+    }
+    if id == crate::hunting::HUNTER && s.hunt.as_ref().is_some_and(|h| h.trip_queued()) {
+        let when = if s.calendar.season() == crate::calendar::Season::Winter {
+            "hunt when winter ends"
+        } else {
+            "one hunting outing"
+        };
+        let _ = write!(text, "\nQueued: {when}");
+    }
     if let Some(p) = s.people.get(id) {
         if let Some(deed) = p.deeds.last() {
             let _ = write!(
@@ -1320,6 +1351,38 @@ fn sync_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn specialist_buttons_do_not_issue_orders_for_the_wrong_resident() {
+        use crate::{dairy::MILKER, hunting::HUNTER, poultry::CHILD};
+        use ResidentAction as A;
+        let mut s = Settlement::playable();
+        let mut ui = OrderState::default();
+        assert_eq!(
+            A::ALL
+                .into_iter()
+                .filter(|a| a.allowed(MILKER, &s, None))
+                .map(A::label)
+                .collect::<Vec<_>>(),
+            ["Milk a cow"]
+        );
+        assert_eq!(
+            A::ALL
+                .into_iter()
+                .filter(|a| a.allowed(HUNTER, &s, None))
+                .map(A::label)
+                .collect::<Vec<_>>(),
+            ["Go hunting"]
+        );
+        A::MilkCow.order(CHILD, &mut s, None, &mut ui);
+        A::Hunt.order(MILKER, &mut s, None, &mut ui);
+        assert!(!s.dairy.as_ref().unwrap().trip_queued());
+        assert!(!s.hunt.as_ref().unwrap().trip_queued());
+        A::MilkCow.order(MILKER, &mut s, None, &mut ui);
+        A::Hunt.order(HUNTER, &mut s, None, &mut ui);
+        assert!(resident_card(MILKER, &s, &[]).contains("Queued: milk a ready cow"));
+        assert!(resident_card(HUNTER, &s, &[]).contains("Queued: one hunting outing"));
+    }
+
     #[test]
     fn resident_actions_use_real_roles_and_children_cannot_issue_adult_orders() {
         use ResidentAction as A;

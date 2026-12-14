@@ -125,6 +125,8 @@ pub struct Dairy {
     #[serde(default, skip_serializing_if = "is_false")]
     patch_grazing: bool,
     until_ready: [f64; COWS],
+    #[serde(default, skip_serializing_if = "is_false")]
+    manual_trip: bool,
 }
 impl Default for Dairy {
     fn default() -> Self {
@@ -136,6 +138,7 @@ impl Default for Dairy {
             grazing: [3., 13.],
             patch_grazing: true,
             until_ready: [9., 25.],
+            manual_trip: false,
         }
     }
 }
@@ -149,6 +152,14 @@ pub struct CowPose {
 }
 
 impl Dairy {
+    pub fn order_trip(&mut self) -> bool {
+        !std::mem::replace(&mut self.manual_trip, true)
+    }
+
+    pub fn trip_queued(&self) -> bool {
+        self.manual_trip
+    }
+
     pub fn pantry(&self) -> usize {
         self.milk
             .iter()
@@ -229,7 +240,7 @@ impl Dairy {
             let phase = self.milker.phase;
             match phase {
                 Chore::Inside => {
-                    if !allow_new || self.pantry() >= CAPACITY {
+                    if !(allow_new || self.manual_trip) || self.pantry() >= CAPACITY {
                         break;
                     }
                     // First ready cow in stable ID order; both replenish independently.
@@ -239,6 +250,7 @@ impl Dairy {
                     let Some(slot) = self.milk.iter().position(|v| *v == Milk::Empty) else {
                         break;
                     };
+                    self.manual_trip = false;
                     self.milker.cow = Some(cow);
                     self.milker.slot = Some(slot);
                     self.milker.phase = Chore::Outbound;
@@ -401,6 +413,21 @@ impl Dairy {
 mod tests {
     use super::*;
     use crate::{household::Household, simulation::Settlement};
+
+    #[test]
+    fn one_manual_milking_uses_the_existing_bucket_with_routines_off() {
+        let mut d = Dairy::default();
+        assert!(d.order_trip());
+        assert!(!d.order_trip());
+        let serialized = serde_json::to_string(&d).unwrap();
+        let mut d: Dairy = serde_json::from_str(&serialized).unwrap();
+        d.advance(8., false);
+        assert!(d.trip_queued());
+        d.advance(150., false);
+        assert_eq!((d.produced, d.delivered, d.pantry()), (1, 1, 1));
+        assert_eq!(d.milker.phase, Chore::Inside);
+        assert!(!d.trip_queued() && d.valid(0));
+    }
 
     #[test]
     fn milk_is_work_not_passive_food_and_finishes_after_routine_is_disabled() {

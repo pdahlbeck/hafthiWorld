@@ -848,3 +848,7 @@ usual routines; commands use their existing resource, role, and queue rules.
 Hjorulf can be asked to collect one egg or take a handful of hen feed to the
 yard. Feed is a small yard chore, not a crop stock or an egg production boost.
 Existing keyboard shortcuts still work.
+Eilikn's **Milk a cow** and Sven's **Go hunting** each queue one additional
+trip for that person, even with household routines off. They finish any
+current trip first. Milking waits for a ready cow and pantry space; hunting
+waits out winter and requires room on the game shelf. A hunt can still fail.
