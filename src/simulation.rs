@@ -351,6 +351,7 @@ pub enum Task {
     ToTrader,
     HandingTradeWool,
     LoadingSalt,
+    ToCollectPaidSalt,
     FromTrader,
     StoringSalt,
 }
@@ -363,6 +364,7 @@ impl Task {
                 | Self::ToTrader
                 | Self::HandingTradeWool
                 | Self::LoadingSalt
+                | Self::ToCollectPaidSalt
                 | Self::FromTrader
                 | Self::StoringSalt
         )
@@ -451,7 +453,7 @@ impl Worker {
             Task::ToTree | Task::Felling => TREE_POSITIONS.len() + crate::landscape::TREE_COUNT,
             Task::ToPlant | Task::Planting => TREE_POSITIONS.len(),
             Task::ToSheep | Task::Shearing => crate::livestock::SHEEP_COUNT,
-            Task::LoadingSalt => crate::trade::SALT_UNITS,
+            Task::LoadingSalt | Task::ToCollectPaidSalt => crate::trade::SALT_UNITS,
             Task::Coastal(
                 crate::fishing::CoastalTask::ToExportPile
                 | crate::fishing::CoastalTask::LoadingExportWool
@@ -599,6 +601,32 @@ impl Worker {
         }
         false
     }
+    fn choose_paid_salt_pickup(&mut self, s: &mut Settlement) -> bool {
+        if self.id != 2 || !self.can_take_coastal(s) {
+            return false;
+        }
+        let Some(salt) = s.barter.crew_pickup else {
+            return false;
+        };
+        s.coastal_owner = Some(self.id);
+        self.target = salt;
+        self.start(Task::ToCollectPaidSalt);
+        true
+    }
+
+    pub(crate) fn valid_pickup(&self, s: &Settlement) -> bool {
+        match (self.task, self.id) {
+            (Task::ToCollectPaidSalt | Task::LoadingSalt, 2) => {
+                s.coastal_owner == Some(2)
+                    && s.barter.crew_pickup == Some(self.target)
+                    && self.carrying_salt.is_none()
+            }
+            (Task::LoadingSalt, _) => s.barter.crew_pickup.is_none(),
+            (Task::ToCollectPaidSalt, _) => false,
+            _ => true,
+        }
+    }
+
     fn choose_task(&mut self, settlement: &mut Settlement) -> bool {
         if settlement.coastal_owner == Some(self.id) {
             settlement.coastal_owner = None;
@@ -607,7 +635,8 @@ impl Worker {
             return self.choose_new_home(settlement);
         }
         if self.role == WorkerRole::Coastal {
-            if self.choose_coastal_supply(settlement)
+            if self.choose_paid_salt_pickup(settlement)
+                || self.choose_coastal_supply(settlement)
                 || self.choose_salting(settlement)
                 || self.choose_shipment(settlement)
                 || self.choose_fishing(settlement)
@@ -873,6 +902,7 @@ impl Worker {
                 | Task::DeliveringWool
                 | Task::ToTradeStore
                 | Task::ToTrader
+                | Task::ToCollectPaidSalt
                 | Task::FromTrader
                 | Task::ToFuelStore
                 | Task::ToFuelHome
@@ -888,7 +918,7 @@ impl Worker {
                         match self.task {
                             Task::ToCrewRest => COASTAL_REST,
                             Task::ToTradeStore | Task::FromTrader => STOCKPILE,
-                            Task::ToTrader => TRADE_WORK,
+                            Task::ToTrader | Task::ToCollectPaidSalt => TRADE_WORK,
                             Task::ToSeedStore | Task::ToFoodStore | Task::FromHome => STOCKPILE,
                             Task::ToFuelStore => STOCKPILE,
                             Task::ToHome | Task::ToFuelHome => HOME_DELIVERY,
@@ -933,6 +963,7 @@ impl Worker {
                         Task::ToCrewRest | Task::FromWoodland => Task::Idle,
                         Task::ToTradeStore => Task::LoadingTradeWool,
                         Task::ToTrader => Task::HandingTradeWool,
+                        Task::ToCollectPaidSalt => Task::LoadingSalt,
                         Task::FromTrader if self.carrying_salt.is_some() => Task::StoringSalt,
                         Task::FromTrader => Task::Idle,
                         Task::ToFuelStore => Task::LoadingFuel,
@@ -1027,8 +1058,17 @@ impl Worker {
                                     .deliver_wool(wool, &mut settlement.flock.wool)
                             );
                             if let Some(salt) = settlement.barter.paid_salt() {
-                                self.target = salt;
-                                self.start(Task::LoadingSalt);
+                                if self.id == 1
+                                    && settlement.coastal_assigned
+                                    && settlement.household_routine
+                                    && settlement.booth_supported()
+                                {
+                                    settlement.barter.crew_pickup = Some(salt);
+                                    self.start(Task::FromTrader);
+                                } else {
+                                    self.target = salt;
+                                    self.start(Task::LoadingSalt);
+                                }
                             } else {
                                 self.start(Task::FromTrader);
                             }
@@ -1036,6 +1076,9 @@ impl Worker {
                         Task::LoadingSalt => {
                             assert_eq!(settlement.barter.salt[self.target], SaltLocation::Paid);
                             settlement.barter.salt[self.target] = SaltLocation::Carried;
+                            if self.id == 2 {
+                                settlement.barter.crew_pickup = None;
+                            }
                             self.carrying_salt = Some(self.target);
                             self.start(Task::FromTrader);
                         }
@@ -1496,6 +1539,59 @@ mod tests {
             2
         );
     }
+    #[test]
+    fn supported_booth_hands_one_paid_pouch_to_the_existing_coastal_worker() {
+        let mut s = Settlement::default();
+        s.logs[0] = LogLocation::BoothShelf;
+        s.coastal_assigned = true;
+        s.household_routine = true;
+        s.people.register(2);
+        s.barter.request();
+        s.flock.wool = [
+            WoolLocation::Trader,
+            WoolLocation::Carried,
+            WoolLocation::Fleece,
+            WoolLocation::Fleece,
+        ];
+        let mut founder = Worker {
+            position: TRADE_WORK,
+            task: Task::HandingTradeWool,
+            carrying_wool: Some(1),
+            ..default()
+        };
+        let mut helper = Worker {
+            id: 2,
+            role: WorkerRole::Coastal,
+            ..default()
+        };
+        founder.advance(1., &mut s);
+        assert_eq!(s.barter.crew_pickup, Some(0));
+        assert_eq!(s.barter.salt[0], SaltLocation::Paid);
+        assert_eq!(founder.carrying_salt, None);
+        assert!(s.people.get(2).unwrap().deeds.is_empty());
+        s.household_routine = false; // already-paid cargo is not abandoned.
+        helper.advance(0.125, &mut s);
+        assert_eq!(helper.task, Task::ToCollectPaidSalt);
+        assert!(helper.valid_pickup(&s));
+        let state = serde_json::to_string(&(s, founder, helper)).unwrap();
+        let (mut s, mut founder, mut helper): (Settlement, Worker, Worker) =
+            serde_json::from_str(&state).unwrap();
+        for _ in 0..200 {
+            founder.advance(0.125, &mut s);
+            helper.advance(0.125, &mut s);
+            assert!(helper.valid_pickup(&s));
+            if s.barter.salt[0] == SaltLocation::Stored {
+                break;
+            }
+        }
+        assert_eq!(s.barter.salt, [SaltLocation::Stored, SaltLocation::Offered]);
+        assert_eq!(s.barter.crew_pickup, None);
+        assert!(s.people.get(1).unwrap().deeds.is_empty());
+        let deeds = &s.people.get(2).unwrap().deeds;
+        assert_eq!(deeds.len(), 1);
+        assert_eq!(deeds[0].kind, crate::people::DeedKind::DeliveredSalt);
+    }
+
     #[test]
     fn coastal_handoff_finishes_existing_catch_ingredients_processing_and_meal_transport() {
         for handoff in [

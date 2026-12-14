@@ -37,6 +37,7 @@ pub fn walking(task: Task) -> bool {
             | Task::ToFuelHome
             | Task::ToTradeStore
             | Task::ToTrader
+            | Task::ToCollectPaidSalt
             | Task::FromTrader
             | Task::BoothSupport(
                 crate::simulation::booth_support::Phase::Fetch

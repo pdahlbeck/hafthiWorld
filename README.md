@@ -824,3 +824,11 @@ dated deed and separate standing at that particular booth. This is one
 local recognition, not a title of rank or a historical claim about trade law.
 Prices, shipments and merchant stock are unchanged; old saves have no shelf
 or standing until the work is actually done.
+
+With the shelf finished, **F8** enabled and the coastal helper (**N**) present,
+Hegbjarn leaves the next paid salt pouch on the shelf instead of carrying it
+home himself. Austain finishes any current task, walks to the booth and
+carries that same pouch to storage. Only the actual carrier receives the
+delivery deed. Old salt jobs are never diverted; without the shelf or helper
+the founder still carries his payment as before. Disabling F8 after the pouch
+was set aside does not strand it. Neither price nor supply changes.
