@@ -29,7 +29,7 @@ impl Default for OrderState {
     fn default() -> Self {
         Self {
             selected: 0,
-            feedback: "Select a tree, then order harvest. Order the rack when ready.",
+            feedback: "Click a resident for chores, or select a tree to harvest.",
         }
     }
 }
@@ -53,7 +53,7 @@ pub enum OrderButton {
     Plant,
     TimberPriority,
 }
-fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
+pub(crate) fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
     match order {
         OrderButton::Select(i) if i < TREE_POSITIONS.len() => {
             ui.selected = i;

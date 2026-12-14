@@ -836,3 +836,15 @@ carries that same pouch to storage. Only the actual carrier receives the
 delivery deed. Old salt jobs are never diverted; without the shelf or helper
 the founder still carries his payment as before. Disabling F8 after the pouch
 was set aside does not strand it. Neither price nor supply changes.
+
+### Resident command bar
+
+Click a resident in strategy view. In first person, aim at a resident and
+click to inspect them and release the mouse for the bar. The bar replaces the
+general shortcut panel while a resident is selected; Close or an inspector
+shortcut returns to the general controls. It shows name, age, known family,
+household wellbeing, specialty, and current work. Households still run their
+usual routines; commands use their existing resource, role, and queue rules.
+Hjorulf can be asked to collect one egg or take a handful of hen feed to the
+yard. Feed is a small yard chore, not a crop stock or an egg production boost.
+Existing keyboard shortcuts still work.

@@ -33,6 +33,7 @@ struct StrategyView {
 pub struct CameraRig {
     pub mode: CameraMode,
     pub captured: bool,
+    pub(crate) was_captured: bool,
     strategy: StrategyView,
     position: Vec2,
     yaw: f32,
@@ -43,6 +44,7 @@ impl Default for CameraRig {
         Self {
             mode: CameraMode::Strategy,
             captured: false,
+            was_captured: false,
             strategy: StrategyView {
                 yaw: -1.0,
                 pitch: 0.50,
@@ -149,6 +151,7 @@ fn controls(
     let Ok((window, mut cursor)) = windows.single_mut() else {
         return;
     };
+    rig.was_captured = rig.captured;
     if !window.focused {
         rig.captured = false;
     }
