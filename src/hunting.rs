@@ -17,6 +17,10 @@ const SPEED: f32 = 1.24;
 const INITIAL_DELAY: f64 = 12.0;
 const REST: f64 = 31.0;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Phase {
     #[default]
@@ -66,6 +70,8 @@ pub struct Hunt {
     route: Option<Route>,
     wait: f64,
     strides: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    manual_trip: bool,
 }
 impl Default for Hunt {
     fn default() -> Self {
@@ -81,11 +87,20 @@ impl Default for Hunt {
             route: None,
             wait: INITIAL_DELAY,
             strides: 0.0,
+            manual_trip: false,
         }
     }
 }
 
 impl Hunt {
+    pub fn order_trip(&mut self) -> bool {
+        !std::mem::replace(&mut self.manual_trip, true)
+    }
+
+    pub fn trip_queued(&self) -> bool {
+        self.manual_trip
+    }
+
     pub fn pantry(&self) -> usize {
         usize::from(matches!(self.catch, Catch::Pantry(_)))
     }
@@ -131,7 +146,13 @@ impl Hunt {
         Some(seconds)
     }
 
-    pub fn advance(&mut self, mut seconds: f64, allow_new: bool, blocked: impl Fn(Vec2) -> bool) {
+    pub fn advance(
+        &mut self,
+        mut seconds: f64,
+        routine: bool,
+        in_season: bool,
+        blocked: impl Fn(Vec2) -> bool,
+    ) {
         if seconds <= 0.0 || !seconds.is_finite() {
             return;
         }
@@ -144,7 +165,7 @@ impl Hunt {
             }
             match self.phase {
                 Phase::AtHome => {
-                    if !allow_new || self.catch != Catch::None {
+                    if !in_season || !(routine || self.manual_trip) || self.catch != Catch::None {
                         break;
                     }
                     // Select a reachable fictional activity destination; hold off otherwise.
@@ -153,6 +174,7 @@ impl Hunt {
                         self.wait = REST;
                         break;
                     }
+                    self.manual_trip = false;
                 }
                 Phase::Outbound | Phase::Returning | Phase::BackToYard => {
                     let Some(remaining) = self.walk(seconds) else {
@@ -246,23 +268,44 @@ impl Hunt {
 mod tests {
     use super::*;
     #[test]
+    fn manual_hunt_waits_for_spring_then_finishes_once_without_routines() {
+        let mut h = Hunt::default();
+        assert!(h.order_trip());
+        assert!(!h.order_trip());
+        h.advance(200., false, false, |_| false);
+        assert_eq!(h.phase, Phase::AtHome);
+        assert!(h.trip_queued());
+        let serialized = serde_json::to_string(&h).unwrap();
+        let mut h: Hunt = serde_json::from_str(&serialized).unwrap();
+        h.advance(0.125, false, true, |_| false);
+        assert_eq!(h.phase, Phase::Outbound);
+        assert!(!h.trip_queued());
+        h.advance(200., false, false, |_| false);
+        assert_eq!(h.catch, Catch::Pantry(1));
+        assert_eq!(h.eat(1), 1);
+        h.advance(200., false, true, |_| false);
+        assert_eq!(h.attempts, 1);
+        assert!(h.valid(1));
+    }
+
+    #[test]
     fn actual_outings_can_fail_and_do_not_create_other_cargo_or_duplicate_food() {
         let mut h = Hunt::default();
         for p in [HOME, SHELF].into_iter().chain(SITES) {
             assert!(crate::world::walkable(p), "{p}");
         }
-        h.advance(60., false, |_| false);
+        h.advance(60., false, true, |_| false);
         assert_eq!(h.position, HOME);
         let mut used = 0;
         let mut saw_travel = false;
         let mut exact_pantry = false;
         for _ in 0..3400 {
-            h.advance(0.125, true, |_| false);
+            h.advance(0.125, true, true, |_| false);
             assert!(h.valid(used), "{h:?}");
             saw_travel |= h.phase == Phase::Outbound && h.position.distance(HOME) > 8.0;
             if h.catch == Catch::Pantry(1) {
                 exact_pantry = true;
-                h.advance(0.125, false, |_| false);
+                h.advance(0.125, false, true, |_| false);
             }
             used += h.eat(1);
             if used == 2 && h.phase == Phase::AtHome {
@@ -277,15 +320,15 @@ mod tests {
     fn holding_routines_does_not_cancel_a_real_delivery_and_pantry_limits_new_work() {
         let mut h = Hunt::default();
         for _ in 0..1200 {
-            h.advance(0.125, true, |_| false);
+            h.advance(0.125, true, true, |_| false);
             if h.catch == Catch::Carried(1) {
                 break;
             }
         }
         assert_eq!(h.catch, Catch::Carried(1));
-        h.advance(200., false, |_| false);
+        h.advance(200., false, true, |_| false);
         assert_eq!(h.catch, Catch::Pantry(1));
-        h.advance(200., true, |_| false);
+        h.advance(200., true, true, |_| false);
         assert_eq!(h.attempts, 1);
         assert_eq!(h.eat(1), 1);
         assert_eq!(h.eat(1), 0);

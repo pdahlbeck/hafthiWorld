@@ -244,7 +244,8 @@ impl Settlement {
         if let Some(h) = &mut self.hunt {
             h.advance(
                 seconds,
-                self.household_routine && self.calendar.season() != crate::calendar::Season::Winter,
+                self.household_routine,
+                self.calendar.season() != crate::calendar::Season::Winter,
                 |p| crate::expansion::blocks(p, &self.expansion),
             );
         }
