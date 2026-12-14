@@ -25,6 +25,16 @@ const YARDS: [[Vec2; 3]; 3] = [
         Vec2::new(-9.0, 0.35),
     ],
 ];
+const TODDLER_YARD: [Vec2; 3] = [
+    Vec2::new(-10.95, -1.20),
+    Vec2::new(-10.35, -1.0),
+    Vec2::new(-10.72, -0.55),
+];
+const CHILD_YARD: [Vec2; 3] = [
+    Vec2::new(-11.65, -0.30),
+    Vec2::new(-10.55, 0.60),
+    Vec2::new(-11.70, 1.10),
+];
 const TIMES: [f64; 6] = [2.4, 4.1, 2.0, 2.8, 3.2, 4.3];
 const PERIOD: f64 = 18.8;
 
@@ -51,9 +61,44 @@ impl FamilyYard {
         (0.0..PERIOD).contains(&self.seconds)
     }
     pub fn pose(&self, i: usize) -> Pose {
-        let path = YARDS[i];
-        let time = (self.seconds + [0.0, 4.0, 8.0][i]) % PERIOD;
-        let mut t = time;
+        let activities = if i == 0 {
+            ["Taking a turn in the yard", "Walking across the farmyard"]
+        } else {
+            ["Resting between games", "Playing in the yard"]
+        };
+        self.sample(
+            YARDS[i],
+            [0.0, 4.0, 8.0][i],
+            [1.0, 0.72, 0.58][i],
+            activities,
+        )
+    }
+
+    fn growing_child(&self, age: u64) -> Option<Pose> {
+        if age < 2 {
+            return None;
+        }
+        let scale = 0.4 + age.saturating_sub(2).min(8) as f32 * 0.035;
+        let (path, activities) = if age < 5 {
+            (
+                TODDLER_YARD,
+                ["Resting near the house", "Taking short steps in the yard"],
+            )
+        } else {
+            (CHILD_YARD, ["Resting between games", "Playing in the yard"])
+        };
+        // Same saved yard clock, but no dependency on the mother's pose.
+        Some(self.sample(path, 11.0, scale, activities))
+    }
+
+    fn sample(
+        &self,
+        path: [Vec2; 3],
+        offset: f64,
+        scale: f32,
+        activities: [&'static str; 2],
+    ) -> Pose {
+        let mut t = (self.seconds + offset) % PERIOD;
         for (leg, d) in TIMES.into_iter().enumerate() {
             if t < d || leg == 5 {
                 let from = path[leg / 2];
@@ -69,14 +114,9 @@ impl FamilyYard {
                 return Pose {
                     position: if moving { from.lerp(to, u) } else { to },
                     yaw: direction.x.atan2(direction.y),
-                    scale: [1.0, 0.72, 0.58][i % 3],
+                    scale,
                     stride,
-                    activity: match (i, moving) {
-                        (0, true) => "Walking across the farmyard",
-                        (0, false) => "Taking a turn in the yard",
-                        (_, true) => "Playing in the yard",
-                        _ => "Resting between games",
-                    },
+                    activity: activities[usize::from(moving)],
                 };
             }
             t -= d;
@@ -102,15 +142,7 @@ pub fn carried_child(s: &crate::simulation::Settlement) -> Option<Transform> {
 pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
     if id == HOME_TWO_BORN {
         let age = s.people.get(id)?.age(s.calendar.year);
-        if age < 2 {
-            return None;
-        }
-        let mut pose = s.homestead.family.as_ref()?.pose(0);
-        // A small offset stays in the pedestrian yard and leaves the adult visible.
-        pose.position += Vec2::new(0.45, 0.35);
-        pose.scale = 0.4 + (age.saturating_sub(2).min(8) as f32 * 0.035);
-        pose.activity = "Walking near family in the yard";
-        return Some(pose);
+        return s.homestead.family.as_ref()?.growing_child(age);
     }
     if id == crate::hunting::HUNTER {
         return Some(s.hunt.as_ref()?.pose());
@@ -403,5 +435,27 @@ mod tests {
         family.advance(3.0);
         restored.advance(3.0);
         assert_eq!(family.pose(0).position, restored.pose(0).position);
+    }
+
+    #[test]
+    fn child_walks_and_rests_on_two_distinct_walkable_routes() {
+        let mut yard = FamilyYard::default();
+        assert!(yard.growing_child(1).is_none());
+        let mut toddler_moves = false;
+        let mut toddler_rests = false;
+        let mut child_plays = false;
+        for _ in 0..188 {
+            let toddler = yard.growing_child(2).unwrap();
+            let child = yard.growing_child(5).unwrap();
+            assert!(crate::world::walkable(toddler.position));
+            assert!(crate::world::walkable(child.position));
+            assert!(child.scale > toddler.scale);
+            assert!(child.position.distance(toddler.position) > 0.2);
+            toddler_moves |= toddler.activity == "Taking short steps in the yard";
+            toddler_rests |= toddler.activity == "Resting near the house";
+            child_plays |= child.activity == "Playing in the yard";
+            yard.advance(0.1);
+        }
+        assert!(toddler_moves && toddler_rests && child_plays);
     }
 }

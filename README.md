@@ -120,7 +120,9 @@ children from the same resident records. Unknown relatives are not guessed.
 The second farmstead has one scripted first birth on the next new year
 after the family settles (or the next future new year when an older save
 resumes). The child has a stable identity, is carried initially and joins the
-yard as a walking child at age two. This is a prototype pacing choice, not
+yard on his own short route at age two. At age five he plays over a wider
+stretch of the yard. The same saved yard clock drives both routes, and both
+cameras show the same child and current activity. This is prototype pacing, not
 a historical demographic claim. The fictional name Fridbjorn draws on the
 name form on the later [Valla runestone G 325](https://runor.raa.se/inscription?id=66da8926-44b0-47c5-8d7c-c825fdd6d8d6),
 dated 1000–1099, not on evidence for this character. The child does not do adult work or change
