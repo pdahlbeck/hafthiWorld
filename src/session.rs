@@ -102,6 +102,9 @@ impl Snapshot {
             || !crate::expansion::valid_supplies(s)
             || !s.expansion.valid_salter(s)
             || !s.valid_booth_support(&self.workers)
+            || s.barter.crew_pickup.is_some_and(|i| {
+                !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
+            })
             || (s.expansion.salter_has_batch()
                 && self.workers.iter().any(|w| {
                     w.task == crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)
@@ -147,6 +150,7 @@ impl Snapshot {
             || self.workers.iter().any(|w| {
                 !w.valid_snapshot(s.logs.len())
                     || !w.valid_fishing_boat_snapshot(s)
+                    || !w.valid_pickup(s)
                     || !w.valid_woodland_snapshot(s)
             })
         {

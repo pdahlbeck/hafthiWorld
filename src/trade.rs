@@ -42,12 +42,15 @@ pub enum SaltLocation {
 pub struct Barter {
     pub ordered: bool,
     pub salt: [SaltLocation; SALT_UNITS],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew_pickup: Option<usize>,
 }
 impl Default for Barter {
     fn default() -> Self {
         Self {
             ordered: false,
             salt: [SaltLocation::Offered; SALT_UNITS],
+            crew_pickup: None,
         }
     }
 }
@@ -308,6 +311,9 @@ fn sync(
         let (p, y) = match settlement.barter.salt[visual.0] {
             SaltLocation::Consumed => unreachable!(),
             SaltLocation::AtSalting => (crate::fishing::SALTING_TABLE + Vec2::new(0.45, 0.0), 1.0),
+            SaltLocation::Paid if settlement.barter.crew_pickup == Some(visual.0) => {
+                (STALL_ORIGIN + Vec2::new(-0.88, 0.), 0.91)
+            }
             SaltLocation::Offered | SaltLocation::Paid => (salt_position(visual.0), 0.4),
             SaltLocation::Carried => {
                 let Some(worker) = workers.iter().find(|w| w.carrying_salt == Some(visual.0))

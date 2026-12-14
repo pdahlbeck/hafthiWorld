@@ -431,6 +431,7 @@ fn job(task: Task) -> &'static str {
         Task::ToTradeStore => "Collecting wool for barter",
         Task::LoadingTradeWool => "Picking up barter wool",
         Task::ToTrader => "Carrying wool to shore booth",
+        Task::ToCollectPaidSalt => "Fetching paid salt from the shared shelf",
         Task::NewHome(_, _) => "Working for the second farmstead",
         Task::HandingTradeWool => "Paying wool for salt",
         Task::LoadingSalt => "Picking up paid salt",
