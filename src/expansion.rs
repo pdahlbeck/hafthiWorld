@@ -602,6 +602,26 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
     s.expansion = growth;
 }
 
+pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
+    member(id).is_some_and(|(slot, offset)| {
+        offset == 0
+            && expansion.member_ids(slot)[0] == id
+            && expansion.families.get(slot).is_some_and(|f| {
+                f.cargo.is_some()
+                    || matches!(
+                        f.supplies.as_ref().and_then(|s| s.cargo()),
+                        Some(Cargo::Wood(_))
+                    )
+            })
+    })
+}
+
+pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32)> {
+    expansion.families.iter().find_map(|f| {
+        (f.supplies.as_ref()?.cargo() == Some(Cargo::Wood(log))).then_some((f.position, f.facing))
+    })
+}
+
 pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let (slot, offset) = member(id)?;
     let f = s.expansion.families.get(slot)?;

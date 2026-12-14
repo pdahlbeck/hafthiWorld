@@ -164,6 +164,7 @@ impl Plugin for SettlerPlugin {
 enum MemberVisual {
     Body(u32),
     Limb { id: u32, side: f32, arm: bool },
+    Forearm(u32),
     CatchBundle,
     GameShelf,
     SwaddledChild,
@@ -247,12 +248,40 @@ fn setup(
                             Visibility::Inherited,
                         ))
                         .with_children(|limb| {
-                            limb.spawn((
-                                Mesh3d(cube.clone()),
-                                MeshMaterial3d(material),
-                                Transform::from_xyz(0., -length / 2., 0.)
-                                    .with_scale(Vec3::new(0.105, length, 0.115)),
-                            ));
+                            if y > 1.0 && side > 0. {
+                                limb.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(material.clone()),
+                                    Transform::from_xyz(0., -0.12, 0.)
+                                        .with_scale(Vec3::new(0.103, 0.24, 0.114)),
+                                ));
+                                limb.spawn((
+                                    MemberVisual::Forearm(id),
+                                    Transform::from_xyz(0., -0.24, 0.),
+                                    Visibility::Inherited,
+                                ))
+                                .with_children(|c| {
+                                    c.spawn((
+                                        Mesh3d(cube.clone()),
+                                        MeshMaterial3d(material),
+                                        Transform::from_xyz(0., -0.10, 0.)
+                                            .with_scale(Vec3::new(0.095, 0.23, 0.103)),
+                                    ));
+                                    c.spawn((
+                                        Mesh3d(ball.clone()),
+                                        MeshMaterial3d(skin.clone()),
+                                        Transform::from_xyz(0., -0.23, 0.)
+                                            .with_scale(Vec3::new(0.062, 0.063, 0.065)),
+                                    ));
+                                });
+                            } else {
+                                limb.spawn((
+                                    Mesh3d(cube.clone()),
+                                    MeshMaterial3d(material),
+                                    Transform::from_xyz(0., -length / 2., 0.)
+                                        .with_scale(Vec3::new(0.105, length, 0.115)),
+                                ));
+                            }
                         });
                     }
                 }
@@ -323,6 +352,10 @@ fn setup(
             ));
         });
 }
+fn timber_arm() -> (Quat, Quat) {
+    crate::motion::bent_log_arm(Vec3::new(0.254, 1.20, 0.), 0.24, 0.23)
+}
+
 fn sync(
     s: Res<crate::simulation::Settlement>,
     mut parts: Query<(&MemberVisual, &mut Transform, &mut Visibility)>,
@@ -379,9 +412,22 @@ fn sync(
                     }
                 }
             }
+            MemberVisual::Forearm(id) => {
+                tr.rotation = if crate::expansion::carries_log(&s.expansion, id) {
+                    timber_arm().1
+                } else {
+                    Quat::IDENTITY
+                };
+            }
             MemberVisual::Limb { id, side, arm } => {
                 if let Some(pose) = pose(&s, id) {
+                    let timber = crate::expansion::carries_log(&s.expansion, id);
+                    if timber && arm && side < 0. {
+                        tr.rotation = timber_arm().0;
+                        continue;
+                    }
                     let hauling = arm
+                        && !timber
                         && side < 0.
                         && ((id == crate::hunting::HUNTER
                             && s.hunt.as_ref().is_some_and(|h| {
