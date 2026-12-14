@@ -9,8 +9,13 @@ pub const PANTRY_LIMIT: usize = 4;
 const LEG_SPEED: f32 = 1.08;
 const HANDLING: f64 = 0.65;
 const REST: Vec2 = Vec2::new(1.95, 3.65);
+pub(crate) const FEED_SPOT: Vec2 = Vec2::new(4.96, 2.45);
+const FEED_REACH: Vec2 = Vec2::new(4.96, 2.91);
 const TURN: Vec2 = Vec2::new(4.62, 3.42);
 pub const NESTS: [Vec2; HENS] = [Vec2::new(5.09, 1.12), Vec2::new(5.69, 1.13)];
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 fn reach(nest: usize) -> Vec2 {
     NESTS[nest] + Vec2::Y * 0.52
 }
@@ -34,6 +39,11 @@ pub enum Chore {
     BackToYard,
     ToPantry,
     PutAway,
+    ToFeedYard,
+    ToFeedSpot,
+    ScatterFeed,
+    FromFeedSpot,
+    FromFeedYard,
 }
 impl Chore {
     pub fn label(self) -> &'static str {
@@ -43,12 +53,22 @@ impl Chore {
             Self::Pick => "Picking up an egg",
             Self::BackToYard | Self::ToPantry => "Carrying an egg home",
             Self::PutAway => "Putting an egg in the pantry",
+            Self::ToFeedYard | Self::ToFeedSpot => "Taking a handful to the hens",
+            Self::ScatterFeed => "Scattering feed for the hens",
+            Self::FromFeedSpot | Self::FromFeedYard => "Returning from the hens",
         }
     }
     pub fn walking(self) -> bool {
         matches!(
             self,
-            Self::ToYard | Self::ToNest | Self::BackToYard | Self::ToPantry
+            Self::ToYard
+                | Self::ToNest
+                | Self::BackToYard
+                | Self::ToPantry
+                | Self::ToFeedYard
+                | Self::ToFeedSpot
+                | Self::FromFeedSpot
+                | Self::FromFeedYard
         )
     }
     fn has_cargo(self) -> bool {
@@ -86,6 +106,12 @@ pub struct Poultry {
     pub delivered: u64,
     pub laid: u64,
     hen_seconds: [f64; HENS],
+    #[serde(default, skip_serializing_if = "is_false")]
+    collect_ordered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    feed_ordered: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub feed_at_spot: bool,
 }
 impl Default for Poultry {
     fn default() -> Self {
@@ -95,6 +121,9 @@ impl Default for Poultry {
             delivered: 0,
             laid: 0,
             hen_seconds: [0., 0.],
+            collect_ordered: false,
+            feed_ordered: false,
+            feed_at_spot: false,
         }
     }
 }
@@ -111,6 +140,22 @@ pub struct HenPose {
 const LOOP: [f64; HENS] = [39., 53.];
 const LAY: [f64; HENS] = [23., 38.];
 impl Poultry {
+    pub fn order_collect(&mut self) -> bool {
+        !std::mem::replace(&mut self.collect_ordered, true)
+    }
+
+    pub fn order_feed(&mut self) -> bool {
+        if self.feed_at_spot
+            || matches!(
+                self.child.phase,
+                Chore::ToFeedYard | Chore::ToFeedSpot | Chore::ScatterFeed
+            )
+        {
+            return false;
+        }
+        !std::mem::replace(&mut self.feed_ordered, true)
+    }
+
     pub fn pantry(&self) -> usize {
         self.eggs.iter().filter(|&&e| e == Egg::Pantry).count()
     }
@@ -118,7 +163,7 @@ impl Poultry {
         let t = self.hen_seconds[i] as f32;
         let nest = NESTS[i];
         let (a, b) = if i == 0 {
-            (Vec2::new(4.72, 0.28), Vec2::new(4.96, 2.45))
+            (Vec2::new(4.72, 0.28), FEED_SPOT)
         } else {
             (Vec2::new(6.77, 0.2), Vec2::new(6.55, 2.56))
         };
@@ -191,6 +236,10 @@ impl Poultry {
             for i in 0..HENS {
                 let t = self.hen_seconds[i];
                 let end = t + dt;
+                if i == 0 && self.feed_at_spot && t < 11. && end >= 11. {
+                    // This is the existing pecking window on the first hen's route.
+                    self.feed_at_spot = false;
+                }
                 if t < LAY[i]
                     && end >= LAY[i]
                     && !self.eggs.contains(&Egg::Nest(i))
@@ -209,7 +258,12 @@ impl Poultry {
         while seconds > 0.0 {
             match self.child.phase {
                 Chore::Rest => {
-                    if !allow_new || self.pantry() >= PANTRY_LIMIT {
+                    if self.feed_ordered && !self.feed_at_spot {
+                        self.feed_ordered = false;
+                        self.child.phase = Chore::ToFeedYard;
+                        continue;
+                    }
+                    if !(allow_new || self.collect_ordered) || self.pantry() >= PANTRY_LIMIT {
                         break;
                     }
                     let Some((index, Egg::Nest(nest))) = self
@@ -221,14 +275,26 @@ impl Poultry {
                     else {
                         break;
                     };
+                    self.collect_ordered = false;
                     self.child.egg = Some(index);
                     self.child.nest = Some(nest);
                     self.child.phase = Chore::ToYard;
                 }
-                Chore::ToYard | Chore::ToNest | Chore::BackToYard | Chore::ToPantry => {
+                Chore::ToYard
+                | Chore::ToNest
+                | Chore::BackToYard
+                | Chore::ToPantry
+                | Chore::ToFeedYard
+                | Chore::ToFeedSpot
+                | Chore::FromFeedSpot
+                | Chore::FromFeedYard => {
                     let child = &mut self.child;
                     let goal = match child.phase {
-                        Chore::ToYard | Chore::BackToYard => TURN,
+                        Chore::ToYard
+                        | Chore::BackToYard
+                        | Chore::ToFeedYard
+                        | Chore::FromFeedSpot => TURN,
+                        Chore::ToFeedSpot => FEED_REACH,
                         Chore::ToNest => reach(child.nest.expect("nest assignment")),
                         _ => REST,
                     };
@@ -247,6 +313,14 @@ impl Poultry {
                         Chore::ToYard => Chore::ToNest,
                         Chore::ToNest => Chore::Pick,
                         Chore::BackToYard => Chore::ToPantry,
+                        Chore::ToFeedYard => Chore::ToFeedSpot,
+                        Chore::ToFeedSpot => {
+                            let d = FEED_SPOT - FEED_REACH;
+                            child.facing = d.x.atan2(d.y);
+                            Chore::ScatterFeed
+                        }
+                        Chore::FromFeedSpot => Chore::FromFeedYard,
+                        Chore::FromFeedYard => Chore::Rest,
                         _ => {
                             let d = crate::household::PANTRY - REST;
                             child.facing = d.x.atan2(d.y);
@@ -254,7 +328,7 @@ impl Poultry {
                         }
                     };
                 }
-                Chore::Pick | Chore::PutAway => {
+                Chore::Pick | Chore::PutAway | Chore::ScatterFeed => {
                     let child = &mut self.child;
                     let use_dt = seconds.min(HANDLING - child.handling);
                     child.handling += use_dt;
@@ -263,6 +337,11 @@ impl Poultry {
                         break;
                     }
                     child.handling = 0.;
+                    if child.phase == Chore::ScatterFeed {
+                        self.feed_at_spot = true;
+                        child.phase = Chore::FromFeedSpot;
+                        continue;
+                    }
                     let index = child.egg.expect("assigned egg");
                     if child.phase == Chore::Pick {
                         debug_assert_eq!(self.eggs[index], Egg::Nest(child.nest.unwrap()));
@@ -303,6 +382,15 @@ impl Poultry {
             .count();
         let owner = match (child.phase, child.egg, child.nest) {
             (Chore::Rest, None, None) => child.position == REST,
+            (
+                Chore::ToFeedYard
+                | Chore::ToFeedSpot
+                | Chore::ScatterFeed
+                | Chore::FromFeedSpot
+                | Chore::FromFeedYard,
+                None,
+                None,
+            ) => true,
             (phase, Some(index), Some(nest)) if phase != Chore::Rest && nest < HENS => {
                 self.eggs.get(index)
                     == Some(&if phase.has_cargo() {
@@ -329,7 +417,7 @@ impl Poultry {
                 .eggs
                 .iter()
                 .all(|e| !matches!(e, Egg::Nest(i) if *i >= HENS))
-            && self.pantry() + usize::from(child.phase != Chore::Rest) <= PANTRY_LIMIT
+            && self.pantry() + usize::from(child.egg.is_some()) <= PANTRY_LIMIT
             && self.delivered == eaten.saturating_add(self.pantry() as u64)
             && self.laid
                 == self
@@ -342,6 +430,32 @@ impl Poultry {
 mod tests {
     use super::*;
     use crate::{household::Household, simulation::Settlement};
+
+    #[test]
+    fn explicit_child_chores_finish_without_routines_and_survive_a_save() {
+        let mut p = Poultry::default();
+        assert!(p.order_collect());
+        assert!(!p.order_collect());
+        assert!(p.order_feed());
+        let mut saw_feed = false;
+        let mut saw_scatter = false;
+        let mut saw_pick = false;
+        for i in 0..800 {
+            p.advance(0.125, false);
+            assert!(p.valid(0), "{:?} {:?}", p.child.position, p.child.phase);
+            saw_feed |= p.feed_at_spot;
+            saw_scatter |= p.child.phase == Chore::ScatterFeed;
+            saw_pick |= p.child.phase == Chore::Pick;
+            if i % 19 == 0 {
+                let snapshot = serde_json::to_string(&p).unwrap();
+                p = serde_json::from_str(&snapshot).unwrap();
+                assert_eq!(serde_json::to_string(&p).unwrap(), snapshot);
+            }
+        }
+        assert!(saw_feed && saw_scatter && saw_pick);
+        assert!(!p.feed_at_spot && p.child.phase == Chore::Rest);
+        assert_eq!(p.pantry(), 1);
+    }
 
     #[test]
     fn hens_walk_peck_and_lay_before_a_child_can_pick_up_the_egg() {

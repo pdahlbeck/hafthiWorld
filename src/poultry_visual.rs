@@ -22,6 +22,7 @@ enum Piece {
     ChildLeg(f32),
     Basket,
     Yard,
+    Feed,
     Egg(usize),
 }
 #[derive(Clone)]
@@ -198,6 +199,22 @@ fn setup(
                 }
             });
     }
+    commands
+        .spawn((
+            Piece::Feed,
+            Transform::from_translation(base(crate::poultry::FEED_SPOT)),
+            Visibility::Hidden,
+        ))
+        .with_children(|feed| {
+            for i in 0..11 {
+                let angle = i as f32 * 2.4;
+                let radius = 0.025 + i as f32 * 0.011;
+                feed.spawn(straw.scaled(
+                    (radius * angle.cos(), 0.018, radius * angle.sin()),
+                    (0.023, 0.013, 0.014),
+                ));
+            }
+        });
     let pantry = crate::household::PANTRY;
     commands
         .spawn((
@@ -293,7 +310,7 @@ fn sync(
         for (piece, mut vis, _) in &mut meshes {
             if matches!(
                 piece,
-                Piece::Hen(_) | Piece::Yard | Piece::Child | Piece::Egg(_)
+                Piece::Hen(_) | Piece::Yard | Piece::Feed | Piece::Child | Piece::Egg(_)
             ) && *vis != Visibility::Hidden
             {
                 *vis = Visibility::Hidden;
@@ -310,7 +327,7 @@ fn sync(
         0.
     };
     let lean = match child.phase {
-        Chore::Pick => 0.58,
+        Chore::Pick | Chore::ScatterFeed => 0.58,
         Chore::PutAway => 0.26,
         _ => 0.05,
     };
@@ -322,6 +339,7 @@ fn sync(
     for (piece, mut vis, mut tr) in &mut meshes {
         let shown = match *piece {
             Piece::Yard => true,
+            Piece::Feed => p.feed_at_spot,
             Piece::Hen(i) => {
                 let pose = &hens[i];
                 let p = base(pose.position)

@@ -53,7 +53,7 @@ pub enum OrderButton {
     Plant,
     TimberPriority,
 }
-fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
+pub(crate) fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Settlement) {
     match order {
         OrderButton::Select(i) if i < TREE_POSITIONS.len() => {
             ui.selected = i;

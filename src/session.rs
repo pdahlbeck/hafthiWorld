@@ -447,13 +447,29 @@ fn setup(mut commands: Commands) {
 }
 fn status(
     session: Res<Session>,
-    mut text: Query<&mut Text, (With<SessionStatus>, Without<SpeedLabel>)>,
+    mut text: Query<
+        (&mut Text, &mut Node),
+        (
+            With<SessionStatus>,
+            Without<SpeedLabel>,
+            Without<SpeedButton>,
+        ),
+    >,
     mut labels: Query<&mut Text, (With<SpeedLabel>, Without<SessionStatus>)>,
     mut buttons: Query<(&mut BackgroundColor, &mut Node), With<SpeedButton>>,
     rig: Option<Res<crate::camera::CameraRig>>,
+    inspection: Option<Res<crate::inspection::Inspection>>,
 ) {
     let multiplier = if session.fast { 4 } else { 1 };
-    if let Ok(mut text) = text.single_mut() {
+    let resident_bar = inspection
+        .as_ref()
+        .is_some_and(|i| matches!(i.subject, Some(crate::inspection::Subject::Resident(_))));
+    if let Ok((mut text, mut node)) = text.single_mut() {
+        node.bottom = px(if resident_bar {
+            crate::inspection::RESIDENT_PANEL_HEIGHT + 22.
+        } else {
+            125.
+        });
         text.0 = format!(
             "{} | {}x | Space: pause | F5: save | F9: load\n{}",
             if session.paused { "PAUSED" } else { "RUNNING" },
@@ -465,6 +481,11 @@ fn status(
         label.0 = format!("Test speed: {multiplier}x  [F7]");
     }
     for (mut color, mut node) in &mut buttons {
+        node.bottom = px(if resident_bar {
+            crate::inspection::RESIDENT_PANEL_HEIGHT + 82.
+        } else {
+            185.
+        });
         node.display = if rig
             .as_ref()
             .is_some_and(|r| r.mode == crate::camera::CameraMode::FirstPerson && r.captured)

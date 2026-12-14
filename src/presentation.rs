@@ -589,11 +589,16 @@ fn sync_selection(
 fn sync_buttons(
     orders: Res<OrderState>,
     rig: Res<CameraRig>,
+    inspection: Res<crate::inspection::Inspection>,
     mut panels: Query<&mut Node, With<OrderPanel>>,
     mut buttons: Query<(&OrderButton, &Hovered, Has<Pressed>, &mut BackgroundColor)>,
 ) {
     for mut node in &mut panels {
-        node.display = if rig.mode == CameraMode::Strategy {
+        node.display = if rig.mode == CameraMode::Strategy
+            && !matches!(
+                inspection.subject,
+                Some(crate::inspection::Subject::Resident(_))
+            ) {
             Display::Flex
         } else {
             Display::None

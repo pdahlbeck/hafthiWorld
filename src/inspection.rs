@@ -1,10 +1,10 @@
-//! Read-only inspection of the same settlement in both camera modes.
+//! Resident inspection and contextual orders for the same shared settlement.
 use crate::{
     camera::{CameraInput, CameraMode, CameraRig},
     farming::GrainLocation,
     fishing::{CoastalTask as C, FishLocation},
     livestock::WoolLocation,
-    orders::{ORDER_PANEL_BOTTOM, ORDER_PANEL_HEIGHT, OrderInput},
+    orders::{ORDER_PANEL_BOTTOM, ORDER_PANEL_HEIGHT, OrderButton, OrderInput, OrderState},
     simulation::{LogLocation, Settlement, Task, Worker},
     trade::SaltLocation,
 };
@@ -19,6 +19,114 @@ use std::fmt::Write;
 const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
 const PANEL_HEIGHT: f32 = 328.0;
+pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 184.0;
+const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Component)]
+enum ResidentAction {
+    Woodland,
+    Sow,
+    Reap,
+    Shear,
+    BringFood,
+    BringFuel,
+    Fish,
+    SaltFish,
+    CollectEgg,
+    FeedHens,
+}
+impl ResidentAction {
+    const ALL: [Self; 10] = [
+        Self::Woodland,
+        Self::Sow,
+        Self::Reap,
+        Self::Shear,
+        Self::BringFood,
+        Self::BringFuel,
+        Self::Fish,
+        Self::SaltFish,
+        Self::CollectEgg,
+        Self::FeedHens,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Woodland => "Woodland",
+            Self::Sow => "Sow",
+            Self::Reap => "Harvest",
+            Self::Shear => "Shear",
+            Self::BringFood => "Bring food",
+            Self::BringFuel => "Bring firewood",
+            Self::Fish => "Fish",
+            Self::SaltFish => "Send fish to salting",
+            Self::CollectEgg => "Collect egg",
+            Self::FeedHens => "Feed hens",
+        }
+    }
+
+    fn allowed(self, id: u32, s: &Settlement, worker: Option<&Worker>) -> bool {
+        if id == crate::poultry::CHILD {
+            return s.poultry.is_some() && matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        let Some(w) = worker.filter(|w| w.id == id) else {
+            return false;
+        };
+        match self {
+            Self::Woodland | Self::Sow | Self::Reap | Self::Shear => id == 1,
+            Self::BringFood | Self::BringFuel => id == 1 || (id == 3 && s.homestead.arrived),
+            Self::Fish | Self::SaltFish => {
+                w.role == crate::simulation::WorkerRole::Coastal
+                    || (id == 1 && !s.coastal_assigned && !s.helper_requested)
+            }
+            _ => false,
+        }
+    }
+
+    fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
+        if !self.allowed(id, s, worker) {
+            return;
+        }
+        let order = match self {
+            Self::Sow => OrderButton::Sow,
+            Self::Reap => OrderButton::Reap,
+            Self::Shear => OrderButton::Shear,
+            Self::Fish => OrderButton::Fish,
+            Self::SaltFish => OrderButton::SaltFish,
+            Self::BringFood if id == 1 => OrderButton::SupplyHome,
+            Self::BringFuel if id == 1 => OrderButton::SupplyFuel,
+            _ => {
+                ui.feedback = match self {
+                    Self::Woodland if s.toggle_woodland() => {
+                        "Woodland order: fell and haul from the nearest reachable woods."
+                    }
+                    Self::Woodland => {
+                        "Woodland order stopped. Any cut timber will still be carried home."
+                    }
+                    Self::BringFood if s.homestead.household.request_supply() => {
+                        "Food ordered for the second farmstead."
+                    }
+                    Self::BringFood => "Food is already ordered for the second farmstead.",
+                    Self::BringFuel if s.homestead.household.hearth.request() => {
+                        "Firewood ordered for the second farmstead."
+                    }
+                    Self::BringFuel => "Firewood is already ordered for the second farmstead.",
+                    Self::CollectEgg if s.poultry.as_mut().is_some_and(|p| p.order_collect()) => {
+                        "Egg collection ordered; waits for a nest egg and pantry room."
+                    }
+                    Self::CollectEgg => "Egg collection is already queued.",
+                    Self::FeedHens if s.poultry.as_mut().is_some_and(|p| p.order_feed()) => {
+                        "Hen feeding ordered; the child will finish any egg trip first."
+                    }
+                    Self::FeedHens => {
+                        "Feeding is underway or a handful is still at the feeding spot."
+                    }
+                    _ => return,
+                };
+                return;
+            }
+        };
+        crate::orders::apply(order, ui, s);
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject {
     NewHome,
@@ -63,11 +171,22 @@ impl Inspection {
             }
         };
     }
+    fn panel_height(&self) -> f32 {
+        if matches!(self.subject, Some(Subject::Resident(_))) {
+            RESIDENT_PANEL_HEIGHT
+        } else {
+            PANEL_HEIGHT
+        }
+    }
     fn over_panel(&self, cursor: Vec2, window: &Window) -> bool {
+        if matches!(self.subject, Some(Subject::Resident(_))) {
+            let bottom = window.height() - RESIDENT_PANEL_BOTTOM;
+            return cursor.y >= bottom - self.panel_height() && cursor.y <= bottom;
+        }
         self.subject.is_some()
             && cursor.x >= (window.width() - PANEL_WIDTH - 12.0).max(0.0)
             && cursor.y >= PANEL_TOP
-            && cursor.y <= PANEL_TOP + PANEL_HEIGHT
+            && cursor.y <= PANEL_TOP + self.panel_height()
     }
 }
 pub struct InspectionPlugin;
@@ -75,7 +194,10 @@ impl Plugin for InspectionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Inspection>()
             .init_resource::<PendingInspection>()
+            .init_resource::<PendingResidentActions>()
+            .init_resource::<OrderState>()
             .add_observer(queue_button)
+            .add_observer(queue_resident_action)
             .add_systems(Startup, setup)
             .add_systems(
                 Update,
@@ -83,12 +205,31 @@ impl Plugin for InspectionPlugin {
                     input.after(CameraInput).before(OrderInput),
                     refresh.after(OrderInput),
                     sync_buttons.after(OrderInput),
+                    sync_resident_actions.after(OrderInput),
                 ),
             );
     }
 }
 #[derive(Resource, Default)]
 struct PendingInspection(Vec<Option<Subject>>);
+#[derive(Resource, Default)]
+struct PendingResidentActions(Vec<(u32, ResidentAction)>);
+#[derive(Component)]
+struct ResidentActionRow;
+#[derive(Component)]
+struct InspectorBody;
+#[derive(Component)]
+struct ResidentActionsHint;
+fn queue_resident_action(
+    event: On<Activate>,
+    buttons: Query<&ResidentAction>,
+    state: Res<Inspection>,
+    mut pending: ResMut<PendingResidentActions>,
+) {
+    if let (Ok(action), Some(Subject::Resident(id))) = (buttons.get(event.entity), state.subject) {
+        pending.0.push((id, *action));
+    }
+}
 #[derive(Component, Clone, Copy)]
 struct InspectButton(Option<Subject>);
 #[derive(Component)]
@@ -110,7 +251,7 @@ fn queue_button(
 struct Controls<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
     mouse: Res<'w, ButtonInput<MouseButton>>,
-    rig: Res<'w, CameraRig>,
+    rig: ResMut<'w, CameraRig>,
 }
 fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) -> bool {
     workers.iter().any(|w| w.id == id)
@@ -118,16 +259,19 @@ fn resident_present(id: u32, settlement: &Settlement, workers: &Query<&Worker>) 
 }
 
 fn input(
-    input: Controls,
+    mut input: Controls,
     windows: Query<&Window, With<PrimaryWindow>>,
     camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     workers: Query<&Worker>,
-    settlement: Res<Settlement>,
+    mut settlement: ResMut<Settlement>,
     mut state: ResMut<Inspection>,
     mut pending: ResMut<PendingInspection>,
+    mut resident_actions: ResMut<PendingResidentActions>,
+    mut orders: ResMut<OrderState>,
 ) {
     state.claimed_click = false;
     let actions = std::mem::take(&mut pending.0);
+    let resident_actions = std::mem::take(&mut resident_actions.0);
     if let Some(Subject::Resident(id)) = state.subject
         && !resident_present(id, &settlement, &workers)
     {
@@ -148,7 +292,14 @@ fn input(
                 .chain(settlement.additional_residents()),
         );
     }
-    if input.rig.mode != CameraMode::Strategy {
+    if !resident_actions.is_empty() {
+        for (id, action) in resident_actions {
+            if state.subject == Some(Subject::Resident(id)) {
+                let w = workers.iter().find(|w| w.id == id);
+                action.order(id, &mut settlement, w, &mut orders);
+            }
+        }
+        state.claimed_click = true;
         return;
     }
     let has_actions = !actions.is_empty();
@@ -167,16 +318,25 @@ fn input(
     if !input.mouse.just_pressed(MouseButton::Left) {
         return;
     }
-    let Some(cursor) = window.cursor_position() else {
-        return;
+    let first_person = input.rig.mode == CameraMode::FirstPerson;
+    let cursor = if first_person {
+        if !input.rig.captured || !input.rig.was_captured {
+            return;
+        }
+        Vec2::new(window.width(), window.height()) * 0.5
+    } else {
+        let Some(cursor) = window.cursor_position() else {
+            return;
+        };
+        if state.over_panel(cursor, window) {
+            state.claimed_click = true;
+            return;
+        }
+        if cursor.y >= window.height() - ORDER_PANEL_HEIGHT - ORDER_PANEL_BOTTOM - 8.0 {
+            return;
+        }
+        cursor
     };
-    if state.over_panel(cursor, window) {
-        state.claimed_click = true;
-        return;
-    }
-    if cursor.y >= window.height() - ORDER_PANEL_HEIGHT - ORDER_PANEL_BOTTOM - 8.0 {
-        return;
-    }
     let Ok((camera, transform)) = camera.single() else {
         return;
     };
@@ -184,8 +344,14 @@ fn input(
         return;
     };
     if let Some(subject) = pick_subject(ray.origin, *ray.direction, &settlement, workers.iter()) {
+        if first_person && !matches!(subject, Subject::Resident(_)) {
+            return;
+        }
         state.subject = Some(subject);
         state.claimed_click = true;
+        if first_person {
+            input.rig.captured = false;
+        }
     }
 }
 // Conservative axis-aligned footprints; nearest foreground tree wins over inspection.
@@ -840,27 +1006,224 @@ fn setup(mut commands: Commands) {
                         });
                     }
                 });
-            panel.spawn((
-                InspectorText,
-                Text::new(""),
-                TextFont {
-                    font_size: px(15).into(),
-                    ..default()
-                },
-                TextColor(Color::srgb(0.96, 0.94, 0.84)),
-            ));
+            panel
+                .spawn((
+                    InspectorBody,
+                    Node {
+                        column_gap: px(18),
+                        ..default()
+                    },
+                ))
+                .with_children(|body| {
+                    body.spawn((
+                        InspectorText,
+                        Text::new(""),
+                        TextFont {
+                            font_size: px(15).into(),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.96, 0.94, 0.84)),
+                        Node::default(),
+                    ));
+                    body.spawn((
+                        ResidentActionRow,
+                        Node {
+                            display: Display::None,
+                            flex_direction: FlexDirection::Column,
+                            row_gap: px(7),
+                            width: percent(47),
+                            ..default()
+                        },
+                    ))
+                    .with_children(|menu| {
+                        menu.spawn((
+                            ResidentActionsHint,
+                            Text::new("Chores"),
+                            TextFont {
+                                font_size: px(17).into(),
+                                ..default()
+                            },
+                            TextColor(Color::WHITE),
+                        ));
+                        menu.spawn(Node {
+                            flex_wrap: FlexWrap::Wrap,
+                            column_gap: px(4),
+                            row_gap: px(4),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            for action in ResidentAction::ALL {
+                                row.spawn((
+                                    action,
+                                    Button,
+                                    ActivateOnPress,
+                                    Hovered::default(),
+                                    Node {
+                                        padding: UiRect::axes(px(8), px(6)),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgb(0.27, 0.31, 0.23)),
+                                ))
+                                .with_children(|button| {
+                                    button.spawn((
+                                        Text::new(action.label()),
+                                        TextFont {
+                                            font_size: px(15).into(),
+                                            ..default()
+                                        },
+                                        TextColor(Color::WHITE),
+                                    ));
+                                });
+                            }
+                        });
+                    });
+                });
         });
 }
+fn resident_home(s: &Settlement, id: u32, worker: Option<&Worker>) -> Option<u32> {
+    if let Some(worker) = worker {
+        return Some(worker.home_id);
+    }
+    if crate::settlers::HOME_TWO_MEMBERS.contains(&id) || id == crate::settlers::HOME_TWO_BORN {
+        Some(2)
+    } else if [
+        crate::poultry::CHILD,
+        crate::dairy::MILKER,
+        crate::hunting::HUNTER,
+    ]
+    .contains(&id)
+    {
+        Some(1)
+    } else {
+        let (slot, _) = crate::expansion::member(id)?;
+        let family = s.expansion.families.get(slot)?;
+        (!family.phase.visiting()).then_some(slot as u32 + 3)
+    }
+}
+
+fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
+    let details = description(Subject::Resident(id), s, crew);
+    let worker = crew.iter().copied().find(|w| w.id == id);
+    let home = resident_home(s, id, worker);
+    let household = home.and_then(|id| match id {
+        1 => Some(&s.household),
+        2 => Some(&s.homestead.household),
+        id => crate::expansion::stores(&s.expansion, id),
+    });
+    let mut lines = details.lines();
+    let mut text = lines.next().unwrap_or("").to_owned();
+    if let Some(age) = lines.next() {
+        let _ = write!(text, "\n{age}");
+        if let Some(role) = lines.clone().find(|line| line.starts_with("Role:")) {
+            let _ = write!(text, " | {role}");
+        }
+    }
+    if let Some(h) = household {
+        let condition = if h.hungry {
+            "household hungry"
+        } else if crate::homestead::food(s, h.id) > 0 {
+            "food at home"
+        } else {
+            "pantry empty"
+        };
+        let _ = write!(text, "\nWellbeing: {condition}");
+    }
+    let family: Vec<_> = lines
+        .clone()
+        .filter(|line| {
+            [
+                "Spouse:",
+                "Sibling:",
+                "Siblings:",
+                "Parent:",
+                "Parents:",
+                "Child:",
+                "Children:",
+            ]
+            .iter()
+            .any(|tag| line.starts_with(tag))
+        })
+        .collect();
+    if !family.is_empty() {
+        let _ = write!(text, "\n{}", family.join("  |  "));
+    }
+    if let Some(skill) = s.expansion.skill_of(id) {
+        let _ = write!(text, "\nSpecialty: {}", skill.label());
+    }
+    if let Some(standing) = lines
+        .clone()
+        .find(|line| line.starts_with("Standing:") || line.starts_with("Standing at"))
+    {
+        let _ = write!(text, "\n{standing}");
+    }
+    let activity = if let Some(w) = worker {
+        Some(job(w.task))
+    } else if id == crate::poultry::CHILD {
+        s.poultry.as_ref().map(|p| p.child.phase.label())
+    } else if id == crate::dairy::MILKER {
+        s.dairy.as_ref().map(|p| p.milker.phase.label())
+    } else if id == crate::settlers::HOME_TWO_BORN && crate::settlers::carried_child(s).is_some() {
+        Some("Carried by Ragnhild")
+    } else {
+        crate::settlers::pose(s, id).map(|p| p.activity)
+    };
+    if let Some(activity) = activity {
+        let _ = write!(text, "\nNow: {activity}");
+        if let Some(w) = worker {
+            let held = cargo(w, s);
+            if held != "empty hands" {
+                let _ = write!(text, " | Carrying: {held}");
+            }
+        }
+    }
+    if let Some(p) = s.people.get(id) {
+        if let Some(deed) = p.deeds.last() {
+            let _ = write!(
+                text,
+                "\nLast deed: Y{} {} · {}",
+                deed.date.year,
+                deed.date.season().label(),
+                deed.kind.label()
+            );
+        }
+    }
+    text
+}
+
 fn refresh(
     state: Res<Inspection>,
     s: Res<Settlement>,
     workers: Query<&Worker>,
     rig: Res<CameraRig>,
-    mut panels: Query<&mut Node, (With<InspectorPanel>, Without<InspectorNavigation>)>,
-    mut navigation: Query<&mut Node, (With<InspectorNavigation>, Without<InspectorPanel>)>,
-    mut text: Query<&mut Text, With<InspectorText>>,
+    mut panels: Query<
+        &mut Node,
+        (
+            With<InspectorPanel>,
+            Without<InspectorNavigation>,
+            Without<InspectorText>,
+        ),
+    >,
+    mut navigation: Query<
+        &mut Node,
+        (
+            With<InspectorNavigation>,
+            Without<InspectorPanel>,
+            Without<InspectorText>,
+        ),
+    >,
+    mut text: Query<(&mut Node, &mut Text), With<InspectorText>>,
 ) {
+    let resident = matches!(state.subject, Some(Subject::Resident(_)));
     for mut node in &mut panels {
+        node.height = px(state.panel_height());
+        node.top = if resident { Val::Auto } else { px(PANEL_TOP) };
+        node.bottom = if resident {
+            px(RESIDENT_PANEL_BOTTOM)
+        } else {
+            Val::Auto
+        };
+        node.left = if resident { px(12) } else { Val::Auto };
+        node.width = if resident { Val::Auto } else { px(PANEL_WIDTH) };
         node.display = if state.subject.is_some() {
             Display::Flex
         } else {
@@ -868,7 +1231,7 @@ fn refresh(
         };
     }
     for mut node in &mut navigation {
-        node.display = if rig.mode == CameraMode::Strategy {
+        node.display = if rig.mode == CameraMode::Strategy || !rig.captured {
             Display::Flex
         } else {
             Display::None
@@ -876,9 +1239,60 @@ fn refresh(
     }
     if let Some(subject) = state.subject {
         let crew: Vec<_> = workers.iter().collect();
-        for mut text in &mut text {
-            text.0 = description(subject, &s, &crew);
+        for (mut node, mut text) in &mut text {
+            node.width = if resident { percent(49) } else { percent(100) };
+            text.0 = match subject {
+                Subject::Resident(id) => resident_card(id, &s, &crew),
+                _ => description(subject, &s, &crew),
+            };
         }
+    }
+}
+
+fn sync_resident_actions(
+    state: Res<Inspection>,
+    s: Res<Settlement>,
+    rig: Res<CameraRig>,
+    workers: Query<&Worker>,
+    mut row: Query<&mut Node, (With<ResidentActionRow>, Without<ResidentAction>)>,
+    mut buttons: Query<(&ResidentAction, &Hovered, &mut Node, &mut BackgroundColor)>,
+    mut hint: Query<&mut Text, With<ResidentActionsHint>>,
+) {
+    let actor = match state.subject {
+        Some(Subject::Resident(id)) if rig.mode == CameraMode::Strategy || !rig.captured => {
+            Some((id, workers.iter().find(|w| w.id == id)))
+        }
+        _ => None,
+    };
+    let mut any = false;
+    for (action, hovered, mut node, mut color) in &mut buttons {
+        let allowed = actor.is_some_and(|(id, w)| action.allowed(id, &s, w));
+        any |= allowed;
+        node.display = if allowed {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        color.0 = if hovered.get() {
+            Color::srgb(0.43, 0.35, 0.16)
+        } else {
+            Color::srgb(0.27, 0.31, 0.23)
+        };
+    }
+    for mut node in &mut row {
+        node.display = if actor.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    for mut text in &mut hint {
+        text.0 = if any {
+            "Chores"
+        } else {
+            "No manual chores for this resident yet"
+        }
+        .into();
     }
 }
 
@@ -906,6 +1320,38 @@ fn sync_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resident_actions_use_real_roles_and_children_cannot_issue_adult_orders() {
+        use ResidentAction as A;
+        let mut s = Settlement::playable();
+        let founder = Worker::default();
+        let mut ui = OrderState::default();
+        assert_eq!(
+            A::ALL
+                .into_iter()
+                .filter(|a| a.allowed(crate::poultry::CHILD, &s, None))
+                .map(A::label)
+                .collect::<Vec<_>>(),
+            ["Collect egg", "Feed hens"]
+        );
+        A::Woodland.order(crate::poultry::CHILD, &mut s, None, &mut ui);
+        assert_eq!(ui.feedback, OrderState::default().feedback);
+        A::Woodland.order(1, &mut s, Some(&founder), &mut ui);
+        assert!(ui.feedback.contains("fell and haul"));
+        A::Fish.order(1, &mut s, Some(&founder), &mut ui);
+        assert!(s.fishery.fishing_ordered);
+        assert!(s.request_helper());
+        assert!(!A::Fish.allowed(1, &s, Some(&founder)));
+        assert!(!A::CollectEgg.allowed(1, &s, Some(&founder)));
+        let card = resident_card(crate::poultry::CHILD, &s, &[&founder]);
+        assert!(
+            card.contains("Hjorulf")
+                && card.contains("Age: 8")
+                && card.contains("Parent: Hegbjarn")
+        );
+        assert!(card.contains("Wellbeing: pantry empty"));
+    }
+
     #[test]
     fn picks_nearest_live_subject_without_selecting_through_house_or_tree() {
         let mut s = Settlement::default();
