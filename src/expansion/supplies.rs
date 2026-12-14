@@ -63,7 +63,7 @@ impl Supplies {
         }
     }
 
-    fn cargo(&self) -> Option<Cargo> {
+    pub(super) fn cargo(&self) -> Option<Cargo> {
         match self.leg {
             Leg::Delivering(cargo) => Some(cargo),
             _ => None,

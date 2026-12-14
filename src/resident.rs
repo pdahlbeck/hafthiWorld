@@ -534,50 +534,44 @@ fn contact_ik(
                 &parents,
             );
         }
-        let large = worker.carrying.is_some();
+        if worker.carrying.is_some() {
+            if let Some(chain) = character.arms[0] {
+                // Rig's left arm is +X in actor space. The other arm can swing.
+                let feet = actor.w_axis.truncate() - Vec3::Y * motion::WORKER_ROOT_HEIGHT;
+                solve_chain(
+                    chain,
+                    feet + rotation * motion::LOG_GRIP,
+                    feet + rotation * motion::LOG_ELBOW,
+                    1.,
+                    &mut transforms,
+                    &parents,
+                );
+            }
+            continue;
+        }
         let small = worker.carrying_grain.is_some()
             || worker.carrying_wool.is_some()
             || worker.carrying_salt.is_some()
             || worker.carrying_fish.is_some()
             || (worker.id == 1 && settlement.farm.seeds == crate::farming::SeedLocation::Carried);
-        if !large && !small {
+        if !small {
             continue;
         }
-        let centre = if large {
-            Vec3::new(worker.position.x, 1.22, worker.position.y + 0.32)
-        } else {
-            Vec3::new(worker.position.x + 0.3, 1.13, worker.position.y)
-        };
+        let centre = Vec3::new(worker.position.x + 0.3, 1.13, worker.position.y);
         let shoulders = character.arms.map(|chain| {
             chain
                 .and_then(|c| current_world(c[0], &transforms, &parents))
                 .map(|m| m.w_axis.truncate())
         });
         let distances = shoulders.map(|p| p.map_or(10., |p| p.distance(centre)));
-        // Logs retain their existing world-aligned cargo orientation. Assign
-        // the nearer end to each hand, including when the resident faces back.
-        let first_positive = match shoulders {
-            [Some(a), Some(b)] => a.x >= b.x,
-            _ => true,
-        };
         for (side, chain) in character.arms.iter().enumerate() {
             let Some(chain) = chain else {
                 continue;
             };
             let sign = if side == 0 { 1. } else { -1. };
-            let weight = if large {
-                1.
-            } else {
-                (0.5 + (distances[1 - side] - distances[side]) / 0.12).clamp(0., 1.)
-            };
-            let grip_sign = if (side == 0) == first_positive {
-                1.
-            } else {
-                -1.
-            };
-            let target = centre + Vec3::X * if large { grip_sign * 0.23 } else { 0. };
+            let weight = (0.5 + (distances[1 - side] - distances[side]) / 0.12).clamp(0., 1.);
             let pole = actor.w_axis.truncate() + rotation * Vec3::new(sign * 0.5, 0.15, -0.2);
-            solve_chain(*chain, target, pole, weight, &mut transforms, &parents);
+            solve_chain(*chain, centre, pole, weight, &mut transforms, &parents);
         }
     }
 }

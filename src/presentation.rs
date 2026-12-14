@@ -28,7 +28,7 @@ impl Plugin for PresentationPlugin {
                 (
                     spawn_helper_visual,
                     (sync_worker, animate_residents).chain(),
-                    (refresh_log_visuals, sync_logs).chain(),
+                    refresh_log_visuals,
                     sync_trees,
                     sync_construction,
                     sync_selection,
@@ -36,6 +36,12 @@ impl Plugin for PresentationPlugin {
                     hud,
                 )
                     .after(OrderInput),
+            )
+            .add_systems(
+                PostUpdate,
+                sync_logs
+                    .after(bevy::app::AnimationSystems)
+                    .before(TransformSystems::Propagate),
             );
     }
 }
@@ -166,7 +172,10 @@ fn setup(
             Transform::from_xyz(p.x, 0.35, p.y),
         ));
     }
-    let log = meshes.add(Cylinder::new(0.12, 0.85));
+    let log = meshes.add(Cylinder::new(
+        crate::motion::LOG_RADIUS,
+        crate::motion::LOG_LENGTH,
+    ));
     commands.insert_resource(LogRender {
         mesh: log.clone(),
         material: wood.clone(),
@@ -454,6 +463,7 @@ fn refresh_log_visuals(
 fn sync_logs(
     settlement: Res<Settlement>,
     workers: Query<&Worker>,
+    actors: Query<(&WorkerVisual, &Transform), Without<LogVisual>>,
     mut logs: Query<(&LogVisual, &mut Transform, &mut Visibility)>,
 ) {
     for (log, mut t, mut visibility) in &mut logs {
@@ -471,6 +481,45 @@ fn sync_logs(
         } else {
             Visibility::Inherited
         };
+        let on_shoulder = |p: Vec2, yaw: f32| {
+            crate::motion::carried_log(
+                Vec3::new(p.x, crate::landscape::height(p), p.y),
+                Quat::from_rotation_y(yaw),
+            )
+        };
+        let carried = match state {
+            LogLocation::Carried => workers
+                .iter()
+                .find(|w| w.carrying == Some(log.0))
+                .map(|w| {
+                    actors.iter().find(|(v, _)| v.0 == w.id).map_or_else(
+                        || on_shoulder(w.position, w.facing),
+                        |(_, body)| {
+                            crate::motion::carried_log(
+                                body.translation - Vec3::Y * crate::motion::WORKER_ROOT_HEIGHT,
+                                body.rotation,
+                            )
+                        },
+                    )
+                })
+                .or_else(|| {
+                    crate::expansion::fuel_carrier(&settlement.expansion, log.0)
+                        .map(|(p, yaw)| on_shoulder(p, yaw))
+                }),
+            LogLocation::ExpansionCargo(home_id) => {
+                let slot = crate::expansion::slot_for(home_id).expect("known migrant farmstead");
+                let f = &settlement.expansion.families[slot];
+                Some(on_shoulder(f.position, f.facing))
+            }
+            _ => None,
+        };
+        if let Some(pose) = carried {
+            *t = pose;
+            continue;
+        } else if state == LogLocation::Carried {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         t.translation = match state {
             LogLocation::Home(2) => crate::homestead::fuel(settlement.forestry.slots[log.0]),
             LogLocation::Home(id) if crate::expansion::slot_for(id).is_some() => {
@@ -480,29 +529,6 @@ fn sync_logs(
             LogLocation::Ground => {
                 let p = settlement.log_ground_position(log.0);
                 Vec3::new(p.x, crate::landscape::height(p) + 0.18, p.y)
-            }
-            LogLocation::Carried => {
-                let Some(p) = workers
-                    .iter()
-                    .find(|w| w.carrying == Some(log.0))
-                    .map(|w| w.position)
-                    .or_else(|| {
-                        crate::expansion::carrier(
-                            &settlement.expansion,
-                            crate::expansion::Cargo::Wood(log.0),
-                        )
-                    })
-                else {
-                    *visibility = Visibility::Hidden;
-                    continue;
-                };
-                Vec3::new(p.x, crate::landscape::height(p) + 0.95, p.y + 0.32)
-            }
-            LogLocation::ExpansionCargo(home_id) => {
-                let slot = crate::expansion::slot_for(home_id).expect("known migrant farmstead");
-                let family = &settlement.expansion.families[slot];
-                let p = family.position;
-                Vec3::new(p.x, crate::landscape::height(p) + 1.04, p.y + 0.26)
             }
             LogLocation::Stored | LogLocation::ExpansionReserved(_) => {
                 let slot = settlement.forestry.slots[log.0];
@@ -514,11 +540,7 @@ fn sync_logs(
             }
             _ => Vec3::ZERO,
         };
-        t.rotation = if matches!(state, LogLocation::Carried | LogLocation::ExpansionCargo(_)) {
-            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
-        } else {
-            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
-        };
+        t.rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     }
 }
 fn sync_trees(
@@ -1075,7 +1097,12 @@ mod tests {
                             .find(|(n, _)| n == &name)
                             .expect("persistent cargo visual");
                         let expected = if kind == 0 {
-                            Vec3::new(w.1.x, 1.15, w.1.y + 0.32)
+                            let facing = Quat::from_rotation_y(worker.facing);
+                            crate::motion::carried_log(
+                                Vec3::new(w.1.x, crate::landscape::height(w.1), w.1.y),
+                                facing,
+                            )
+                            .translation
                         } else if kind == 4 && crate::fishing_boat::shipboard(w.2) {
                             crate::fishing_boat::stowed_catch(worker, clock)
                         } else if kind == 4 && crate::fishing_boat::wharf_task(w.2) {

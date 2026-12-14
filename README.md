@@ -117,6 +117,8 @@ Their names, inspired by [Pilgårds G 280, Boge, dated 950–1000](https://runor
 are used for fictional residents, not reconstructions of the people on the stone.
 In both views, the inspector shows known spouses, siblings, parents and
 children from the same resident records. Unknown relatives are not guessed.
+The same timber entity turns with its carrier, resting lengthwise over a shoulder. The forward hand steadies it while the other can swing.
+
 The second farmstead has one scripted first birth on the next new year
 after the family settles (or the next future new year when an older save
 resumes). The child has a stable identity, is carried initially and joins the
