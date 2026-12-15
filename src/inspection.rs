@@ -93,6 +93,9 @@ impl ResidentAction {
         if self == Self::SowOwnField {
             return s.expansion.can_order_own_sowing(id);
         }
+        if matches!(self, Self::BringFood | Self::BringFuel) && s.expansion.can_order_supplies(id) {
+            return true;
+        }
         let Some(w) = worker.filter(|w| w.id == id) else {
             return false;
         };
@@ -126,6 +129,18 @@ impl ResidentAction {
                     }
                     Self::Woodland => {
                         "Woodland order stopped. Any cut timber will still be carried home."
+                    }
+                    Self::BringFood | Self::BringFuel if s.expansion.can_order_supplies(id) => {
+                        let order = if self == Self::BringFood {
+                            crate::expansion::SupplyOrder::Food
+                        } else {
+                            crate::expansion::SupplyOrder::Firewood
+                        };
+                        if s.expansion.order_supplies(id, order) {
+                            "Supply trip queued for this farm. It waits for shared surplus and room at home."
+                        } else {
+                            "That supply trip is already queued for this resident."
+                        }
                     }
                     Self::BringFood if s.homestead.household.request_supply() => {
                         "Food ordered for the second farmstead."

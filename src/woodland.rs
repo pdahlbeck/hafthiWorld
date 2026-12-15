@@ -277,6 +277,34 @@ mod tests {
     }
 
     #[test]
+    fn shearing_replaces_woodland_after_the_current_real_load() {
+        use crate::orders::{OrderButton, OrderState, apply};
+        let mut s = Settlement::default();
+        let mut w = Worker::default();
+        assert!(s.toggle_woodland());
+        for _ in 0..1000 {
+            w.advance(0.25, &mut s);
+            if w.carrying.is_some() {
+                break;
+            }
+        }
+        let id = w.carrying.expect("real cut timber in transit");
+        assert_eq!(s.count(LogLocation::Ground), 1);
+        apply(OrderButton::Shear, &mut OrderState::default(), &mut s);
+        assert_eq!(s.forestry.woodland.order, Order::Off);
+        for _ in 0..1000 {
+            w.advance(0.125, &mut s);
+            if w.task == Task::Shearing {
+                break;
+            }
+        }
+        assert_eq!(w.task, Task::Shearing);
+        assert_eq!(s.logs[id], LogLocation::Stored);
+        assert_eq!(s.count(LogLocation::Ground), 1);
+        assert_eq!(s.logs.len(), TOTAL_LOGS + 2);
+    }
+
+    #[test]
     fn one_remaining_slot_does_not_allow_a_two_log_commitment() {
         let mut s = Settlement::default();
         s.logs.resize(TIMBER_CAPACITY - 1, LogLocation::Stored);

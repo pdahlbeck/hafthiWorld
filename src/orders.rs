@@ -155,10 +155,17 @@ pub(crate) fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Se
             };
         }
         OrderButton::Shear => {
-            ui.feedback = if settlement.flock.request_shear() {
+            let accepted = settlement.flock.request_shear();
+            let stopped =
+                (accepted || settlement.flock.shearing_pending()) && settlement.stop_woodland();
+            ui.feedback = if stopped {
+                "Woodland stopped. Any load already underway is finished before shearing."
+            } else if accepted {
                 "Shearing ordered. Sheep hold still; the worker clips and stores each wool bundle."
+            } else if settlement.flock.shearing_pending() {
+                "Shearing is already waiting or in progress."
             } else {
-                "All sheep are already ordered or shorn. Start a later coastal round with U after regrowth and delivery."
+                "All sheep are already shorn. Start a later coastal round with U after regrowth and delivery."
             };
         }
         OrderButton::Sow => {

@@ -75,6 +75,11 @@ impl Default for Flock {
     }
 }
 impl Flock {
+    pub fn shearing_pending(&self) -> bool {
+        self.sheep.iter().any(|s| s.ordered && !s.shorn)
+            || self.wool.contains(&WoolLocation::Ground)
+    }
+
     pub fn request_shear(&mut self) -> bool {
         let mut accepted = false;
         for sheep in &mut self.sheep {
