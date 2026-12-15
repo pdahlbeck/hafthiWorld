@@ -761,6 +761,8 @@ mod tests {
         assert!(receive_request(&mut s).contains("welcomed"));
         wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
         s.household_routine = false;
+        s.household.supply_ordered = false;
+        s.homestead.household.supply_ordered = false;
         let id = IDS[0][1];
         assert!(!s.expansion.order_preserving(IDS[0][2]));
         assert!(s.expansion.order_preserving(id));
@@ -775,6 +777,7 @@ mod tests {
         let mut handed_off = false;
         for _ in 0..2600 {
             crew.advance(0.125, &mut s);
+            advance(&mut s, 0.125);
             assert_ne!(
                 crew.task,
                 crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)
@@ -792,7 +795,14 @@ mod tests {
         assert!(handed_off);
         assert!(!s.fishery.salting_ordered);
         assert_eq!(s.fishery.count(Fish::RawStored), 2);
-        assert_eq!(s.fishery.count(Fish::PreservedStored), 2);
+        assert_eq!(
+            s.fishery.count(Fish::PreservedStored),
+            2,
+            "{:?}, {:?}, {:?}",
+            s.fishery,
+            crew.task,
+            s.expansion.salter
+        );
         assert_eq!(s.barter.salt, [Salt::Consumed, Salt::Stored]);
         assert_eq!(s.fishery.batches, 1);
         assert_eq!(s.people.get(id).unwrap().deeds.len(), 1);
