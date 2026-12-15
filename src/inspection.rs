@@ -214,7 +214,7 @@ impl Inspection {
             _ => PANEL_HEIGHT,
         }
     }
-    fn over_panel(&self, cursor: Vec2, window: &Window) -> bool {
+    pub(crate) fn over_panel(&self, cursor: Vec2, window: &Window) -> bool {
         if matches!(self.subject, Some(Subject::Resident(_))) {
             let bottom = window.height() - RESIDENT_PANEL_BOTTOM;
             return cursor.y >= bottom - self.panel_height() && cursor.y <= bottom;

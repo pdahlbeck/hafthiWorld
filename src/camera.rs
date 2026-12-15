@@ -146,6 +146,7 @@ fn controls(
     mut camera: Query<&mut Transform, With<WorldCamera>>,
     mut exit: MessageWriter<AppExit>,
     settlement: Option<Res<crate::simulation::Settlement>>,
+    inspection: Option<Res<crate::inspection::Inspection>>,
     ui_buttons: Query<&bevy::picking::hover::Hovered, With<bevy::ui_widgets::Button>>,
 ) {
     let Ok((window, mut cursor)) = windows.single_mut() else {
@@ -170,6 +171,12 @@ fn controls(
         } else if rig.mode == CameraMode::FirstPerson
             && input.buttons.just_pressed(MouseButton::Left)
             && !ui_buttons.iter().any(|h| h.get())
+            // The picking Hovered state can be a frame behind a fast move
+            // and click. Don't grab the pointer away from a live menu.
+            && !(!rig.captured
+                && window.cursor_position().is_some_and(|p| {
+                    inspection.as_ref().is_some_and(|state| state.over_panel(p, window))
+                }))
         {
             rig.captured = true;
         }
