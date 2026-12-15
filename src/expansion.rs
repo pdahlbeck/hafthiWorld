@@ -181,6 +181,26 @@ impl Expansion {
         self.skill_seed = Some(seed);
     }
 
+    fn own_field_slot(&self, id: u32) -> Option<usize> {
+        let (slot, offset) = member(id)?;
+        let family = self.families.get(slot)?;
+        (offset == 0
+            && self.member_ids(slot)[0] == id
+            && family.phase == Phase::Settled
+            && family.field.is_some())
+        .then_some(slot)
+    }
+
+    pub(crate) fn can_order_own_sowing(&self, id: u32) -> bool {
+        self.own_field_slot(id).is_some()
+    }
+
+    pub(crate) fn order_own_sowing(&mut self, id: u32) -> bool {
+        self.own_field_slot(id)
+            .and_then(|slot| self.families[slot].field.as_mut())
+            .is_some_and(fields::LocalField::queue_sowing)
+    }
+
     pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
@@ -355,7 +375,9 @@ impl Expansion {
                         f.field = Some(Default::default());
                     }
                     let field_on_job = if let Some(mut field) = f.field.take() {
-                        let working = supplies.idle() && field.work(f, slot, seconds, s, &obstacle);
+                        let grower = candidate(slot, self.declined & (1 << slot) != 0).0[0];
+                        let working =
+                            supplies.idle() && field.work(f, slot, seconds, s, grower, &obstacle);
                         f.field = Some(field);
                         working
                     } else {
@@ -1099,6 +1121,70 @@ mod tests {
             advance(&mut older, 0.125);
             assert!(older.people.get(builder).unwrap().deeds.is_empty());
         }
+    }
+
+    #[test]
+    fn named_sowing_returns_the_same_seed_when_the_season_closes() {
+        use crate::{
+            farming::{CropPhase, SeedLocation},
+            people::DeedKind,
+        };
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [grower, partner, child] = s.expansion.member_ids(0);
+        assert!(!s.expansion.order_own_sowing(grower));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        s.expansion.families[0].field = Some(Default::default());
+        let local = |s: &Settlement| s.expansion.families[0].field.as_ref().unwrap().farm.seeds;
+        let shared = serde_json::to_string(&s.farm).unwrap();
+        assert!(!s.expansion.order_own_sowing(partner));
+        assert!(!s.expansion.order_own_sowing(child));
+        assert!(s.expansion.order_own_sowing(grower));
+        assert!(!s.expansion.order_own_sowing(grower));
+
+        s.calendar = Default::default();
+        for _ in 0..800 {
+            advance(&mut s, 0.125);
+            if local(&s) == SeedLocation::Carried {
+                break;
+            }
+        }
+        assert_eq!(local(&s), SeedLocation::Carried);
+        let saved = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), saved);
+        assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+        s.calendar.advance(240.);
+        for _ in 0..800 {
+            advance(&mut s, 0.125);
+        }
+        assert_eq!(local(&s), SeedLocation::Stored);
+        assert!(!s.expansion.order_own_sowing(grower));
+        let completed = |s: &Settlement, id| {
+            s.people
+                .get(id)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|deed| deed.kind == DeedKind::SowedOwnField)
+                .count()
+        };
+        assert_eq!(completed(&s, grower), 0);
+        s.calendar.advance(240.);
+        for _ in 0..800 {
+            advance(&mut s, 0.125);
+        }
+        assert_eq!(local(&s), SeedLocation::Sown);
+        let field = s.expansion.families[0].field.as_ref().unwrap();
+        assert_eq!(field.farm.phase, CropPhase::Growing);
+        assert_eq!(field.farm.harvests, 0);
+        assert_eq!(completed(&s, grower), 1);
+        assert_eq!(completed(&s, partner), 0);
+        assert_eq!(completed(&s, child), 0);
+        assert_eq!(serde_json::to_string(&s.farm).unwrap(), shared);
+        assert!(!s.expansion.order_own_sowing(grower));
     }
 
     #[test]
