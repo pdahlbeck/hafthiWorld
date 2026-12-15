@@ -861,3 +861,8 @@ Open a farmstead's card to click its named residents; the resident bar has a
 back link to their home. H3–H5 in the inspector jump directly to established
 outlying farmsteads. In first person you can also aim at a farmstead and click
 to open its card without moving the resident or the simulation.
+A settled outlying household's grower with an established field can **Sow own
+field** from their resident bar. This queues one sowing from that home's own
+seed, even with routines off. It waits for the grower and the planting season.
+If the season closes in transit, the grower returns the seed and retries next
+spring. A deed is recorded only when the ordered sowing is finished.

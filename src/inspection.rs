@@ -39,9 +39,10 @@ enum ResidentAction {
     MilkCow,
     Hunt,
     PreserveFish,
+    SowOwnField,
 }
 impl ResidentAction {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -55,6 +56,7 @@ impl ResidentAction {
         Self::MilkCow,
         Self::Hunt,
         Self::PreserveFish,
+        Self::SowOwnField,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -71,6 +73,7 @@ impl ResidentAction {
             Self::MilkCow => "Milk a cow",
             Self::Hunt => "Go hunting",
             Self::PreserveFish => "Preserve one batch",
+            Self::SowOwnField => "Sow own field",
         }
     }
 
@@ -86,6 +89,9 @@ impl ResidentAction {
         }
         if self == Self::PreserveFish {
             return s.expansion.can_order_preserving(id);
+        }
+        if self == Self::SowOwnField {
+            return s.expansion.can_order_own_sowing(id);
         }
         let Some(w) = worker.filter(|w| w.id == id) else {
             return false;
@@ -147,6 +153,12 @@ impl ResidentAction {
                         "Hunt queued for Sven; waits for hunting season and an empty game shelf."
                     }
                     Self::Hunt => "Sven already has an outing queued.",
+                    Self::SowOwnField if s.expansion.order_own_sowing(id) => {
+                        "Sowing queued for this resident. They will carry their own seed in spring or summer."
+                    }
+                    Self::SowOwnField => {
+                        "Sowing needs an idle field with ready seed and no uncollected harvest."
+                    }
                     Self::PreserveFish if s.expansion.order_preserving(id) => {
                         "One batch queued for this specialist. The crew must bring two fish and salt."
                     }
