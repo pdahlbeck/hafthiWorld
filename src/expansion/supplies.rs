@@ -31,11 +31,19 @@ enum Leg {
     ReturningEmpty,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum SupplyOrder {
+    Food,
+    Firewood,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Supplies {
     pub household: Household,
     leg: Leg,
     handling: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manual: Option<SupplyOrder>,
 }
 
 impl Supplies {
@@ -44,7 +52,31 @@ impl Supplies {
             household: Household::for_id(id),
             leg: Leg::Home,
             handling: 0.,
+            manual: None,
         }
+    }
+
+    pub(super) fn queue(&mut self, order: SupplyOrder) -> bool {
+        if self.manual == Some(order) {
+            return false;
+        }
+        self.manual = Some(order);
+        true
+    }
+
+    pub(super) fn ready_manual(&self, s: &Settlement, own_food: usize) -> bool {
+        let home = self.household.id;
+        self.idle()
+            && match self.manual {
+                Some(SupplyOrder::Food) => {
+                    crate::homestead::delivered_food(s, home) + own_food < FOOD_TARGET
+                        && Self::next_food(s).is_some()
+                }
+                Some(SupplyOrder::Firewood) => {
+                    s.count(LogLocation::Home(home)) < WOOD_TARGET && Self::next_wood(s).is_some()
+                }
+                None => false,
+            }
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -110,10 +142,18 @@ impl Supplies {
         s: &mut Settlement,
         blocked: &impl Fn(Vec2) -> bool,
         food_turn: bool,
+        own_food: usize,
     ) {
         let id = self.household.id;
         match self.leg {
             Leg::Home => {
+                if self.ready_manual(s, own_food) {
+                    self.leg = match self.manual.expect("ready manual order") {
+                        SupplyOrder::Food => Leg::FetchingFood,
+                        SupplyOrder::Firewood => Leg::FetchingWood,
+                    };
+                    return;
+                }
                 if !s.household_routine {
                     return;
                 }
@@ -146,6 +186,17 @@ impl Supplies {
                     Some(Cargo::Fish(i)) => s.fishery.fish[i] = FishLocation::CarriedPreserved,
                     Some(Cargo::Wood(i)) => s.logs[i] = LogLocation::Carried,
                     None => {}
+                }
+                if cargo.is_some()
+                    && self.manual.is_some_and(|order| {
+                        matches!(
+                            (order, self.leg),
+                            (SupplyOrder::Food, Leg::FetchingFood)
+                                | (SupplyOrder::Firewood, Leg::FetchingWood)
+                        )
+                    })
+                {
+                    self.manual = None;
                 }
                 self.leg = cargo.map_or(Leg::ReturningEmpty, Leg::Delivering);
             }

@@ -153,6 +153,13 @@ impl Settlement {
         };
         stand.order == Order::Gather
     }
+    pub fn stop_woodland(&mut self) -> bool {
+        if self.forestry.woodland.order != Order::Gather {
+            return false;
+        }
+        self.toggle_woodland();
+        true
+    }
     pub fn fell_woodland(&mut self, tree: usize) {
         let stand = &mut self.forestry.woodland;
         if stand.target != Some(tree) {

@@ -3,6 +3,7 @@ pub(crate) mod fields;
 pub(crate) mod salting;
 mod skills;
 mod supplies;
+pub(crate) use supplies::SupplyOrder;
 
 pub(crate) use skills::Skill;
 
@@ -181,22 +182,34 @@ impl Expansion {
         self.skill_seed = Some(seed);
     }
 
-    fn own_field_slot(&self, id: u32) -> Option<usize> {
+    fn resident_grower_slot(&self, id: u32) -> Option<usize> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
-        (offset == 0
-            && self.member_ids(slot)[0] == id
-            && family.phase == Phase::Settled
-            && family.field.is_some())
-        .then_some(slot)
+        (offset == 0 && self.member_ids(slot)[0] == id && family.phase == Phase::Settled)
+            .then_some(slot)
+    }
+
+    pub(crate) fn can_order_supplies(&self, id: u32) -> bool {
+        self.resident_grower_slot(id).is_some()
+    }
+
+    pub(crate) fn order_supplies(&mut self, id: u32, order: supplies::SupplyOrder) -> bool {
+        let Some(slot) = self.resident_grower_slot(id) else {
+            return false;
+        };
+        self.families[slot]
+            .supplies
+            .get_or_insert_with(|| Supplies::new(id_for(slot)))
+            .queue(order)
     }
 
     pub(crate) fn can_order_own_sowing(&self, id: u32) -> bool {
-        self.own_field_slot(id).is_some()
+        self.resident_grower_slot(id)
+            .is_some_and(|slot| self.families[slot].field.is_some())
     }
 
     pub(crate) fn order_own_sowing(&mut self, id: u32) -> bool {
-        self.own_field_slot(id)
+        self.resident_grower_slot(id)
             .and_then(|slot| self.families[slot].field.as_mut())
             .is_some_and(fields::LocalField::queue_sowing)
     }
@@ -374,17 +387,27 @@ impl Expansion {
                     if f.field.is_none() && s.household_routine && s.calendar.can_sow() {
                         f.field = Some(Default::default());
                     }
+                    let own_food = f.field.as_ref().map_or(0, |field| field.food(home_id));
                     let field_on_job = if let Some(mut field) = f.field.take() {
                         let grower = candidate(slot, self.declined & (1 << slot) != 0).0[0];
-                        let working =
-                            supplies.idle() && field.work(f, slot, seconds, s, grower, &obstacle);
+                        let working = supplies.idle()
+                            && (field.activity().is_some() || !supplies.ready_manual(s, own_food))
+                            && field.work(f, slot, seconds, s, grower, &obstacle);
                         f.field = Some(field);
                         working
                     } else {
                         false
                     };
                     if !field_on_job {
-                        supplies.advance(f, slot, seconds, s, &obstacle, food_turn == Some(slot));
+                        supplies.advance(
+                            f,
+                            slot,
+                            seconds,
+                            s,
+                            &obstacle,
+                            food_turn == Some(slot),
+                            own_food,
+                        );
                     }
                     f.supplies = Some(supplies);
                 }
@@ -1121,6 +1144,49 @@ mod tests {
             advance(&mut older, 0.125);
             assert!(older.people.get(builder).unwrap().deeds.is_empty());
         }
+    }
+
+    #[test]
+    fn named_migrant_supply_trip_waits_for_real_surplus_with_routines_off() {
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [worker, partner, child] = s.expansion.member_ids(0);
+        assert!(!s.expansion.order_supplies(worker, SupplyOrder::Firewood));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+
+        assert!(!s.expansion.order_supplies(child, SupplyOrder::Firewood));
+        assert!(!s.expansion.order_supplies(partner, SupplyOrder::Firewood));
+        assert!(s.expansion.order_supplies(worker, SupplyOrder::Food));
+        assert!(!s.expansion.order_supplies(worker, SupplyOrder::Food));
+        for _ in 0..160 {
+            advance(&mut s, 0.125);
+        }
+        assert_eq!(crate::homestead::delivered_food(&s, 3), 0);
+        let json = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), json);
+        assert!(s.expansion.order_supplies(worker, SupplyOrder::Firewood));
+
+        use crate::simulation::LogLocation as Log;
+        let mut carried = None;
+        for _ in 0..1600 {
+            advance(&mut s, 0.125);
+            assert!(valid_supplies(&s));
+            if let Some(supplies::Cargo::Wood(id)) = supplies::cargo(&s.expansion).next() {
+                assert_eq!(s.logs[id], Log::Carried);
+                carried = Some(id);
+            }
+            if s.count(Log::Home(3)) == 1 {
+                break;
+            }
+        }
+        let id = carried.expect("a resident personally carried a log");
+        assert_eq!(s.logs[id], Log::Home(3));
+        assert_eq!(s.count(Log::Home(3)), 1);
+        assert_eq!(s.count(Log::Home(4)), 0);
+        assert!(!s.household_routine);
     }
 
     #[test]

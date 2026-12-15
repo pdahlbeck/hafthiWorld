@@ -866,3 +866,9 @@ field** from their resident bar. This queues one sowing from that home's own
 seed, even with routines off. It waits for the grower and the planting season.
 If the season closes in transit, the grower returns the seed and retries next
 spring. A deed is recorded only when the ordered sowing is finished.
+**Shear** (or **C**) stops continuing woodland felling when there is shearing
+to do. The worker finishes the current delivery; loose wood left in the forest
+waits until after the sheep. An established outlying farm's lead resident can
+also **Bring food** or **Bring firewood** without F8. One trip waits for room
+and real shared surplus without consuming reserved seed or building timber.
+Selecting a different supply replaces the waiting trip, not cargo already moving.

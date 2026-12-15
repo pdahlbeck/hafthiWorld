@@ -709,6 +709,18 @@ impl Worker {
         if self.choose_rack(settlement) {
             return true;
         }
+        // A stopped woodland order must not turn every loose log into more
+        // prerequisite work. The currently carried log is handled before Idle.
+        if settlement.forestry.woodland.order == crate::woodland::Order::Off
+            && settlement.flock.shearing_pending()
+            && settlement
+                .logs
+                .iter()
+                .enumerate()
+                .any(|(i, log)| *log == LogLocation::Ground && settlement.woodland_log(i))
+        {
+            return self.choose_sheep_task(settlement);
+        }
         for (log, &location) in settlement.logs.iter().enumerate() {
             if location != LogLocation::Ground {
                 continue;
