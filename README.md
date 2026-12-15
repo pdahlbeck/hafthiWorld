@@ -857,3 +857,7 @@ The order waits for two stored raw fish, one stored salt pouch and the shared
 table. The coastal worker brings those ingredients; only the named specialist
 processes them. It works with routines off and does not start the standing
 salting order or interrupt an earlier batch.
+Open a farmstead's card to click its named residents; the resident bar has a
+back link to their home. H3–H5 in the inspector jump directly to established
+outlying farmsteads. In first person you can also aim at a farmstead and click
+to open its card without moving the resident or the simulation.
