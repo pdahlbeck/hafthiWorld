@@ -128,7 +128,11 @@ impl Worker {
                 self.start(Task::Idle);
             }
             C::LoadingBrineSalt => {
-                assert_eq!(s.fishery.salting_salt(&s.barter.salt), Some(self.target));
+                assert_eq!(
+                    s.fishery
+                        .salting_salt_for(&s.barter.salt, s.expansion.named_batch_staged()),
+                    Some(self.target)
+                );
                 s.barter.salt[self.target] = SaltLocation::Carried;
                 self.carrying_salt = Some(self.target);
                 self.coastal_start(C::ToTableWithSalt);
@@ -149,7 +153,10 @@ impl Worker {
                 let fish = self.carrying_fish.take().expect("raw salting cargo");
                 s.fishery.fish[fish] = F::RawAtTable;
                 if s.fishery.count(F::RawAtTable) == BATCH_SIZE {
-                    if crate::expansion::salting::claim(s) {
+                    if s.expansion.named_batch_staged() {
+                        crate::expansion::salting::claim_named(s);
+                        self.start(Task::Idle);
+                    } else if crate::expansion::salting::claim(s) {
                         self.start(Task::Idle);
                     } else {
                         self.coastal_start(C::Salting);

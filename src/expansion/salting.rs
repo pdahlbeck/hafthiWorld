@@ -17,6 +17,16 @@ const BENCH: Vec2 = Vec2::new(-4.52, 4.65);
 const WORK: f64 = 4.5;
 const SPEED: f32 = 1.15;
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct NamedOrder {
+    id: u32,
+    staged: bool,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 enum Leg {
     Out,
@@ -35,15 +45,52 @@ pub(super) struct Salter {
     facing: f32,
     route: Option<Route>,
     elapsed: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    named: bool,
 }
 
 fn ready(s: &Settlement) -> bool {
-    s.fishery.salting_ordered
-        && s.fishery.count(FishLocation::RawAtTable) == BATCH_SIZE
+    s.fishery.count(FishLocation::RawAtTable) == BATCH_SIZE
         && s.barter.count(SaltLocation::AtSalting) == 1
 }
 
 impl Expansion {
+    pub(crate) fn can_order_preserving(&self, id: u32) -> bool {
+        member(id).is_some_and(|(slot, offset)| {
+            offset < 2
+                && self
+                    .families
+                    .get(slot)
+                    .is_some_and(|f| f.phase == Phase::Settled)
+                && self.member_ids(slot)[offset] == id
+                && self.skill_of(id) == Some(Skill::FishPreserving)
+        })
+    }
+
+    pub(crate) fn order_preserving(&mut self, id: u32) -> bool {
+        if !self.can_order_preserving(id) || self.named_salting.is_some() {
+            return false;
+        }
+        self.named_salting = Some(NamedOrder { id, staged: false });
+        true
+    }
+
+    pub(crate) fn pending_salting(&self) -> Option<u32> {
+        self.named_salting.as_ref().map(|order| order.id)
+    }
+
+    pub(crate) fn stage_salting_order(&mut self) {
+        if let Some(order) = &mut self.named_salting {
+            order.staged = true;
+        }
+    }
+
+    pub(crate) fn named_batch_staged(&self) -> bool {
+        self.named_salting
+            .as_ref()
+            .is_some_and(|order| order.staged)
+    }
+
     pub(super) fn salter_id(&self) -> Option<u32> {
         self.salter.as_ref().map(|job| job.id)
     }
@@ -116,7 +163,7 @@ impl Expansion {
             Leg::Work => {
                 j.elapsed += dt;
                 if j.elapsed >= WORK {
-                    if s.fishery.preserve(&mut s.barter.salt) {
+                    if s.fishery.preserve_for(&mut s.barter.salt, j.named) {
                         s.people
                             .record(j.id, s.calendar.date(), DeedKind::PreservedFishBatch);
                     }
@@ -133,69 +180,98 @@ impl Expansion {
     }
 
     pub(crate) fn valid_salter(&self, s: &Settlement) -> bool {
-        self.salter.as_ref().is_none_or(|j| {
-            member(j.id).is_some_and(|(slot, offset)| {
-                self.families.get(slot).is_some_and(|f| {
-                    f.phase == Phase::Settled && (offset != 0 || f.free_for_salting())
-                })
-            }) && self.skill_of(j.id) == Some(Skill::FishPreserving)
-                && crate::world::walkable(j.position)
-                && crate::world::walkable(j.home)
-                && !blocks(j.position, self)
-                && !blocks(j.home, self)
-                && j.facing.is_finite()
-                && j.route.as_ref().is_none_or(Route::valid)
-                && (if j.leg == Leg::Work {
-                    j.position == BENCH && j.route.is_none() && (0.0..WORK).contains(&j.elapsed)
-                } else {
-                    j.elapsed == 0.
-                })
-                && (j.leg == Leg::Back || ready(s))
-        })
+        self.pending_salting()
+            .is_none_or(|id| self.can_order_preserving(id))
+            && self.salter.as_ref().is_none_or(|j| {
+                member(j.id).is_some_and(|(slot, offset)| {
+                    self.families.get(slot).is_some_and(|f| {
+                        f.phase == Phase::Settled && (offset != 0 || f.free_for_salting())
+                    })
+                }) && self.skill_of(j.id) == Some(Skill::FishPreserving)
+                    && crate::world::walkable(j.position)
+                    && crate::world::walkable(j.home)
+                    && !blocks(j.position, self)
+                    && !blocks(j.home, self)
+                    && j.facing.is_finite()
+                    && j.route.as_ref().is_none_or(Route::valid)
+                    && (if j.leg == Leg::Work {
+                        j.position == BENCH && j.route.is_none() && (0.0..WORK).contains(&j.elapsed)
+                    } else {
+                        j.elapsed == 0.
+                    })
+                    && (j.leg == Leg::Back || ((j.named || s.fishery.salting_ordered) && ready(s)))
+            })
     }
 }
 
-/// Called only when the coastal worker deposits the final raw fish. We do not
-/// take over batches from legacy saves that are already being worked.
-pub(crate) fn claim(s: &mut Settlement) -> bool {
-    if !s.household_routine || !ready(s) || s.expansion.salter.is_some() {
+fn start(s: &mut Settlement, id: u32, named: bool) -> bool {
+    if !s.expansion.can_order_preserving(id) {
         return false;
     }
+    let (slot, offset) = member(id).expect("known settled specialist");
     let expansion = &s.expansion;
-    for (slot, f) in expansion.families.iter().enumerate() {
-        if f.phase != Phase::Settled {
-            continue;
-        }
-        let [head, partner, _] = expansion.member_ids(slot);
+    let f = &expansion.families[slot];
+    if offset == 0 && !f.free_for_salting() {
+        return false;
+    }
+    let at = if offset == 0 {
+        f.position
+    } else {
+        f.yard.pose(offset).position + door(slot) - DOOR
+    };
+    let obstacle = |p| blocks(p, expansion);
+    let Some(route) = Route::plan_avoiding(at, BENCH, obstacle) else {
+        return false;
+    };
+    if Route::plan_avoiding(BENCH, at, obstacle).is_none() {
+        return false;
+    }
+    s.expansion.salter = Some(Salter {
+        id,
+        leg: Leg::Out,
+        position: at,
+        home: at,
+        facing: 0.,
+        route: Some(route),
+        elapsed: 0.,
+        named,
+    });
+    true
+}
+
+// Only the new batch marked by the crew when it begins sourcing ingredients
+// can wait for a named worker. No reassignment of an older ongoing batch.
+pub(crate) fn claim_named(s: &mut Settlement) -> bool {
+    if !s.expansion.named_batch_staged() || !ready(s) || s.expansion.salter.is_some() {
+        return false;
+    }
+    if start(
+        s,
+        s.expansion.pending_salting().expect("staged order"),
+        true,
+    ) {
+        s.expansion.named_salting = None;
+        return true;
+    }
+    false
+}
+
+/// Ordinary automatic handoff runs only at the final physical delivery.
+pub(crate) fn claim(s: &mut Settlement) -> bool {
+    if !s.household_routine
+        || !s.fishery.salting_ordered
+        || !ready(s)
+        || s.expansion.salter.is_some()
+    {
+        return false;
+    }
+    for slot in 0..s.expansion.families.len() {
+        let [head, partner, _] = s.expansion.member_ids(slot);
         // Prefer leaving the main farm worker on their farm.
-        for (id, offset) in [(partner, 1), (head, 0)] {
-            if expansion.skill_of(id) != Some(Skill::FishPreserving)
-                || (offset == 0 && !f.free_for_salting())
-            {
-                continue;
+        for id in [partner, head] {
+            if start(s, id, false) {
+                return true;
             }
-            let at = if offset == 0 {
-                f.position
-            } else {
-                f.yard.pose(offset).position + door(slot) - DOOR
-            };
-            let obstacle = |p| blocks(p, expansion);
-            let Some(route) = Route::plan_avoiding(at, BENCH, obstacle) else {
-                continue;
-            };
-            if Route::plan_avoiding(BENCH, at, obstacle).is_none() {
-                continue;
-            }
-            s.expansion.salter = Some(Salter {
-                id,
-                leg: Leg::Out,
-                position: at,
-                home: at,
-                facing: 0.,
-                route: Some(route),
-                elapsed: 0.,
-            });
-            return true;
         }
     }
     false

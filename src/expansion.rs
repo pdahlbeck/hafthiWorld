@@ -103,6 +103,8 @@ pub struct Expansion {
     declined: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     salter: Option<salting::Salter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    named_salting: Option<salting::NamedOrder>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -597,6 +599,7 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
     if !s.homestead.arrived {
         return;
     }
+    salting::claim_named(s);
     let mut growth = std::mem::take(&mut s.expansion);
     growth.advance(seconds, s);
     s.expansion = growth;
@@ -744,6 +747,59 @@ mod tests {
             }
         }
         panic!("request never reached expected phase: {:?}", s.expansion);
+    }
+
+    #[test]
+    fn named_preserving_uses_one_real_batch_with_routines_and_standing_order_off() {
+        use crate::{fishing::FishLocation as Fish, people::DeedKind, trade::SaltLocation as Salt};
+        let (mut s, _) = test_village();
+        let seed = (0..1000)
+            .find(|&seed| skills::roll(seed, 0)[1] == Skill::FishPreserving)
+            .unwrap();
+        s.expansion.set_new_game_skill_seed(seed);
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        let id = IDS[0][1];
+        assert!(!s.expansion.order_preserving(IDS[0][2]));
+        assert!(s.expansion.order_preserving(id));
+        assert!(!s.expansion.order_preserving(id));
+        s.fishery.fish.fill(Fish::RawStored);
+        let mut crew = Worker::default();
+        for _ in 0..50 {
+            crew.advance(0.125, &mut s);
+        }
+        assert!(!s.expansion.named_batch_staged());
+        s.barter.salt.fill(Salt::Stored);
+        let mut handed_off = false;
+        for _ in 0..2600 {
+            crew.advance(0.125, &mut s);
+            assert_ne!(
+                crew.task,
+                crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)
+            );
+            assert!(s.expansion.valid_salter(&s));
+            if s.expansion.salter_id() == Some(id) && !handed_off {
+                assert_eq!(s.fishery.count(Fish::RawAtTable), 2);
+                assert_eq!(s.expansion.pending_salting(), None);
+                let payload = serde_json::to_string(&s).unwrap();
+                s = serde_json::from_str(&payload).unwrap();
+                assert_eq!(serde_json::to_string(&s).unwrap(), payload);
+                handed_off = true;
+            }
+        }
+        assert!(handed_off);
+        assert!(!s.fishery.salting_ordered);
+        assert_eq!(s.fishery.count(Fish::RawStored), 2);
+        assert_eq!(s.fishery.count(Fish::PreservedStored), 2);
+        assert_eq!(s.barter.salt, [Salt::Consumed, Salt::Stored]);
+        assert_eq!(s.fishery.batches, 1);
+        assert_eq!(s.people.get(id).unwrap().deeds.len(), 1);
+        assert_eq!(
+            s.people.get(id).unwrap().deeds[0].kind,
+            DeedKind::PreservedFishBatch
+        );
     }
 
     #[test]

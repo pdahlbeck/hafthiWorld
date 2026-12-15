@@ -73,8 +73,12 @@ impl Fishery {
         self.fish[index] = destination;
         true
     }
-    pub fn salting_salt(&self, salt: &[SaltLocation]) -> Option<usize> {
-        if !self.salting_ordered
+    #[cfg(test)]
+    pub(crate) fn salting_salt(&self, salt: &[SaltLocation]) -> Option<usize> {
+        self.salting_salt_for(salt, false)
+    }
+    pub(crate) fn salting_salt_for(&self, salt: &[SaltLocation], named: bool) -> Option<usize> {
+        if !(self.salting_ordered || named)
             || self.count(FishLocation::RawStored) < BATCH_SIZE
             || self.count(FishLocation::RawAtTable) + self.count(FishLocation::PreservedAtTable) > 0
             || salt.contains(&SaltLocation::AtSalting)
@@ -84,7 +88,10 @@ impl Fishery {
         salt.iter().position(|&s| s == SaltLocation::Stored)
     }
     pub fn preserve(&mut self, salt: &mut [SaltLocation]) -> bool {
-        if !self.salting_ordered
+        self.preserve_for(salt, false)
+    }
+    pub(crate) fn preserve_for(&mut self, salt: &mut [SaltLocation], named: bool) -> bool {
+        if !(self.salting_ordered || named)
             || self.count(FishLocation::RawAtTable) != BATCH_SIZE
             || salt
                 .iter()
