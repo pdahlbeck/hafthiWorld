@@ -18,7 +18,9 @@ use std::fmt::Write;
 
 const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
-const PANEL_HEIGHT: f32 = 328.0;
+const PANEL_HEIGHT: f32 = 356.0;
+const HOUSEHOLD_PANEL_HEIGHT: f32 = 432.0;
+const HOUSEHOLD_LINKS: usize = 6;
 pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 184.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
 
@@ -204,10 +206,12 @@ impl Inspection {
         };
     }
     fn panel_height(&self) -> f32 {
-        if matches!(self.subject, Some(Subject::Resident(_))) {
-            RESIDENT_PANEL_HEIGHT
-        } else {
-            PANEL_HEIGHT
+        match self.subject {
+            Some(Subject::Resident(_)) => RESIDENT_PANEL_HEIGHT,
+            Some(Subject::Home | Subject::NewHome | Subject::Expansion(_)) => {
+                HOUSEHOLD_PANEL_HEIGHT
+            }
+            _ => PANEL_HEIGHT,
         }
     }
     fn over_panel(&self, cursor: Vec2, window: &Window) -> bool {
@@ -236,7 +240,9 @@ impl Plugin for InspectionPlugin {
                 (
                     input.after(CameraInput).before(OrderInput),
                     refresh.after(OrderInput),
-                    sync_buttons.after(OrderInput),
+                    (refresh_household_links, sync_buttons)
+                        .chain()
+                        .after(OrderInput),
                     sync_resident_actions.after(OrderInput),
                 ),
             );
@@ -270,6 +276,11 @@ struct InspectorPanel;
 struct InspectorText;
 #[derive(Component)]
 struct InspectorNavigation;
+#[derive(Component)]
+struct HouseholdLinkRow;
+#[derive(Component)]
+struct HouseholdLink(usize);
+
 fn queue_button(
     event: On<Activate>,
     buttons: Query<&InspectButton>,
@@ -341,6 +352,15 @@ fn input(
         {
             continue;
         }
+        if let Some(Subject::Expansion(slot)) = subject
+            && settlement
+                .expansion
+                .families
+                .get(slot)
+                .is_none_or(|f| f.phase.visiting())
+        {
+            continue;
+        }
         state.subject = subject;
         state.claimed_click = true;
     }
@@ -376,7 +396,12 @@ fn input(
         return;
     };
     if let Some(subject) = pick_subject(ray.origin, *ray.direction, &settlement, workers.iter()) {
-        if first_person && !matches!(subject, Subject::Resident(_)) {
+        if first_person
+            && !matches!(
+                subject,
+                Subject::Resident(_) | Subject::Home | Subject::NewHome | Subject::Expansion(_)
+            )
+        {
             return;
         }
         state.subject = Some(subject);
@@ -999,6 +1024,8 @@ fn setup(mut commands: Commands) {
                     InspectorNavigation,
                     Node {
                         column_gap: px(2),
+                        row_gap: px(3),
+                        flex_wrap: FlexWrap::Wrap,
                         ..default()
                     },
                 ))
@@ -1014,6 +1041,9 @@ fn setup(mut commands: Commands) {
                         ("Hunt", Some(Subject::Resident(crate::hunting::HUNTER))),
                         ("Boat", Some(Subject::Boat)),
                         ("Close", None),
+                        ("H3", Some(Subject::Expansion(0))),
+                        ("H4", Some(Subject::Expansion(1))),
+                        ("H5", Some(Subject::Expansion(2))),
                     ] {
                         nav.spawn((
                             Button,
@@ -1029,6 +1059,43 @@ fn setup(mut commands: Commands) {
                         .with_children(|button| {
                             button.spawn((
                                 Text::new(label),
+                                TextFont {
+                                    font_size: px(15).into(),
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                            ));
+                        });
+                    }
+                });
+            panel
+                .spawn((
+                    HouseholdLinkRow,
+                    Node {
+                        display: Display::None,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: px(5),
+                        row_gap: px(4),
+                        ..default()
+                    },
+                ))
+                .with_children(|row| {
+                    for index in 0..HOUSEHOLD_LINKS {
+                        row.spawn((
+                            HouseholdLink(index),
+                            InspectButton(None),
+                            Button,
+                            ActivateOnPress,
+                            Hovered::default(),
+                            Node {
+                                padding: UiRect::axes(px(7), px(5)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgb(0.25, 0.28, 0.23)),
+                        ))
+                        .with_children(|button| {
+                            button.spawn((
+                                Text::new(""),
                                 TextFont {
                                     font_size: px(15).into(),
                                     ..default()
@@ -1342,6 +1409,104 @@ fn sync_resident_actions(
     }
 }
 
+fn household_links(
+    subject: Subject,
+    s: &Settlement,
+    workers: &[&Worker],
+) -> Vec<(String, Subject)> {
+    if let Subject::Resident(id) = subject {
+        return resident_home(s, id, workers.iter().copied().find(|w| w.id == id))
+            .and_then(|home| {
+                let target = match home {
+                    1 => Subject::Home,
+                    2 => Subject::NewHome,
+                    _ => Subject::Expansion(crate::expansion::slot_for(home)?),
+                };
+                Some((format!("Back to farmstead {home}"), target))
+            })
+            .into_iter()
+            .collect();
+    }
+    let ids: Vec<_> = match subject {
+        Subject::Home => workers
+            .iter()
+            .filter(|w| w.home_id == 1)
+            .map(|w| w.id)
+            .chain(s.chore_residents())
+            .collect(),
+        Subject::NewHome => workers
+            .iter()
+            .filter(|w| w.home_id == 2)
+            .map(|w| w.id)
+            .chain(s.home_two_family_ids())
+            .collect(),
+        Subject::Expansion(slot)
+            if s.expansion
+                .families
+                .get(slot)
+                .is_some_and(|f| !f.phase.visiting()) =>
+        {
+            s.expansion.member_ids(slot).to_vec()
+        }
+        _ => vec![],
+    };
+    ids.into_iter()
+        .filter_map(|id| {
+            s.people
+                .get(id)
+                .map(|p| (p.name.clone(), Subject::Resident(id)))
+        })
+        .collect()
+}
+
+fn refresh_household_links(
+    state: Res<Inspection>,
+    s: Res<Settlement>,
+    workers: Query<&Worker>,
+    rig: Res<CameraRig>,
+    mut row: Query<&mut Node, (With<HouseholdLinkRow>, Without<HouseholdLink>)>,
+    mut links: Query<(&HouseholdLink, &Children, &mut InspectButton, &mut Node)>,
+    mut labels: Query<&mut Text>,
+) {
+    let choices = state
+        .subject
+        .filter(|_| rig.mode == CameraMode::Strategy || !rig.captured)
+        .map_or_else(Vec::new, |subject| {
+            household_links(subject, &s, &workers.iter().collect::<Vec<_>>())
+        });
+    for mut node in &mut row {
+        let resident = matches!(state.subject, Some(Subject::Resident(_)));
+        node.position_type = if resident {
+            PositionType::Absolute
+        } else {
+            PositionType::Relative
+        };
+        node.right = if resident { px(12) } else { Val::Auto };
+        node.bottom = if resident { px(12) } else { Val::Auto };
+        node.display = if choices.is_empty() {
+            Display::None
+        } else {
+            Display::Flex
+        };
+    }
+    for (link, children, mut target, mut node) in &mut links {
+        if let Some((name, subject)) = choices.get(link.0) {
+            target.0 = Some(*subject);
+            node.display = Display::Flex;
+            if let Some(&label) = children.first()
+                && let Ok(mut text) = labels.get_mut(label)
+            {
+                if text.0 != *name {
+                    text.0.clone_from(name);
+                }
+            }
+        } else {
+            target.0 = None;
+            node.display = Display::None;
+        }
+    }
+}
+
 fn sync_buttons(
     state: Res<Inspection>,
     s: Res<Settlement>,
@@ -1349,8 +1514,15 @@ fn sync_buttons(
     mut buttons: Query<(&InspectButton, &Hovered, &mut BackgroundColor)>,
 ) {
     for (button, hovered, mut color) in &mut buttons {
-        let absent =
-            matches!(button.0,Some(Subject::Resident(id)) if !resident_present(id, &s, &workers));
+        let absent = match button.0 {
+            Some(Subject::Resident(id)) => !resident_present(id, &s, &workers),
+            Some(Subject::Expansion(slot)) => s
+                .expansion
+                .families
+                .get(slot)
+                .is_none_or(|f| f.phase.visiting()),
+            _ => false,
+        };
         color.0 = if absent {
             Color::srgb(0.13, 0.16, 0.15)
         } else if button.0 == state.subject {
@@ -1531,6 +1703,52 @@ mod tests {
         app.world_mut().trigger(Activate { entity: button });
         app.update();
     }
+    #[test]
+    fn household_names_open_the_same_resident_bar_and_back_link_in_both_views() {
+        let mut app = app();
+        app.world_mut().insert_resource(Settlement::playable());
+        let before = serde_json::to_string(app.world().resource::<Settlement>()).unwrap();
+        for mode in [CameraMode::Strategy, CameraMode::FirstPerson] {
+            app.world_mut().resource_mut::<CameraRig>().mode = mode;
+            app.world_mut().resource_mut::<Inspection>().subject = Some(Subject::Home);
+            app.update();
+            let child = Some(Subject::Resident(crate::poultry::CHILD));
+            let link = app
+                .world_mut()
+                .query_filtered::<(Entity, &InspectButton), With<HouseholdLink>>()
+                .iter(app.world())
+                .find(|(_, button)| button.0 == child)
+                .unwrap()
+                .0;
+            app.world_mut().trigger(Activate { entity: link });
+            app.update();
+            assert_eq!(app.world().resource::<Inspection>().subject, child);
+            let back = app
+                .world_mut()
+                .query_filtered::<(Entity, &InspectButton), With<HouseholdLink>>()
+                .iter(app.world())
+                .find(|(_, button)| button.0 == Some(Subject::Home))
+                .unwrap()
+                .0;
+            app.world_mut().trigger(Activate { entity: back });
+            app.update();
+            assert_eq!(
+                app.world().resource::<Inspection>().subject,
+                Some(Subject::Home)
+            );
+            // An unestablished outlying farmstead cannot steal selection.
+            activate(&mut app, Some(Subject::Expansion(2)));
+            assert_eq!(
+                app.world().resource::<Inspection>().subject,
+                Some(Subject::Home)
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(app.world().resource::<Settlement>()).unwrap(),
+            before
+        );
+    }
+
     #[test]
     fn focused_ui_cycles_without_mutating_world_and_cannot_leak_clicks_or_buttons() {
         let mut app = app();
