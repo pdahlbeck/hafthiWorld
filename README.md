@@ -852,3 +852,8 @@ Eilikn's **Milk a cow** and Sven's **Go hunting** each queue one additional
 trip for that person, even with household routines off. They finish any
 current trip first. Milking waits for a ready cow and pantry space; hunting
 waits out winter and requires room on the game shelf. A hunt can still fail.
+A settled Fish Preserving specialist has **Preserve one batch** in their bar.
+The order waits for two stored raw fish, one stored salt pouch and the shared
+table. The coastal worker brings those ingredients; only the named specialist
+processes them. It works with routines off and does not start the standing
+salting order or interrupt an earlier batch.

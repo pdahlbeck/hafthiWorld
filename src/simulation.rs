@@ -579,7 +579,11 @@ impl Worker {
         if let Some(fish) = s.fishery.first(FishLocation::PreservedAtTable) {
             return self.coastal_job(s, fish, CoastalTask::ToPickPreserved);
         }
-        if let Some(salt) = s.fishery.salting_salt(&s.barter.salt) {
+        if let Some(salt) = s
+            .fishery
+            .salting_salt_for(&s.barter.salt, s.expansion.pending_salting().is_some())
+        {
+            s.expansion.stage_salting_order();
             return self.coastal_job(s, salt, CoastalTask::ToBrineStore);
         }
         false

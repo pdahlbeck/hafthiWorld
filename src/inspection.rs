@@ -36,9 +36,10 @@ enum ResidentAction {
     FeedHens,
     MilkCow,
     Hunt,
+    PreserveFish,
 }
 impl ResidentAction {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -51,6 +52,7 @@ impl ResidentAction {
         Self::FeedHens,
         Self::MilkCow,
         Self::Hunt,
+        Self::PreserveFish,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -66,6 +68,7 @@ impl ResidentAction {
             Self::FeedHens => "Feed hens",
             Self::MilkCow => "Milk a cow",
             Self::Hunt => "Go hunting",
+            Self::PreserveFish => "Preserve one batch",
         }
     }
 
@@ -78,6 +81,9 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::PreserveFish {
+            return s.expansion.can_order_preserving(id);
         }
         let Some(w) = worker.filter(|w| w.id == id) else {
             return false;
@@ -139,6 +145,12 @@ impl ResidentAction {
                         "Hunt queued for Sven; waits for hunting season and an empty game shelf."
                     }
                     Self::Hunt => "Sven already has an outing queued.",
+                    Self::PreserveFish if s.expansion.order_preserving(id) => {
+                        "One batch queued for this specialist. The crew must bring two fish and salt."
+                    }
+                    Self::PreserveFish => {
+                        "A specialist already has a batch queued at the shared table."
+                    }
                     _ => return,
                 };
                 return;
@@ -1206,6 +1218,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             "one hunting outing"
         };
         let _ = write!(text, "\nQueued: {when}");
+    }
+    if s.expansion.pending_salting() == Some(id) {
+        text.push_str("\nQueued: preserve one batch");
     }
     if let Some(p) = s.people.get(id) {
         if let Some(deed) = p.deeds.last() {
