@@ -1208,6 +1208,10 @@ mod tests {
         s.household_routine = false;
         s.expansion.families[0].field = Some(Default::default());
         let [grower, partner, child] = s.expansion.member_ids(0);
+        if !s.calendar.can_sow() {
+            s.calendar
+                .advance(crate::calendar::YEAR_SECONDS - f64::from(s.calendar.date().second));
+        }
         assert!(s.expansion.order_own_sowing(grower));
         wait_for(&mut s, |s| {
             s.expansion.families[0].field.as_ref().unwrap().farm.phase == CropPhase::Growing
