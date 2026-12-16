@@ -90,6 +90,29 @@ impl LocalField {
         })
     }
 
+    pub(super) fn queued_work(&self, calendar: &crate::calendar::Calendar) -> Option<&'static str> {
+        if self.named_sowing {
+            return match self.job {
+                Job::Idle | Job::ReturnSeed if calendar.can_sow() => Some("sow own field"),
+                Job::Idle | Job::ReturnSeed => Some("sow when planting season opens"),
+                _ => None,
+            };
+        }
+        if !self.named_harvest {
+            return None;
+        }
+        match (self.farm.phase, self.job) {
+            (CropPhase::Growing, _) if calendar.season() == crate::calendar::Season::Winter => {
+                Some("harvest after winter, when grain ripens")
+            }
+            (CropPhase::Growing, _) => Some("harvest when grain ripens"),
+            (CropPhase::Ripe, Job::Idle) => Some("harvest own field"),
+            (CropPhase::Harvested, Job::Idle) => Some("collect remaining grain"),
+            // Current work is already shown as Now; do not repeat it below.
+            _ => None,
+        }
+    }
+
     pub fn carrying(&self) -> bool {
         matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
     }

@@ -225,6 +225,15 @@ impl Expansion {
             .is_some_and(fields::LocalField::queue_harvest)
     }
 
+    pub(crate) fn queued_field_work(
+        &self,
+        id: u32,
+        calendar: &crate::calendar::Calendar,
+    ) -> Option<&'static str> {
+        let slot = self.resident_grower_slot(id)?;
+        self.families[slot].field.as_ref()?.queued_work(calendar)
+    }
+
     pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
@@ -1296,6 +1305,52 @@ mod tests {
         assert_eq!(s.count(Log::Home(3)), 1);
         assert_eq!(s.count(Log::Home(4)), 0);
         assert!(!s.household_routine);
+    }
+
+    #[test]
+    fn queued_field_status_follows_season_and_crop_for_the_saved_grower_only() {
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        s.expansion.families[0].field = Some(Default::default());
+        let [grower, partner, child] = s.expansion.member_ids(0);
+        let status = |s: &Settlement, id| s.expansion.queued_field_work(id, &s.calendar);
+        s.calendar = Default::default();
+        s.calendar.advance(360.);
+        assert!(s.expansion.order_own_sowing(grower));
+        assert_eq!(status(&s, grower), Some("sow when planting season opens"));
+        for id in [partner, child] {
+            assert_eq!(status(&s, id), None);
+        }
+        let saved = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), saved);
+        assert_eq!(status(&s, grower), Some("sow when planting season opens"));
+        s.calendar.advance(120.);
+        assert_eq!(status(&s, grower), Some("sow own field"));
+        wait_for(&mut s, |s| {
+            s.expansion.families[0].field.as_ref().unwrap().farm.phase
+                == crate::farming::CropPhase::Growing
+        });
+        assert_eq!(status(&s, grower), None);
+
+        assert!(s.expansion.order_own_harvest(grower));
+        assert_eq!(status(&s, grower), Some("harvest when grain ripens"));
+        s.calendar.advance(360.);
+        assert_eq!(
+            status(&s, grower),
+            Some("harvest after winter, when grain ripens")
+        );
+        assert_eq!(status(&s, partner), None);
+        assert_eq!(status(&s, child), None);
+        s.calendar.advance(120.);
+        let field = s.expansion.families[0].field.as_mut().unwrap();
+        field.farm.grow(crate::farming::GROW_SECONDS);
+        assert_eq!(status(&s, grower), Some("harvest own field"));
+        advance(&mut s, 0.125);
+        assert_eq!(status(&s, grower), None);
     }
 
     #[test]

@@ -878,3 +878,6 @@ sack home, saving the first for seed and the rest for the local pantry.
 Both adults on an established outlying farm can take a supply trip. Select
 the adult by name; the selected person goes, not their partner. A household
 handles one trip at a time; the next order waits while the named adult is busy.
+The grower's bar shows queued field work separately from current activity:
+sowing waits for planting season; harvesting waits for ripe grain, which
+stops growing in winter. The queue is still visible after loading a save.
