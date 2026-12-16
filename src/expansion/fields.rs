@@ -413,7 +413,7 @@ fn sync(s: Res<Settlement>, mut query: Query<(&FieldVisual, &mut Transform, &mut
             Part::Sack(i) => match farm.grain[i] {
                 GrainLocation::Ground => Some((grain_at(slot, i), 0.13)),
                 GrainLocation::Carried => Some((held, 0.88)),
-                GrainLocation::Home(id) => Some((pantry_position(id, 1), 0.19)),
+                GrainLocation::Home(id) => Some((pantry_position(id, i), 0.19)),
                 _ => None,
             },
         };

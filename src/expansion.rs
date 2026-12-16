@@ -1226,6 +1226,7 @@ mod tests {
             advance_needs(&mut s, 0.125, 0.);
             advance(&mut s, 0.125);
             assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+            assert!(valid_supplies(&s));
             let field = s.expansion.families[0].field.as_ref().unwrap();
             let at = field.farm.grain.iter().position(|g| *g == G::Carried);
             if let Some(i) = at
