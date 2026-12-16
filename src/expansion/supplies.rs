@@ -291,9 +291,13 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
     let owned = |id| id < 3 || stores(&s.expansion, id).is_some();
     for (slot, f) in s.expansion.families.iter().enumerate() {
         let id = super::id_for(slot);
-        if crate::homestead::delivered_food(s, id)
-            + f.field.as_ref().map_or(0, |field| field.food(id))
-            > FOOD_TARGET
+        // The shared supply job has a one-portion target. Owned grain
+        // does not occupy that delivery slot: a local crop can bring home
+        // its three food sacks (the fourth is reserved as next seed).
+        if crate::homestead::delivered_food(s, id) > FOOD_TARGET
+            || f.field
+                .as_ref()
+                .is_some_and(|field| field.food(id) >= crate::farming::GRAIN_UNITS)
             || s.count(LogLocation::Home(id)) > WOOD_TARGET
         {
             return false;

@@ -40,9 +40,10 @@ enum ResidentAction {
     Hunt,
     PreserveFish,
     SowOwnField,
+    ReapOwnField,
 }
 impl ResidentAction {
-    const ALL: [Self; 14] = [
+    const ALL: [Self; 15] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -57,6 +58,7 @@ impl ResidentAction {
         Self::Hunt,
         Self::PreserveFish,
         Self::SowOwnField,
+        Self::ReapOwnField,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -74,6 +76,7 @@ impl ResidentAction {
             Self::Hunt => "Go hunting",
             Self::PreserveFish => "Preserve one batch",
             Self::SowOwnField => "Sow own field",
+            Self::ReapOwnField => "Harvest own field",
         }
     }
 
@@ -90,7 +93,7 @@ impl ResidentAction {
         if self == Self::PreserveFish {
             return s.expansion.can_order_preserving(id);
         }
-        if self == Self::SowOwnField {
+        if matches!(self, Self::SowOwnField | Self::ReapOwnField) {
             return s.expansion.can_order_own_sowing(id);
         }
         if matches!(self, Self::BringFood | Self::BringFuel) && s.expansion.can_order_supplies(id) {
@@ -168,6 +171,12 @@ impl ResidentAction {
                         "Hunt queued for Sven; waits for hunting season and an empty game shelf."
                     }
                     Self::Hunt => "Sven already has an outing queued.",
+                    Self::ReapOwnField if s.expansion.order_own_harvest(id) => {
+                        "Harvest queued for this resident. They wait for ripeness and carry the grain home."
+                    }
+                    Self::ReapOwnField => {
+                        "The field needs a crop that is not already ordered or cut."
+                    }
                     Self::SowOwnField if s.expansion.order_own_sowing(id) => {
                         "Sowing queued for this resident. They will carry their own seed in spring or summer."
                     }
