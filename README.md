@@ -872,3 +872,6 @@ waits until after the sheep. An established outlying farm's lead resident can
 also **Bring food** or **Bring firewood** without F8. One trip waits for room
 and real shared surplus without consuming reserved seed or building timber.
 Selecting a different supply replaces the waiting trip, not cargo already moving.
+**Harvest own field** queues one existing crop for its grower, even with F8
+off. The grower waits until the crop is ripe, harvests it, and carries each
+sack home, saving the first for seed and the rest for the local pantry.

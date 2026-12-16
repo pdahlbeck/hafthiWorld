@@ -214,6 +214,12 @@ impl Expansion {
             .is_some_and(fields::LocalField::queue_sowing)
     }
 
+    pub(crate) fn order_own_harvest(&mut self, id: u32) -> bool {
+        self.resident_grower_slot(id)
+            .and_then(|slot| self.families[slot].field.as_mut())
+            .is_some_and(fields::LocalField::queue_harvest)
+    }
+
     pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
@@ -1187,6 +1193,62 @@ mod tests {
         assert_eq!(s.count(Log::Home(3)), 1);
         assert_eq!(s.count(Log::Home(4)), 0);
         assert!(!s.household_routine);
+    }
+
+    #[test]
+    fn named_harvest_delivers_seed_and_all_local_sacks_without_routines() {
+        use crate::{
+            farming::{CropPhase, GrainLocation as G, SeedLocation},
+            people::DeedKind,
+        };
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        s.expansion.families[0].field = Some(Default::default());
+        let [grower, partner, child] = s.expansion.member_ids(0);
+        assert!(s.expansion.order_own_sowing(grower));
+        wait_for(&mut s, |s| {
+            s.expansion.families[0].field.as_ref().unwrap().farm.phase == CropPhase::Growing
+        });
+        assert!(!s.expansion.order_own_harvest(partner));
+        assert!(!s.expansion.order_own_harvest(child));
+        assert!(s.expansion.order_own_harvest(grower));
+        assert!(!s.expansion.order_own_harvest(grower));
+        let shared = s.farm.grain;
+        let mut carried = [false; crate::farming::GRAIN_UNITS];
+        for _ in 0..1800 {
+            advance_needs(&mut s, 0.125, 0.);
+            advance(&mut s, 0.125);
+            assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
+            let field = s.expansion.families[0].field.as_ref().unwrap();
+            let at = field.farm.grain.iter().position(|g| *g == G::Carried);
+            if let Some(i) = at
+                && !std::mem::replace(&mut carried[i], true)
+            {
+                let snapshot = serde_json::to_string(&s).unwrap();
+                s = serde_json::from_str(&snapshot).unwrap();
+                assert_eq!(serde_json::to_string(&s).unwrap(), snapshot);
+            }
+        }
+        let farm = &s.expansion.families[0].field.as_ref().unwrap().farm;
+        assert!(carried.into_iter().all(|seen| seen));
+        assert_eq!(farm.harvests, 1);
+        assert_eq!(farm.seeds, SeedLocation::Stored);
+        assert_eq!(farm.count(G::SavedSeed), 1);
+        assert_eq!(farm.count(G::Home(3)) + farm.count(G::Consumed(3)), 3);
+        assert_eq!(s.farm.grain, shared);
+        assert_eq!(
+            s.people
+                .get(grower)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::ReapedOwnField)
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -44,6 +44,8 @@ pub struct LocalField {
     elapsed: f64,
     #[serde(default, skip_serializing_if = "is_false")]
     named_sowing: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    named_harvest: bool,
 }
 
 impl LocalField {
@@ -59,6 +61,21 @@ impl LocalField {
         }
         self.named_sowing = true;
         true
+    }
+
+    pub(super) fn queue_harvest(&mut self) -> bool {
+        if self.named_harvest || !matches!(self.farm.phase, CropPhase::Growing | CropPhase::Ripe) {
+            return false;
+        }
+        self.named_harvest = true;
+        true
+    }
+
+    fn next_ground_grain(&self) -> Option<usize> {
+        self.farm
+            .grain
+            .iter()
+            .position(|g| *g == GrainLocation::Ground)
     }
 
     pub fn activity(&self) -> Option<&'static str> {
@@ -94,6 +111,14 @@ impl LocalField {
         if self.job == Job::Idle {
             if self.named_sowing && s.calendar.can_sow() {
                 self.job = Job::FetchSeed;
+            } else if self.named_harvest {
+                self.job = match self.farm.phase {
+                    CropPhase::Ripe => Job::Reap,
+                    CropPhase::Harvested => {
+                        Job::PickUp(self.next_ground_grain().expect("pending crop sacks"))
+                    }
+                    _ => return false,
+                };
             } else if !s.household_routine || self.named_sowing {
                 return false;
             } else if let Some(i) = self
@@ -164,6 +189,13 @@ impl LocalField {
             Job::Sow => Job::ReturnSeed,
             Job::Reap => {
                 assert!(self.farm.request_reap() && self.farm.reap());
+                if self.named_harvest {
+                    s.people.record(
+                        grower,
+                        s.calendar.date(),
+                        crate::people::DeedKind::ReapedOwnField,
+                    );
+                }
                 Job::Idle
             }
             Job::PickUp(i) => {
@@ -177,6 +209,9 @@ impl LocalField {
                 } else {
                     self.farm.grain[i] = GrainLocation::Home(home);
                 }
+                if self.next_ground_grain().is_none() {
+                    self.named_harvest = false;
+                }
                 Job::Idle
             }
             Job::Idle => unreachable!(),
@@ -186,9 +221,17 @@ impl LocalField {
 
     pub fn valid(&self, home: u32) -> bool {
         let f = &self.farm;
-        (!self.named_sowing
-            || ((matches!(self.job, Job::Idle | Job::FetchSeed) && self.seed_ready())
-                || matches!(self.job, Job::Sow | Job::ReturnSeed)))
+        (!self.named_harvest
+            || match f.phase {
+                CropPhase::Growing | CropPhase::Ripe => true,
+                CropPhase::Harvested => {
+                    self.next_ground_grain().is_some() || matches!(self.job, Job::Haul(_))
+                }
+                _ => false,
+            })
+            && (!self.named_sowing
+                || ((matches!(self.job, Job::Idle | Job::FetchSeed) && self.seed_ready())
+                    || matches!(self.job, Job::Sow | Job::ReturnSeed)))
             && (0.0..HANDLING).contains(&self.elapsed)
             && (self.job != Job::Idle || self.elapsed == 0.0)
             && (0.0..=crate::farming::GROW_SECONDS).contains(&f.growth)

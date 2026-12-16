@@ -12,6 +12,7 @@ pub enum DeedKind {
     DeliveredSalt,
     PreservedFishBatch,
     SowedOwnField,
+    ReapedOwnField,
     BuiltTradeShelf,
     LoadedWoolBundle,
 }
@@ -21,6 +22,7 @@ impl DeedKind {
             Self::FinishedSecondFarmstead => "Finished farmstead 2",
             Self::FinishedOwnFarmstead => "Finished building the family farmstead",
             Self::DeliveredSalt => "Delivered traded salt",
+            Self::ReapedOwnField => "Reaped the family field",
             Self::SowedOwnField => "Sowed the family field",
             Self::PreservedFishBatch => "Preserved a batch of fish",
             Self::BuiltTradeShelf => "Built the shared shelf at the trade booth",
