@@ -1213,6 +1213,7 @@ mod tests {
         wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
         s.household_routine = false;
         assert!(!s.expansion.can_order_supplies(child));
+        advance(&mut s, 0.125); // Initialize the settled head pose before comparing it.
         let at = pose(&s, head).unwrap().position;
         assert!(s.expansion.order_supplies(partner, SupplyOrder::Firewood));
         assert!(!s.expansion.order_supplies(partner, SupplyOrder::Firewood));
@@ -1231,6 +1232,7 @@ mod tests {
             fuel_carrier(&s.expansion, log).unwrap().0,
             pose(&s, partner).unwrap().position
         );
+        assert!(valid_supplies(&s));
         let snap = serde_json::to_string(&s).unwrap();
         s = serde_json::from_str(&snap).unwrap();
         assert_eq!(serde_json::to_string(&s).unwrap(), snap);
