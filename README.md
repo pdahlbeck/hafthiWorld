@@ -875,3 +875,6 @@ Selecting a different supply replaces the waiting trip, not cargo already moving
 **Harvest own field** queues one existing crop for its grower, even with F8
 off. The grower waits until the crop is ripe, harvests it, and carries each
 sack home, saving the first for seed and the rest for the local pantry.
+Both adults on an established outlying farm can take a supply trip. Select
+the adult by name; the selected person goes, not their partner. A household
+handles one trip at a time; the next order waits while the named adult is busy.

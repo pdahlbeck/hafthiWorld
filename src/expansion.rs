@@ -182,25 +182,30 @@ impl Expansion {
         self.skill_seed = Some(seed);
     }
 
-    fn resident_grower_slot(&self, id: u32) -> Option<usize> {
+    fn resident_adult_slot(&self, id: u32) -> Option<(usize, usize)> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
-        (offset == 0 && self.member_ids(slot)[0] == id && family.phase == Phase::Settled)
-            .then_some(slot)
+        (offset < 2 && self.member_ids(slot)[offset] == id && family.phase == Phase::Settled)
+            .then_some((slot, offset))
+    }
+
+    fn resident_grower_slot(&self, id: u32) -> Option<usize> {
+        self.resident_adult_slot(id)
+            .and_then(|(slot, offset)| (offset == 0).then_some(slot))
     }
 
     pub(crate) fn can_order_supplies(&self, id: u32) -> bool {
-        self.resident_grower_slot(id).is_some()
+        self.resident_adult_slot(id).is_some()
     }
 
     pub(crate) fn order_supplies(&mut self, id: u32, order: supplies::SupplyOrder) -> bool {
-        let Some(slot) = self.resident_grower_slot(id) else {
+        let Some((slot, offset)) = self.resident_adult_slot(id) else {
             return false;
         };
         self.families[slot]
             .supplies
             .get_or_insert_with(|| Supplies::new(id_for(slot)))
-            .queue(order)
+            .queue(order, offset == 1)
     }
 
     pub(crate) fn can_order_own_sowing(&self, id: u32) -> bool {
@@ -384,8 +389,15 @@ impl Expansion {
                     }
                 }
                 Phase::Settled => {
-                    f.yard.advance(seconds);
-                    if salter == Some(candidate(slot, self.declined & (1 << slot) != 0).0[0]) {
+                    if f.supplies
+                        .as_ref()
+                        .is_none_or(|supply| !supply.partner_away())
+                    {
+                        f.yard.advance(seconds);
+                    }
+                    let [grower, partner, _] = candidate(slot, self.declined & (1 << slot) != 0).0;
+                    let partner_available = salter != Some(partner);
+                    if salter == Some(grower) {
                         // Sowing, hauling and salting cannot use the same person.
                         continue;
                     }
@@ -395,9 +407,9 @@ impl Expansion {
                     }
                     let own_food = f.field.as_ref().map_or(0, |field| field.food(home_id));
                     let field_on_job = if let Some(mut field) = f.field.take() {
-                        let grower = candidate(slot, self.declined & (1 << slot) != 0).0[0];
                         let working = supplies.idle()
-                            && (field.activity().is_some() || !supplies.ready_manual(s, own_food))
+                            && (field.activity().is_some()
+                                || !supplies.ready_manual(s, own_food, partner_available))
                             && field.work(f, slot, seconds, s, grower, &obstacle);
                         f.field = Some(field);
                         working
@@ -413,6 +425,7 @@ impl Expansion {
                             &obstacle,
                             food_turn == Some(slot),
                             own_food,
+                            partner_available.then_some(partner),
                         );
                     }
                     f.supplies = Some(supplies);
@@ -533,30 +546,48 @@ impl Family {
         seconds: f64,
         blocked: &impl Fn(Vec2) -> bool,
     ) -> bool {
-        if self.route.is_none() {
-            self.route = Route::plan_avoiding(self.position, destination, blocked);
-        }
-        let Some(route) = &mut self.route else {
-            return false;
-        };
-        let mut budget = SPEED * seconds as f32;
-        while let Some(goal) = route.next() {
-            let delta = goal - self.position;
-            let distance = delta.length();
-            if distance > 0.0001 {
-                self.facing = delta.x.atan2(delta.y);
-            }
-            if distance > budget {
-                self.position += delta.normalize_or_zero() * budget;
-                return false;
-            }
-            self.position = goal;
-            budget -= distance;
-            route.arrive();
-        }
-        self.route = None;
-        true
+        walk_actor(
+            &mut self.position,
+            &mut self.facing,
+            &mut self.route,
+            destination,
+            seconds,
+            blocked,
+        )
     }
+}
+
+fn walk_actor(
+    position: &mut Vec2,
+    facing: &mut f32,
+    route_slot: &mut Option<Route>,
+    destination: Vec2,
+    seconds: f64,
+    blocked: &impl Fn(Vec2) -> bool,
+) -> bool {
+    if route_slot.is_none() {
+        *route_slot = Route::plan_avoiding(*position, destination, blocked);
+    }
+    let Some(route) = route_slot.as_mut() else {
+        return false;
+    };
+    let mut budget = SPEED * seconds as f32;
+    while let Some(goal) = route.next() {
+        let delta = goal - *position;
+        let distance = delta.length();
+        if distance > 0.0001 {
+            *facing = delta.x.atan2(delta.y);
+        }
+        if distance > budget {
+            *position += delta.normalize_or_zero() * budget;
+            return false;
+        }
+        *position = goal;
+        budget -= distance;
+        route.arrive();
+    }
+    *route_slot = None;
+    true
 }
 
 pub fn decline_request(s: &mut Settlement) -> &'static str {
@@ -658,21 +689,30 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 
 pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
     member(id).is_some_and(|(slot, offset)| {
-        offset == 0
-            && expansion.member_ids(slot)[0] == id
+        expansion.member_ids(slot)[offset] == id
             && expansion.families.get(slot).is_some_and(|f| {
-                f.cargo.is_some()
-                    || matches!(
-                        f.supplies.as_ref().and_then(|s| s.cargo()),
-                        Some(Cargo::Wood(_))
-                    )
+                (offset == 0 && f.cargo.is_some())
+                    || f.supplies.as_ref().is_some_and(|s| {
+                        s.carrier_offset() == offset && matches!(s.cargo(), Some(Cargo::Wood(_)))
+                    })
             })
     })
 }
 
-pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32)> {
+const PARTNER_SCALE: f32 = 0.72;
+
+pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32, f32)> {
     expansion.families.iter().find_map(|f| {
-        (f.supplies.as_ref()?.cargo() == Some(Cargo::Wood(log))).then_some((f.position, f.facing))
+        let supply = f.supplies.as_ref()?;
+        (supply.cargo() == Some(Cargo::Wood(log))).then(|| {
+            let (at, yaw) = supply.actor_at(f);
+            let scale = if supply.partner_away() {
+                PARTNER_SCALE
+            } else {
+                1.0
+            };
+            (at, yaw, scale)
+        })
     })
 }
 
@@ -686,6 +726,11 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
         return Some(pose);
     }
     if f.phase == Phase::Settled {
+        if offset == 1
+            && let Some(pose) = f.supplies.as_ref().and_then(Supplies::partner_pose)
+        {
+            return Some(pose);
+        }
         if offset == 0
             && let Some(supply) = &f.supplies
         {
@@ -703,7 +748,13 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
                     .field
                     .as_ref()
                     .and_then(fields::LocalField::activity)
-                    .unwrap_or_else(|| supply.activity()),
+                    .unwrap_or_else(|| {
+                        if supply.partner_away() {
+                            "Tending their own farmstead"
+                        } else {
+                            supply.activity()
+                        }
+                    }),
             });
         }
         let mut pose = f.yard.pose(offset);
@@ -1153,6 +1204,56 @@ mod tests {
     }
 
     #[test]
+    fn partner_takes_their_own_named_supply_trip_and_keeps_cargo_on_resume() {
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [head, partner, child] = s.expansion.member_ids(0);
+        assert!(!s.expansion.can_order_supplies(partner));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        assert!(!s.expansion.can_order_supplies(child));
+        let at = pose(&s, head).unwrap().position;
+        assert!(s.expansion.order_supplies(partner, SupplyOrder::Firewood));
+        assert!(!s.expansion.order_supplies(partner, SupplyOrder::Firewood));
+        wait_for(&mut s, |s| carries_log(&s.expansion, partner));
+        assert!(!carries_log(&s.expansion, head));
+        assert_eq!(pose(&s, head).unwrap().position, at);
+        assert_eq!(
+            pose(&s, partner).unwrap().activity,
+            "Carrying firewood to the home rack"
+        );
+        let log = match cargo(&s.expansion).next().unwrap() {
+            Cargo::Wood(i) => i,
+            _ => panic!("wrong cargo"),
+        };
+        assert_eq!(
+            fuel_carrier(&s.expansion, log).unwrap().0,
+            pose(&s, partner).unwrap().position
+        );
+        let snap = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&snap).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), snap);
+        wait_for(&mut s, |s| {
+            s.expansion.families[0].supplies.as_ref().unwrap().idle()
+        });
+        assert_eq!(s.logs[log], LogLocation::Home(3));
+        assert_eq!(s.count(LogLocation::Home(3)), 1);
+        assert_eq!(pose(&s, head).unwrap().position, at);
+        let delivered = |id| {
+            s.people
+                .get(id)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == crate::people::DeedKind::BroughtHomeSupplies)
+                .count()
+        };
+        assert_eq!(delivered(partner), 1);
+        assert_eq!(delivered(head), 0);
+    }
+
+    #[test]
     fn named_migrant_supply_trip_waits_for_real_surplus_with_routines_off() {
         let (mut s, _) = test_village();
         wait_for(&mut s, |s| s.expansion.ready() == Some(0));
@@ -1163,7 +1264,7 @@ mod tests {
         s.household_routine = false;
 
         assert!(!s.expansion.order_supplies(child, SupplyOrder::Firewood));
-        assert!(!s.expansion.order_supplies(partner, SupplyOrder::Firewood));
+        assert!(s.expansion.can_order_supplies(partner));
         assert!(s.expansion.order_supplies(worker, SupplyOrder::Food));
         assert!(!s.expansion.order_supplies(worker, SupplyOrder::Food));
         for _ in 0..160 {

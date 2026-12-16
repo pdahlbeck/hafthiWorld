@@ -185,7 +185,14 @@ impl Expansion {
             && self.salter.as_ref().is_none_or(|j| {
                 member(j.id).is_some_and(|(slot, offset)| {
                     self.families.get(slot).is_some_and(|f| {
-                        f.phase == Phase::Settled && (offset != 0 || f.free_for_salting())
+                        f.phase == Phase::Settled
+                            && if offset == 0 {
+                                f.free_for_salting()
+                            } else {
+                                f.supplies
+                                    .as_ref()
+                                    .is_none_or(|supply| !supply.partner_away())
+                            }
                     })
                 }) && self.skill_of(j.id) == Some(Skill::FishPreserving)
                     && crate::world::walkable(j.position)
@@ -211,7 +218,12 @@ fn start(s: &mut Settlement, id: u32, named: bool) -> bool {
     let (slot, offset) = member(id).expect("known settled specialist");
     let expansion = &s.expansion;
     let f = &expansion.families[slot];
-    if offset == 0 && !f.free_for_salting() {
+    if (offset == 0 && !f.free_for_salting())
+        || (offset == 1
+            && f.supplies
+                .as_ref()
+                .is_some_and(|supply| supply.partner_away()))
+    {
         return false;
     }
     let at = if offset == 0 {

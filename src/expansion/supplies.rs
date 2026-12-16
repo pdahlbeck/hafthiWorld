@@ -1,5 +1,5 @@
 //! Settlement logistics for the people who actually live at the migrant farmsteads.
-use super::{Expansion, Family, Phase, door};
+use super::{Expansion, Family, Phase, door, walk_actor};
 use crate::{
     farming::GrainLocation,
     fishing::FishLocation,
@@ -29,12 +29,25 @@ enum Leg {
     FetchingWood,
     Delivering(Cargo),
     ReturningEmpty,
+    ReturningToYard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum SupplyOrder {
     Food,
     Firewood,
+}
+
+fn is_false(x: &bool) -> bool {
+    !*x
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PartnerTrip {
+    #[serde(with = "crate::session::vector")]
+    position: Vec2,
+    facing: f32,
+    route: Option<crate::woodland::Route>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,6 +57,10 @@ pub struct Supplies {
     handling: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     manual: Option<SupplyOrder>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    manual_partner: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    partner: Option<PartnerTrip>,
 }
 
 impl Supplies {
@@ -53,20 +70,29 @@ impl Supplies {
             leg: Leg::Home,
             handling: 0.,
             manual: None,
+            manual_partner: false,
+            partner: None,
         }
     }
 
-    pub(super) fn queue(&mut self, order: SupplyOrder) -> bool {
-        if self.manual == Some(order) {
+    pub(super) fn queue(&mut self, order: SupplyOrder, partner: bool) -> bool {
+        if self.manual == Some(order) && self.manual_partner == partner {
             return false;
         }
         self.manual = Some(order);
+        self.manual_partner = partner;
         true
     }
 
-    pub(super) fn ready_manual(&self, s: &Settlement, own_food: usize) -> bool {
+    pub(super) fn ready_manual(
+        &self,
+        s: &Settlement,
+        own_food: usize,
+        partner_available: bool,
+    ) -> bool {
         let home = self.household.id;
         self.idle()
+            && (!self.manual_partner || partner_available)
             && match self.manual {
                 Some(SupplyOrder::Food) => {
                     crate::homestead::delivered_food(s, home) + own_food < FOOD_TARGET
@@ -83,6 +109,60 @@ impl Supplies {
         self.leg == Leg::Home
     }
 
+    pub(super) fn partner_away(&self) -> bool {
+        self.partner.is_some()
+    }
+
+    pub(super) fn carrier_offset(&self) -> usize {
+        usize::from(self.partner_away())
+    }
+
+    pub(super) fn actor_at(&self, family: &Family) -> (Vec2, f32) {
+        self.partner
+            .as_ref()
+            .map_or((family.position, family.facing), |p| (p.position, p.facing))
+    }
+
+    fn walk_to(
+        &mut self,
+        family: &mut Family,
+        to: Vec2,
+        dt: f64,
+        blocked: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        if let Some(p) = &mut self.partner {
+            walk_actor(
+                &mut p.position,
+                &mut p.facing,
+                &mut p.route,
+                to,
+                dt,
+                blocked,
+            )
+        } else {
+            family.walk_to(to, dt, blocked)
+        }
+    }
+
+    fn yard_position(family: &Family, slot: usize) -> Vec2 {
+        family.yard.pose(1).position + door(slot) - crate::homestead::DOOR
+    }
+
+    pub(super) fn partner_pose(&self) -> Option<crate::settlers::Pose> {
+        let p = self.partner.as_ref()?;
+        Some(crate::settlers::Pose {
+            position: p.position,
+            yaw: p.facing,
+            scale: super::PARTNER_SCALE,
+            stride: if p.route.is_some() {
+                (p.position.x * 7. + p.position.y * 5.).sin() * 0.35
+            } else {
+                0.
+            },
+            activity: self.activity(),
+        })
+    }
+
     pub(super) fn activity(&self) -> &'static str {
         match self.leg {
             Leg::Home => "Tending their own farmstead",
@@ -92,6 +172,7 @@ impl Supplies {
             Leg::Delivering(Cargo::Fish(_)) => "Carrying preserved fish to the home pantry",
             Leg::Delivering(Cargo::Wood(_)) => "Carrying firewood to the home rack",
             Leg::ReturningEmpty => "Returning home without supplies",
+            Leg::ReturningToYard => "Walking back to the yard",
         }
     }
 
@@ -143,11 +224,20 @@ impl Supplies {
         blocked: &impl Fn(Vec2) -> bool,
         food_turn: bool,
         own_food: usize,
+        available_partner: Option<u32>,
     ) {
         let id = self.household.id;
         match self.leg {
             Leg::Home => {
-                if self.ready_manual(s, own_food) {
+                if self.ready_manual(s, own_food, available_partner.is_some()) {
+                    if self.manual_partner {
+                        let position = Self::yard_position(family, slot);
+                        self.partner = Some(PartnerTrip {
+                            position,
+                            facing: family.yard.pose(1).yaw,
+                            route: None,
+                        });
+                    }
                     self.leg = match self.manual.expect("ready manual order") {
                         SupplyOrder::Food => Leg::FetchingFood,
                         SupplyOrder::Firewood => Leg::FetchingWood,
@@ -166,7 +256,9 @@ impl Supplies {
                 }
             }
             Leg::FetchingFood | Leg::FetchingWood => {
-                if family.position != STOCKPILE && !family.walk_to(STOCKPILE, dt, blocked) {
+                if self.actor_at(family).0 != STOCKPILE
+                    && !self.walk_to(family, STOCKPILE, dt, blocked)
+                {
                     return;
                 }
                 self.handling += dt;
@@ -188,6 +280,7 @@ impl Supplies {
                     None => {}
                 }
                 if cargo.is_some()
+                    && self.manual_partner == self.partner_away()
                     && self.manual.is_some_and(|order| {
                         matches!(
                             (order, self.leg),
@@ -197,11 +290,12 @@ impl Supplies {
                     })
                 {
                     self.manual = None;
+                    self.manual_partner = false;
                 }
                 self.leg = cargo.map_or(Leg::ReturningEmpty, Leg::Delivering);
             }
             Leg::Delivering(cargo) => {
-                if !family.walk_to(door(slot), dt, blocked) {
+                if !self.walk_to(family, door(slot), dt, blocked) {
                     return;
                 }
                 match cargo {
@@ -209,11 +303,28 @@ impl Supplies {
                     Cargo::Fish(i) => s.fishery.fish[i] = FishLocation::Home(id),
                     Cargo::Wood(i) => s.place_log(i, LogLocation::Home(id)),
                 }
-                self.leg = Leg::Home;
+                self.leg = if self.partner_away() {
+                    if let Some(partner) = available_partner {
+                        s.people.record(
+                            partner,
+                            s.calendar.date(),
+                            crate::people::DeedKind::BroughtHomeSupplies,
+                        );
+                    }
+                    Leg::ReturningToYard
+                } else {
+                    Leg::Home
+                };
             }
-            Leg::ReturningEmpty => {
-                if family.walk_to(door(slot), dt, blocked) {
+            Leg::ReturningEmpty | Leg::ReturningToYard => {
+                let to = if self.partner_away() {
+                    Self::yard_position(family, slot)
+                } else {
+                    door(slot)
+                };
+                if self.walk_to(family, to, dt, blocked) {
                     self.leg = Leg::Home;
+                    self.partner = None;
                 }
             }
         }
@@ -221,7 +332,15 @@ impl Supplies {
 
     pub(super) fn valid(&self, id: u32) -> bool {
         let home = &self.household;
-        home.id == id
+        (!self.manual_partner || self.manual.is_some())
+            && (self.leg != Leg::ReturningToYard || self.partner_away())
+            && self.partner.as_ref().is_none_or(|p| {
+                !self.idle()
+                    && p.facing.is_finite()
+                    && crate::world::walkable(p.position)
+                    && p.route.as_ref().is_none_or(crate::woodland::Route::valid)
+            })
+            && home.id == id
             && !home.supply_ordered
             && !home.hearth.ordered
             && home.eggs_used == 0
@@ -322,14 +441,15 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
     super::member(id).is_some_and(|(slot, offset)| {
-        offset == 0
+        expansion.member_ids(slot)[offset] == id
             && expansion.families.get(slot).is_some_and(|f| {
                 f.supplies
                     .as_ref()
-                    .is_some_and(|supply| supply.cargo().is_some())
-                    || f.field
-                        .as_ref()
-                        .is_some_and(super::fields::LocalField::carrying)
+                    .is_some_and(|s| s.carrier_offset() == offset && s.cargo().is_some())
+                    || (offset == 0
+                        && f.field
+                            .as_ref()
+                            .is_some_and(super::fields::LocalField::carrying))
             })
     })
 }

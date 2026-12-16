@@ -503,8 +503,15 @@ fn sync_logs(
                     )
                 })
                 .or_else(|| {
-                    crate::expansion::fuel_carrier(&settlement.expansion, log.0)
-                        .map(|(p, yaw)| on_shoulder(p, yaw))
+                    crate::expansion::fuel_carrier(&settlement.expansion, log.0).map(
+                        |(p, yaw, scale)| {
+                            let ground = Vec3::new(p.x, crate::landscape::height(p), p.y);
+                            let mut transform = on_shoulder(p, yaw);
+                            transform.translation =
+                                ground + (transform.translation - ground) * scale;
+                            transform
+                        },
+                    )
                 }),
             LogLocation::ExpansionCargo(home_id) => {
                 let slot = crate::expansion::slot_for(home_id).expect("known migrant farmstead");
