@@ -51,6 +51,20 @@ pub(crate) struct WorkerVisual(pub(crate) u32);
 pub(crate) struct AxeVisual;
 #[derive(Component)]
 struct LogVisual(usize);
+// Keep the pile beside the shared task anchor: workers still pick up at the
+// same point, on a clear apron instead of inside a shoulder-high wall of logs.
+const TIMBER_RACK: Vec2 = Vec2::new(STOCKPILE.x + 1.30, STOCKPILE.y);
+const RACK_ROW: usize = 6;
+fn stored_log_position(slot: usize) -> Vec3 {
+    let z = (slot % RACK_ROW) as f32 * 0.268 - 0.67;
+    let layer = (slot / RACK_ROW) as f32;
+    Vec3::new(
+        TIMBER_RACK.x,
+        crate::landscape::height(TIMBER_RACK) + 0.18 + layer * 0.248,
+        TIMBER_RACK.y + z,
+    )
+}
+
 #[derive(Resource)]
 struct LogRender {
     mesh: Handle<Mesh>,
@@ -206,6 +220,15 @@ fn setup(
             Transform::from_xyz(p.x, 0.23, p.y),
         ));
     }
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::softened_box(Vec3::new(0.98, 0.08, 1.68), 0.02))),
+        MeshMaterial3d(stone),
+        Transform::from_xyz(
+            TIMBER_RACK.x,
+            crate::landscape::height(TIMBER_RACK) + 0.02,
+            TIMBER_RACK.y,
+        ),
+    ));
     let parts = [
         (Vec3::new(-0.58, 0.85, 0.0), Vec3::new(0.15, 1.2, 0.15)),
         (Vec3::new(0.58, 0.85, 0.0), Vec3::new(0.15, 1.2, 0.15)),
@@ -538,16 +561,18 @@ fn sync_logs(
                 Vec3::new(p.x, crate::landscape::height(p) + 0.18, p.y)
             }
             LogLocation::Stored | LogLocation::ExpansionReserved(_) => {
-                let slot = settlement.forestry.slots[log.0];
-                Vec3::new(
-                    STOCKPILE.x + (slot % 3) as f32 * 0.4 - 0.4,
-                    0.43 + (slot / 3) as f32 * 0.23,
-                    STOCKPILE.y,
-                )
+                stored_log_position(settlement.forestry.slots[log.0])
             }
             _ => Vec3::ZERO,
         };
-        t.rotation = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        t.rotation = if matches!(
+            state,
+            LogLocation::Stored | LogLocation::ExpansionReserved(_)
+        ) {
+            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2)
+        } else {
+            Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+        };
     }
 }
 fn sync_trees(
@@ -825,6 +850,24 @@ fn hud(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn full_timber_rack_leaves_room_at_the_existing_pickup_point() {
+        let feet = STOCKPILE;
+        let half_log = crate::motion::LOG_LENGTH / 2.;
+        let positions: Vec<_> = (0..crate::forestry::LIVE_LOG_LIMIT)
+            .map(stored_log_position)
+            .collect();
+        for (i, p) in positions.iter().enumerate() {
+            assert!(p.x - half_log >= feet.x + 0.8);
+            assert!(p.y + crate::motion::LOG_RADIUS - crate::landscape::height(TIMBER_RACK) < 1.1);
+            assert!(
+                positions[..i]
+                    .iter()
+                    .all(|other| p.distance(*other) > 2. * crate::motion::LOG_RADIUS)
+            );
+        }
+    }
+
     use super::*;
     fn crew_app() -> App {
         use bevy::time::TimeUpdateStrategy;

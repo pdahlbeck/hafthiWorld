@@ -39,11 +39,15 @@ struct ModelReady;
 struct Activated;
 #[derive(Component)]
 pub(crate) struct StaticHuman(pub u32);
+/// Foot-origin actor driven by an existing settlement pose, not a second Worker.
+#[derive(Component)]
+pub(crate) struct YardHuman(pub u32);
 #[derive(Component, Clone)]
 struct Character {
     actor: Entity,
     owner: Option<u32>,
     seed: u32,
+    yard: Option<u32>,
     legs: [Option<[Entity; 3]>; 2],
     arms: [Option<[Entity; 3]>; 2],
 }
@@ -112,12 +116,18 @@ fn spawn_models(
     server: Res<AssetServer>,
     workers: Query<(Entity, &WorkerVisual), Without<Requested>>,
     visitors: Query<Entity, (With<StaticHuman>, Without<Requested>)>,
+    yard: Query<(Entity, &YardHuman), Without<Requested>>,
+    settlement: Res<Settlement>,
 ) {
-    for entity in workers
+    for (entity, floor) in workers
         .iter()
         .filter(|(_, w)| matches!(w.0, 1..=3))
-        .map(|(e, _)| e)
-        .chain(visitors.iter())
+        .map(|(e, _)| (e, -motion::WORKER_ROOT_HEIGHT))
+        .chain(visitors.iter().map(|e| (e, -motion::WORKER_ROOT_HEIGHT)))
+        .chain(
+            yard.iter()
+                .filter_map(|(e, id)| crate::settlers::pose(&settlement, id.0).map(|_| (e, 0.))),
+        )
     {
         commands
             .entity(entity)
@@ -125,7 +135,7 @@ fn spawn_models(
             .with_children(|p| {
                 p.spawn((
                     WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(MODEL))),
-                    Transform::from_xyz(0., -0.7, 0.),
+                    Transform::from_xyz(0., floor, 0.),
                     Visibility::Hidden,
                 ))
                 .observe(model_ready)
@@ -140,7 +150,7 @@ fn materials_ready(
     event: On<WorldInstanceReady>,
     children: Query<&Children>,
     parents: Query<&ChildOf>,
-    owners: Query<&WorkerVisual>,
+    owners: Query<(Option<&WorkerVisual>, Option<&YardHuman>)>,
     mut parts: Query<(
         &mut MeshMaterial3d<StandardMaterial>,
         &bevy::gltf::GltfMaterialName,
@@ -151,11 +161,19 @@ fn materials_ready(
         .get(event.entity)
         .ok()
         .and_then(|p| owners.get(p.parent()).ok())
-        .map_or(0, |v| v.0);
+        .map_or(0, |(worker, yard)| {
+            worker.map_or_else(|| yard.map_or(0, |v| v.0), |v| v.0)
+        });
     let tint = match id {
         1 => Color::srgb(0.45, 0.58, 0.70),
         2 => Color::srgb(0.58, 0.64, 0.48),
-        _ => Color::srgb(0.68, 0.54, 0.40),
+        3 | 0 => Color::srgb(0.68, 0.54, 0.40),
+        _ => [
+            Color::srgb(0.44, 0.51, 0.42),
+            Color::srgb(0.46, 0.47, 0.57),
+            Color::srgb(0.56, 0.41, 0.32),
+            Color::srgb(0.54, 0.49, 0.39),
+        ][id as usize % 4],
     };
     let mut copies = HashMap::new();
     for entity in children.iter_descendants(event.entity) {
@@ -195,7 +213,15 @@ fn materials_ready(
 struct Scene<'w, 's> {
     children: Query<'w, 's, &'static Children>,
     names: Query<'w, 's, &'static Name>,
-    owners: Query<'w, 's, (Option<&'static WorkerVisual>, Option<&'static StaticHuman>)>,
+    owners: Query<
+        'w,
+        's,
+        (
+            Option<&'static WorkerVisual>,
+            Option<&'static StaticHuman>,
+            Option<&'static YardHuman>,
+        ),
+    >,
     players: Query<'w, 's, &'static mut AnimationPlayer>,
     skins: Query<'w, 's, Entity, With<bevy::mesh::skinning::SkinnedMesh>>,
     axes: Query<'w, 's, Entity, With<AxeVisual>>,
@@ -213,11 +239,12 @@ fn activate_models(
     };
     for (root, parent) in &roots {
         let actor = parent.parent();
-        let Ok((worker, visitor)) = scene.owners.get(actor) else {
+        let Ok((worker, visitor, yard)) = scene.owners.get(actor) else {
             continue;
         };
         let owner = worker.map(|w| w.0);
-        let seed = owner.unwrap_or_else(|| visitor.map_or(3, |v| v.0));
+        let yard = yard.map(|v| v.0);
+        let seed = owner.or(yard).unwrap_or_else(|| visitor.map_or(3, |v| v.0));
         let descendants: Vec<_> = scene.children.iter_descendants(root).collect();
         let Some(player_entity) = descendants
             .iter()
@@ -254,6 +281,7 @@ fn activate_models(
                 actor,
                 owner,
                 seed,
+                yard,
                 legs: [
                     chain("L", ["Thigh", "Calf", "Foot"]),
                     chain("R", ["Thigh", "Calf", "Foot"]),
@@ -311,6 +339,7 @@ fn drive_graph(
     clock: Res<SimulationClock>,
     workers: Query<&Worker>,
     mut memory: ResMut<MotionMemory>,
+    settlement: Res<Settlement>,
     mut players: Query<(&Character, &mut AnimationPlayer)>,
     mut roots: Query<&mut Transform, With<WorkerVisual>>,
 ) {
@@ -334,6 +363,17 @@ fn drive_graph(
                     });
             }
             sample.weights
+        } else if let Some(id) = character.yard
+            && let Some(pose) = crate::settlers::pose(&settlement, id)
+        {
+            let clip = if pose.stride.abs() > 0.0001 {
+                Clip::Walk
+            } else if settlement.expansion.salting_motion(id).is_some() {
+                Clip::Table
+            } else {
+                Clip::Idle
+            };
+            std::array::from_fn(|i| f32::from(i == clip.index()))
         } else {
             [1., 0., 0., 0.]
         };
@@ -452,6 +492,22 @@ fn contact_ik(
     mut transforms: Query<&mut Transform>,
 ) {
     for character in &characters {
+        if let Some(id) = character.yard {
+            if crate::expansion::carries_log(&settlement.expansion, id)
+                && let Some(chain) = character.arms[0]
+                && let Some(actor) = current_world(character.actor, &transforms, &parents)
+            {
+                solve_chain(
+                    chain,
+                    actor.transform_point3(motion::LOG_GRIP),
+                    actor.transform_point3(motion::LOG_ELBOW),
+                    1.,
+                    &mut transforms,
+                    &parents,
+                );
+            }
+            continue;
+        }
         let Some(worker) = character
             .owner
             .and_then(|id| workers.iter().find(|w| w.id == id))
@@ -638,6 +694,7 @@ mod tests {
         let mut app = App::new();
         app.init_resource::<MotionMemory>()
             .insert_resource(SimulationClock(12.))
+            .insert_resource(Settlement::default())
             .add_systems(Update, drive_graph);
         let mut graphs = Assets::<AnimationGraph>::default();
         let (graph, indices) =
@@ -669,6 +726,7 @@ mod tests {
                     actor,
                     owner: Some(1),
                     seed: 1,
+                    yard: None,
                     legs: [None; 2],
                     arms: [None; 2],
                 },
