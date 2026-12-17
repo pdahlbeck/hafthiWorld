@@ -1,6 +1,9 @@
 //! Original procedural sculpted meshes. These shapes do not define simulation or collision.
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 
+mod wattle;
+pub(crate) use wattle::wattle;
+
 fn mesh(
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
