@@ -169,8 +169,13 @@ enum MemberVisual {
     GameShelf,
     SwaddledChild,
 }
+// This licensed face is male and adult. Keep it off women and children.
+fn textured_yard_actor(id: u32) -> bool {
+    id == crate::hunting::HUNTER || crate::expansion::member(id).is_some_and(|(_, role)| role == 0)
+}
 fn setup(
     mut commands: Commands,
+    server: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -179,6 +184,24 @@ fn setup(
     let skin = materials.add(Color::srgb(0.73, 0.48, 0.33));
     let hair = materials.add(Color::srgb(0.23, 0.15, 0.085));
     let dark = materials.add(Color::srgb(0.17, 0.135, 0.105));
+    let eyes = materials.add(Color::srgb(0.11, 0.067, 0.048));
+    let linen = materials.add(Color::srgb(0.64, 0.58, 0.45));
+    let tunic = meshes.add(crate::art::tunic());
+    let weave = server.load("embedded://hafthi_world/materials/wool-color.png");
+    let cloth = [
+        Color::srgb(0.48, 0.42, 0.51),
+        Color::srgb(0.57, 0.43, 0.32),
+        Color::srgb(0.39, 0.49, 0.39),
+    ]
+    .map(|base_color| {
+        materials.add(StandardMaterial {
+            base_color,
+            base_color_texture: Some(weave.clone()),
+            perceptual_roughness: 0.91,
+            ..default()
+        })
+    });
+
     for (i, id) in HOME_TWO_MEMBERS
         .into_iter()
         .chain(crate::expansion::IDS.into_iter().flatten())
@@ -186,106 +209,151 @@ fn setup(
         .chain(crate::expansion::alternate_resident_ids())
         .enumerate()
     {
-        let wool = materials.add(
-            [
-                Color::srgb(0.38, 0.27, 0.47),
-                Color::srgb(0.58, 0.36, 0.16),
-                Color::srgb(0.28, 0.39, 0.29),
-            ][i % 3],
-        );
-        commands
-            .spawn((
-                MemberVisual::Body(id),
-                Name::new(format!("Farmstead resident #{id}")),
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .with_children(|c| {
-                for (mesh, mat, at, size) in [
-                    (
-                        cube.clone(),
-                        wool.clone(),
-                        Vec3::new(0., 0.96, 0.),
-                        Vec3::new(0.42, 0.67, 0.29),
-                    ),
-                    (
-                        cube.clone(),
-                        dark.clone(),
-                        Vec3::new(0., 0.79, 0.),
-                        Vec3::new(0.43, 0.045, 0.303),
-                    ),
-                    (
-                        ball.clone(),
-                        skin.clone(),
-                        Vec3::new(0., 1.46, 0.015),
-                        Vec3::new(0.143, 0.181, 0.145),
-                    ),
-                    (
-                        ball.clone(),
-                        hair.clone(),
-                        Vec3::new(0., 1.549, -0.035),
-                        Vec3::new(0.147, 0.123, 0.13),
-                    ),
+        let wool = cloth[i % cloth.len()].clone();
+        let adult = id == HOME_TWO_PARTNER
+            || textured_yard_actor(id)
+            || crate::expansion::member(id).is_some_and(|(_, role)| role == 1);
+        let mut body = commands.spawn((
+            MemberVisual::Body(id),
+            Name::new(format!("Farmstead resident #{id}")),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+        if textured_yard_actor(id) {
+            body.insert(crate::resident::YardHuman(id));
+        }
+        body.with_children(|c| {
+            let shirt_scale = Vec3::new(0.84, if adult { 1.15 } else { 1. }, 0.89);
+            c.spawn((
+                Mesh3d(tunic.clone()),
+                MeshMaterial3d(wool.clone()),
+                Transform::from_xyz(0., 0.85, 0.).with_scale(shirt_scale),
+            ));
+            // Fitted collar and belt mark the silhouette without block-shaped limbs.
+            for (mat, at, size) in [
+                (
+                    &linen,
+                    Vec3::new(0., 1.28, 0.006),
+                    Vec3::new(0.105, 0.04, 0.091),
+                ),
+                (
+                    &dark,
+                    Vec3::new(0., 0.823, 0.),
+                    Vec3::new(0.184, 0.038, 0.14),
+                ),
+                (
+                    &skin,
+                    Vec3::new(0., 1.35, 0.018),
+                    Vec3::new(0.066, 0.11, 0.07),
+                ),
+                (
+                    &skin,
+                    Vec3::new(0., 1.463, 0.024),
+                    Vec3::new(0.117, 0.151, 0.112),
+                ),
+                (
+                    &hair,
+                    Vec3::new(0., 1.542, -0.024),
+                    Vec3::new(0.122, 0.103, 0.103),
+                ),
+                (
+                    &skin,
+                    Vec3::new(0., 1.456, 0.132),
+                    Vec3::new(0.025, 0.036, 0.028),
+                ),
+            ] {
+                c.spawn((
+                    Mesh3d(ball.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(at).with_scale(size),
+                ));
+            }
+            if adult && !textured_yard_actor(id) {
+                c.spawn((
+                    Mesh3d(ball.clone()),
+                    MeshMaterial3d(hair.clone()),
+                    Transform::from_xyz(0., 1.45, -0.107).with_scale(Vec3::splat(0.061)),
+                ));
+            }
+            for side in [-1., 1.] {
+                c.spawn((
+                    Mesh3d(ball.clone()),
+                    MeshMaterial3d(eyes.clone()),
+                    Transform::from_xyz(side * 0.043, 1.491, 0.123)
+                        .with_scale(Vec3::new(0.016, 0.008, 0.010)),
+                ));
+            }
+            for side in [-1.0_f32, 1.0] {
+                for (y, x, length, material, direction) in [
+                    (0.67, 0.115, 0.62, dark.clone(), side),
+                    (1.2, 0.254, 0.47, wool.clone(), -side),
                 ] {
                     c.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(mat),
-                        Transform::from_translation(at).with_scale(size),
-                    ));
-                }
-                for side in [-1.0_f32, 1.0] {
-                    for (y, x, length, material, direction) in [
-                        (0.67, 0.115, 0.62, dark.clone(), side),
-                        (1.2, 0.254, 0.47, wool.clone(), -side),
-                    ] {
-                        c.spawn((
-                            MemberVisual::Limb {
-                                id,
-                                side: direction,
-                                arm: y > 1.0,
-                            },
-                            Transform::from_xyz(x * side, y, 0.),
-                            Visibility::Inherited,
-                        ))
-                        .with_children(|limb| {
-                            if y > 1.0 && side > 0. {
-                                limb.spawn((
-                                    Mesh3d(cube.clone()),
-                                    MeshMaterial3d(material.clone()),
-                                    Transform::from_xyz(0., -0.12, 0.)
-                                        .with_scale(Vec3::new(0.103, 0.24, 0.114)),
-                                ));
-                                limb.spawn((
-                                    MemberVisual::Forearm(id),
-                                    Transform::from_xyz(0., -0.24, 0.),
-                                    Visibility::Inherited,
-                                ))
-                                .with_children(|c| {
-                                    c.spawn((
-                                        Mesh3d(cube.clone()),
-                                        MeshMaterial3d(material),
-                                        Transform::from_xyz(0., -0.10, 0.)
-                                            .with_scale(Vec3::new(0.095, 0.23, 0.103)),
-                                    ));
-                                    c.spawn((
-                                        Mesh3d(ball.clone()),
-                                        MeshMaterial3d(skin.clone()),
-                                        Transform::from_xyz(0., -0.23, 0.)
-                                            .with_scale(Vec3::new(0.062, 0.063, 0.065)),
-                                    ));
-                                });
-                            } else {
-                                limb.spawn((
-                                    Mesh3d(cube.clone()),
+                        MemberVisual::Limb {
+                            id,
+                            side: direction,
+                            arm: y > 1.0,
+                        },
+                        Transform::from_xyz(x * side, y, 0.),
+                        Visibility::Inherited,
+                    ))
+                    .with_children(|limb| {
+                        if y > 1.0 && side > 0. {
+                            limb.spawn((
+                                Mesh3d(ball.clone()),
+                                MeshMaterial3d(material.clone()),
+                                Transform::from_xyz(0., -0.12, 0.)
+                                    .with_scale(Vec3::new(0.062, 0.162, 0.066)),
+                            ));
+                            limb.spawn((
+                                MemberVisual::Forearm(id),
+                                Transform::from_xyz(0., -0.24, 0.),
+                                Visibility::Inherited,
+                            ))
+                            .with_children(|c| {
+                                c.spawn((
+                                    Mesh3d(ball.clone()),
                                     MeshMaterial3d(material),
-                                    Transform::from_xyz(0., -length / 2., 0.)
-                                        .with_scale(Vec3::new(0.105, length, 0.115)),
+                                    Transform::from_xyz(0., -0.10, 0.)
+                                        .with_scale(Vec3::new(0.053, 0.142, 0.058)),
                                 ));
-                            }
-                        });
-                    }
+                                c.spawn((
+                                    Mesh3d(ball.clone()),
+                                    MeshMaterial3d(skin.clone()),
+                                    Transform::from_xyz(0., -0.23, 0.)
+                                        .with_scale(Vec3::new(0.041, 0.065, 0.040)),
+                                ));
+                            });
+                        } else {
+                            limb.spawn((
+                                Mesh3d(ball.clone()),
+                                MeshMaterial3d(material),
+                                Transform::from_xyz(0., -length / 2., 0.).with_scale(Vec3::new(
+                                    0.059,
+                                    length * 0.57,
+                                    0.06,
+                                )),
+                            ));
+                            let arm = y > 1.;
+                            limb.spawn((
+                                Mesh3d(ball.clone()),
+                                MeshMaterial3d(if arm { skin.clone() } else { dark.clone() }),
+                                Transform::from_xyz(
+                                    0.,
+                                    -length + 0.026,
+                                    if arm { 0. } else { 0.042 },
+                                )
+                                .with_scale(if arm {
+                                    Vec3::new(0.042, 0.065, 0.041)
+                                } else {
+                                    Vec3::new(0.071, 0.047, 0.121)
+                                }),
+                            ));
+                        }
+                    });
                 }
-            });
+            }
+        });
     }
     let wrap = materials.add(Color::srgb(0.66, 0.51, 0.29));
     commands

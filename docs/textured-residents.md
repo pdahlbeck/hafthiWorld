@@ -61,6 +61,22 @@ the simulation clock, preserving a mid-transition pose. Older payloads without
 this field load with default motion state. Older game binaries that reject
 unknown fields cannot read the newly extended payload; use the current build.
 
+## Farmstead residents and timber rack
+
+The arriving household leads and hunter now use the same textured adult
+model as the original workers. Their own settlement pose drives heading and
+movement, with no new worker or change to the save. Migrant builders use the
+same hand target as the matching carried-log pose. The adult male scan is not
+reused on women or children: the separate farmstead figures have shaped
+textured tunics, softer limbs and distinct age-scaled silhouettes. They are
+still stylized compared with the textured adult scan; unique faces remain
+outstanding.
+
+The visible shared timber rack sits alongside the pickup point rather than
+over it. Stored and reserved logs keep the same slots and ownership; the
+renderer lays them out across six positions per layer, separate from the
+original work position.
+
 ## Authoring and checks
 
 Runtime and cargo builds need no Blender, Python packages, downloads or external
