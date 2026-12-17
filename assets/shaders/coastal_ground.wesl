@@ -7,6 +7,11 @@ import bevy_pbr::render::{
 @group(constants::MATERIAL_BIND_GROUP) @binding(101) var meadow_sampler: sampler;
 struct MeadowTint { value: vec4<f32>, }
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var<uniform> meadow_tint: MeadowTint;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103) var path_wear: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104) var path_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> path_bounds: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106) var<uniform> paths_enabled: vec4<f32>;
+
 fn hash2(cell: vec2<f32>) -> vec2<f32> {
     return fract(sin(vec2<f32>(dot(cell,vec2<f32>(127.1,311.7)),dot(cell,vec2<f32>(269.5,183.3))))*43758.5453);
 }
@@ -41,7 +46,18 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let soil_lightness=dot(pbr.material.base_color.rgb,vec3<f32>(0.2126,0.7152,0.0722));
     let soil=vec3<f32>(soil_lightness)*vec3<f32>(1.20,1.18,1.14);
     let coverage=clamp(in.color.a+(terrain_noise(world*1.7)-0.5)*0.18,0.0,1.0);
-    pbr.material.base_color = vec4<f32>(mix(soil*0.80,meadow,coverage),1.0);
+    let wear_uv = (world-path_bounds.xy)*path_bounds.zw;
+    let wear = textureSample(path_wear,path_sampler,wear_uv,0);
+    let far_wear = textureSample(path_wear,path_sampler,wear_uv,1).r;
+    let branch_wear = wear.gba * paths_enabled.xyz;
+    let imprint = max(max(wear.r, branch_wear.x),max(branch_wear.y,max(branch_wear.z,far_wear*paths_enabled.w)));
+    let grit = terrain_noise(world*13.0);
+    let tamped = terrain_noise(world*2.7)*0.72 + grit*0.28;
+    let earth = mix(vec3<f32>(0.122,0.091,0.051),vec3<f32>(0.263,0.196,0.117),tamped);
+    let clast = smoothstep(0.82,0.97,grit) * (0.25 + 0.75*terrain_noise(world*4.8));
+    let track = mix(earth,vec3<f32>(0.32,0.30,0.24),clast);
+    let ground = mix(soil*0.80,meadow,coverage);
+    pbr.material.base_color = vec4<f32>(mix(ground,track,imprint*0.96),1.0);
     let micro=world*22.0;
     let slope=vec2<f32>(terrain_noise(micro+vec2<f32>(0.15,0.0))-terrain_noise(micro-vec2<f32>(0.15,0.0)),terrain_noise(micro+vec2<f32>(0.0,0.15))-terrain_noise(micro-vec2<f32>(0.0,0.15)));
     let footprint=max(length(dpdx(world)),length(dpdy(world)));
