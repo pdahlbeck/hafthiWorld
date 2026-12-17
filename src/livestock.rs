@@ -129,6 +129,12 @@ impl Flock {
         self.wool.iter().filter(|&&w| w == location).count()
     }
 }
+// The visible panels run on the centre lines of the existing blocking strips.
+const FENCE_EDGES: [(Vec2, Vec2, u32); 3] = [
+    (Vec2::new(5.2, -2.35), Vec2::new(5.2, -4.9), 5),
+    (Vec2::new(5.2, -4.9), Vec2::new(8.4, -4.9), 6),
+    (Vec2::new(8.4, -4.9), Vec2::new(8.4, -2.35), 5),
+];
 /// Three visible fence sides; the entire southern approach remains open.
 pub fn fence_blocks(p: Vec2) -> bool {
     ((p.x - 5.2).abs() < 0.25 || (p.x - 8.4).abs() < 0.25) && (-5.1..=-2.2).contains(&p.y)
@@ -158,31 +164,16 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let timber = materials.add(Color::srgb(0.34, 0.24, 0.14));
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::wattle(&FENCE_EDGES))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.96,
+            ..default()
+        })),
+        Transform::default(),
+        Name::new("Woven sheepfold with open yard side"),
+    ));
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
-    for x in [5.2, 8.4] {
-        for z in [-4.9, -3.6, -2.4] {
-            commands.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(timber.clone()),
-                Transform::from_xyz(x, 0.65, z).with_scale(Vec3::new(0.09, 0.9, 0.09)),
-            ));
-        }
-        for y in [0.55, 0.9] {
-            commands.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(timber.clone()),
-                Transform::from_xyz(x, y, -3.65).with_scale(Vec3::new(0.06, 0.055, 2.5)),
-            ));
-        }
-    }
-    for y in [0.55, 0.9] {
-        commands.spawn((
-            Mesh3d(cube.clone()),
-            MeshMaterial3d(timber.clone()),
-            Transform::from_xyz(6.8, y, -4.9).with_scale(Vec3::new(3.2, 0.055, 0.06)),
-        ));
-    }
     let fleece = materials.add(Color::srgb(0.77, 0.75, 0.65));
     let shorn = materials.add(Color::srgb(0.49, 0.46, 0.39));
     let dark = materials.add(Color::srgb(0.15, 0.14, 0.12));
@@ -526,6 +517,29 @@ mod tests {
             assert!(crate::world::walkable(p));
         }
         assert!(crate::world::slide(Vec2::new(6.8, -4.0), Vec2::new(0.0, -3.0)).y > -4.9);
+    }
+    #[test]
+    fn woven_panels_stay_inside_old_fence_strips_and_clear_the_shearing_approach() {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        let mesh = crate::art::wattle(&FENCE_EDGES);
+        let Some(Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            panic!("woven panels need positions");
+        };
+        assert!(!points.is_empty());
+        for &[x, y, z] in points {
+            assert!(
+                y.is_finite() && fence_blocks(Vec2::new(x, z)),
+                "weave overhang {x}, {z}"
+            );
+        }
+        let to_sheep = Vec2::new(6.5, -3.4);
+        for i in 0..=24 {
+            assert!(crate::world::walkable(
+                PASTURE_GATE.lerp(to_sheep, i as f32 / 24.)
+            ));
+        }
+        let end = crate::world::slide(PASTURE_GATE, to_sheep - PASTURE_GATE);
+        assert!(end.distance(to_sheep) < 0.01);
     }
     #[test]
     fn the_same_animals_and_wool_entities_survive_camera_switches_and_deliveries() {
