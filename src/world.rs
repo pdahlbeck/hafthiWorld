@@ -99,6 +99,7 @@ fn setup(
     quality: Res<VisualQuality>,
     server: Res<AssetServer>,
     mut ground_materials: ResMut<Assets<crate::terrain_material::GroundMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     let ground = crate::landscape::spawn(
         &mut commands,
@@ -107,6 +108,7 @@ fn setup(
         &server,
         *quality,
         &mut ground_materials,
+        &mut images,
     );
     for entity in ground {
         commands.entity(entity).insert(SeasonalSurface::Meadow);
@@ -434,6 +436,7 @@ fn spawn_grass(
         // Keep house, work sites and the south stockpile approach visually clear.
         let field = crate::farming::FIELD_CENTER;
         if !walkable(Vec2::new(x, z))
+            || crate::footpaths::public_wear(Vec2::new(x, z)) > 0.23
             || (x < -5.8 && z > 4.5)
             || ((x - field.x).abs() < 2.1 && (z - field.y).abs() < 1.5)
         {

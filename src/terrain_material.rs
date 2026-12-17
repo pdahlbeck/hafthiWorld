@@ -12,6 +12,13 @@ pub struct Meadow {
     pub color: Handle<Image>,
     #[uniform(102)]
     pub tint: Vec4,
+    #[texture(103, dimension = "2d_array")]
+    #[sampler(104)]
+    pub path_wear: Handle<Image>,
+    #[uniform(105)]
+    pub path_bounds: Vec4,
+    #[uniform(106)]
+    pub paths_enabled: Vec4,
 }
 impl MaterialExtension for Meadow {
     fn fragment_shader() -> ShaderRef {
@@ -22,6 +29,21 @@ pub type GroundMaterial = ExtendedMaterial<StandardMaterial, Meadow>;
 pub struct GroundPlugin;
 impl Plugin for GroundPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<GroundMaterial>::default());
+        app.add_plugins(MaterialPlugin::<GroundMaterial>::default())
+            .add_systems(Update, sync_path_wear);
+    }
+}
+
+fn sync_path_wear(
+    settlement: Res<crate::simulation::Settlement>,
+    mut materials: ResMut<Assets<GroundMaterial>>,
+    mut last: Local<Option<Vec4>>,
+) {
+    let active = crate::footpaths::enabled(&settlement);
+    if *last != Some(active) {
+        for (_, material) in materials.iter_mut() {
+            material.extension.paths_enabled = active;
+        }
+        *last = Some(active);
     }
 }

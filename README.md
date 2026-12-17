@@ -315,6 +315,7 @@ The timber chain has one founder by default, three fixed trees, one timber mater
 - `art.rs`: shared rounded timber edges, shaped clothing/anatomy, continuous boat shell/deck/rails, bowed thatch and irregular matte foliage. These are rendering meshes, not simulation/collision geometry.
 - `world.rs`: grass/pines/farmstead, daylight/sky/fog and shared shore/obstacle queries.
 - `coast.rs`: continuous shore/meadow/shelf meshes, layered limestone and tiled PBR surfaces.
+- `footpaths.rs`: original terrain-wear mask connects the pier, booth, yard and built farmsteads. Private approaches follow existing completed houses, including in older saves; the mask does not affect terrain heights or routes.
 - `resident.rs` / `art_assets.rs`: first skinned resident study, saved-clock bone poses and embedded runtime art.
 - `performance.rs`: low/high render settings, rolling CPU wall-frame statistics and a timed CSV benchmark. It never changes settlement resources or work.
 - `camera.rs`: explicit camera-mode resource, independent strategy/first-person poses, collision-aware movement, focus and cursor policy. It never mutates simulation.

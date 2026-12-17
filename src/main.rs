@@ -13,6 +13,7 @@ mod farming;
 mod farmstead_detail;
 mod fishing;
 mod fishing_boat;
+mod footpaths;
 mod forestry;
 mod grazing;
 mod hearth;

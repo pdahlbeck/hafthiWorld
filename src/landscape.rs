@@ -14,7 +14,7 @@ pub const MAX: Vec2 = Vec2::new(60., 28.);
 pub fn shoreline(x: f32) -> f32 {
     8.7 + 1.4 * (x * 0.075).sin() + 0.5 * (x * 0.29).sin()
 }
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -42,18 +42,6 @@ pub fn normal(p: Vec2) -> Vec3 {
 pub fn dry(p: Vec2) -> bool {
     p.is_finite() && p.x > MIN.x + 1. && p.x < MAX.x - 1. && p.y > MIN.y + 1. && height(p) > 0.03
 }
-fn yard_wear(p: Vec2) -> f32 {
-    [
-        (Vec2::new(2., 3.), Vec2::new(-2.5, 3.5)),
-        (Vec2::new(-2.5, 3.5), Vec2::new(-6., 5.)),
-        (Vec2::new(-6., 5.), Vec2::new(-7., 6.6)),
-        (Vec2::new(2., 3.), Vec2::new(6., 4.5)),
-        (Vec2::new(-2.5, 3.5), Vec2::new(-4.5, -3.)),
-    ]
-    .into_iter()
-    .map(|(a, b)| (1. - distance_to_segment(p, a, b) / 0.7).clamp(0., 1.))
-    .fold(0., f32::max)
-}
 pub fn chunk(origin: Vec2, steps: u32) -> Mesh {
     let mut points = Vec::new();
     let mut normals = Vec::new();
@@ -73,14 +61,13 @@ pub fn chunk(origin: Vec2, steps: u32) -> Mesh {
                 + 0.2 * (p.x * 0.43 - p.y * 0.11).cos())
             .clamp(0., 1.);
             let green = Vec3::new(0.83, 0.92, 0.77).lerp(Vec3::new(1.08, 1.05, 0.94), patch);
-            let green = green.lerp(Vec3::new(1.1, 1.02, 0.87), yard_wear(p) * 0.85);
             let beach = smooth(-3.5, 0.5, p.y - shoreline(p.x));
             let exposed = (1. - n.y).max(0.) * 2.;
             let c = green.lerp(
                 Vec3::new(1.05, 1.02, 0.91),
                 beach.max(exposed).clamp(0., 1.),
             );
-            let grass = (1. - beach.max(exposed).clamp(0., 1.)) * (1. - yard_wear(p) * 0.9);
+            let grass = 1. - beach.max(exposed).clamp(0., 1.);
             colors.push([c.x, c.y, c.z, grass]);
         }
     }
@@ -173,7 +160,7 @@ const WALLS: [(Vec2, Vec2); 4] = [
     (Vec2::new(-26., -16.), Vec2::new(-12., -12.)),
     (Vec2::new(-26., -16.), Vec2::new(-30., -28.)),
 ];
-fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
+pub(super) fn distance_to_segment(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let d = b - a;
     p.distance(a + d * ((p - a).dot(d) / d.length_squared()).clamp(0., 1.))
 }
@@ -275,6 +262,7 @@ pub fn spawn(
     server: &AssetServer,
     quality: VisualQuality,
     ground_materials: &mut Assets<crate::terrain_material::GroundMaterial>,
+    images: &mut Assets<Image>,
 ) -> Vec<Entity> {
     let mut ground_entities = Vec::new();
     let meadow = server
@@ -293,6 +281,9 @@ pub fn spawn(
         extension: crate::terrain_material::Meadow {
             color: meadow,
             tint: Vec4::ONE,
+            path_wear: images.add(crate::footpaths::texture()),
+            path_bounds: crate::footpaths::bounds(),
+            paths_enabled: Vec4::ZERO,
         },
     });
     for iz in 0..9 {
