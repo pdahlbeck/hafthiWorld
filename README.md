@@ -881,3 +881,16 @@ handles one trip at a time; the next order waits while the named adult is busy.
 The grower's bar shows queued field work separately from current activity:
 sowing waits for planting season; harvesting waits for ripe grain, which
 stops growing in winter. The queue is still visible after loading a save.
+
+## Individual farmstead woodwork
+
+Houses 1–5 keep their established timber-and-thatch framing and footprints,
+but have individual wall/roof finishes, lintel reliefs and doorway joinery.
+The motifs (chevrons, diamonds, bars, crossed braces and herringbone) are
+original visual interpretations, not attested emblems or statements about
+household status. They appear only when the house is complete and stay tied
+to its site in both views and existing saves. Doors and routes do not change.
+
+The [Gotland county archaeological overview](https://www.lansstyrelsen.se/download/18.59f9b38b19a7678e62718eb4/1763132833512/Kunskapsammansta%CC%88llning%20TLG.pdf#page=79)
+is comparative background for timber building traditions, not evidence for
+these exact façade details.

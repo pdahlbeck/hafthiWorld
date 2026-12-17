@@ -10,6 +10,7 @@ mod dairy;
 mod dairy_visual;
 mod expansion;
 mod farming;
+mod farmstead_detail;
 mod fishing;
 mod fishing_boat;
 mod forestry;
