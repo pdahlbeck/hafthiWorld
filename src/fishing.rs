@@ -221,26 +221,16 @@ fn setup(
                 ));
             }
         });
-    let body = meshes.add(Sphere::new(1.0).mesh().ico(1).expect("valid fish mesh"));
-    let tail = meshes.add(Cone::new(0.65, 0.7));
+    let body = meshes.add(crate::art::shore_fish());
     for i in 0..FISH_UNITS {
-        commands
-            .spawn((
-                FishVisual(i),
-                Name::new(format!("Fish {}", i)),
-                Mesh3d(body.clone()),
-                MeshMaterial3d(fresh.clone()),
-                Transform::default(),
-                Visibility::Hidden,
-            ))
-            .with_children(|fish| {
-                fish.spawn((
-                    Mesh3d(tail.clone()),
-                    MeshMaterial3d(fresh.clone()),
-                    Transform::from_xyz(0.0, 0.0, -0.95)
-                        .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
-                ));
-            });
+        commands.spawn((
+            FishVisual(i),
+            Name::new(format!("Fish {}", i)),
+            Mesh3d(body.clone()),
+            MeshMaterial3d(fresh.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
     }
     commands.insert_resource(FishColors { fresh, preserved });
 }

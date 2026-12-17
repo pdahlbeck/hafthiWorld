@@ -894,3 +894,13 @@ to its site in both views and existing saves. Doors and routes do not change.
 The [Gotland county archaeological overview](https://www.lansstyrelsen.se/download/18.59f9b38b19a7678e62718eb4/1763132833512/Kunskapsammansta%CC%88llning%20TLG.pdf#page=79)
 is comparative background for timber building traditions, not evidence for
 these exact façade details.
+
+## Visible produce and supplies
+
+The original field and the established outlying plots use original cereal
+meshes: low green growth becomes tall, bristled golden ears before harvest.
+Only existing ripe crops and harvested stock are rendered, with no change to
+growth, routes or quantities. Grain and seed move as tied cloth sacks; wool
+has a folded, tied-fleece shape. Salt uses a smaller pouch; the catch has a
+forked tail, fins and gill detail. The same meshes follow actual items as
+they are carried, stored, traded or loaded aboard in both views.

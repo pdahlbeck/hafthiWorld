@@ -285,7 +285,7 @@ fn setup(
             Visibility::Hidden,
         ));
     }
-    let pouch = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("valid salt pouch"));
+    let pouch = meshes.add(crate::art::grain_sack());
     for i in 0..SALT_UNITS {
         commands.spawn((
             SaltVisual(i),
@@ -326,7 +326,7 @@ fn sync(
             SaltLocation::Stored => (STOCKPILE + Vec2::new(visual.0 as f32 * 0.45, 1.25), 0.4),
         };
         transform.translation = Vec3::new(p.x, y, p.y);
-        transform.scale = Vec3::new(0.20, 0.24, 0.20);
+        transform.scale = Vec3::splat(0.82);
     }
 }
 

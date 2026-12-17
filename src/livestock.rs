@@ -235,9 +235,10 @@ fn setup(
                     });
             });
     }
+    let bundle = meshes.add(crate::art::fleece_bundle());
     for i in 0..WOOL_UNITS {
         commands.spawn((
-            Mesh3d(sphere.clone()),
+            Mesh3d(bundle.clone()),
             MeshMaterial3d(fleece.clone()),
             Transform::default(),
             Visibility::Hidden,
@@ -339,7 +340,10 @@ fn sync(
                 };
                 *visible = Visibility::Visible;
                 transform.translation = Vec3::new(p.x, y, p.y);
-                transform.scale = Vec3::new(0.24, 0.18, 0.24);
+                transform.scale = Vec3::splat(0.88);
+                transform.rotation = Quat::from_rotation_y(
+                    std::f32::consts::FRAC_PI_2 + (i % 3) as f32 * 0.12 - 0.12,
+                );
             }
         }
     }

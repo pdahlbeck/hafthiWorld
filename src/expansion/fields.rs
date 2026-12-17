@@ -353,9 +353,21 @@ fn setup(
 ) {
     let bed = meshes.add(crate::art::softened_box(Vec3::ONE, 0.08));
     let soil = materials.add(Color::srgb(0.30, 0.20, 0.12));
-    let stalk = meshes.add(Cuboid::new(0.028, 0.48, 0.028));
-    let gold = materials.add(Color::srgb(0.70, 0.53, 0.22));
-    let sack = meshes.add(Sphere::new(0.17).mesh().ico(2).expect("grain sack"));
+    let crop = meshes.add(crate::art::cereal_plot(4, 9, 0.25, 0.33));
+    let crop_material = |base_color| StandardMaterial {
+        base_color,
+        cull_mode: None,
+        double_sided: true,
+        perceptual_roughness: 0.96,
+        ..default()
+    };
+    let green = materials.add(crop_material(Color::srgb(0.35, 0.53, 0.22)));
+    let gold = materials.add(crop_material(Color::srgb(0.88, 0.69, 0.35)));
+    commands.insert_resource(PlotColors {
+        green: green.clone(),
+        gold,
+    });
+    let sack = meshes.add(crate::art::grain_sack());
     let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
     for (slot, center) in CENTERS.into_iter().enumerate() {
         for row in 0..4 {
@@ -371,20 +383,18 @@ fn setup(
                     .with_scale(Vec3::new(2.40, 0.065, 0.29)),
                 Visibility::Hidden,
             ));
-            for col in 0..9 {
-                let at = at + Vec2::X * (col as f32 - 4.) * 0.25;
-                commands.spawn((
-                    Mesh3d(stalk.clone()),
-                    MeshMaterial3d(gold.clone()),
-                    FieldVisual {
-                        slot,
-                        part: Part::Plant,
-                    },
-                    Transform::from_xyz(at.x, crate::landscape::height(at) + 0.22, at.y),
-                    Visibility::Hidden,
-                ));
-            }
         }
+        let at = center - Vec2::Y * 0.005;
+        commands.spawn((
+            Mesh3d(crop.clone()),
+            MeshMaterial3d(green.clone()),
+            FieldVisual {
+                slot,
+                part: Part::Plant,
+            },
+            Transform::from_xyz(at.x, crate::landscape::height(at) + 0.07, at.y),
+            Visibility::Hidden,
+        ));
         for part in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {
             commands.spawn((
                 Mesh3d(sack.clone()),
@@ -397,8 +407,23 @@ fn setup(
     }
 }
 
-fn sync(s: Res<Settlement>, mut query: Query<(&FieldVisual, &mut Transform, &mut Visibility)>) {
-    for (visual, mut tr, mut visible) in &mut query {
+#[derive(Resource)]
+struct PlotColors {
+    green: Handle<StandardMaterial>,
+    gold: Handle<StandardMaterial>,
+}
+
+fn sync(
+    s: Res<Settlement>,
+    colors: Res<PlotColors>,
+    mut query: Query<(
+        &FieldVisual,
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+    )>,
+) {
+    for (visual, mut tr, mut visible, mut material) in &mut query {
         *visible = Visibility::Hidden;
         let slot = visual.slot;
         let Some((family, field)) = s
@@ -419,9 +444,15 @@ fn sync(s: Res<Settlement>, mut query: Query<(&FieldVisual, &mut Transform, &mut
             }
             Part::Plant => {
                 if matches!(farm.phase, CropPhase::Growing | CropPhase::Ripe) {
-                    let p = Vec2::new(tr.translation.x, tr.translation.z);
-                    tr.scale.y = 0.22 + 0.78 * farm.progress();
-                    tr.translation.y = crate::landscape::height(p) + 0.22 * tr.scale.y;
+                    tr.scale.y = 0.15 + 0.85 * farm.progress();
+                    let color = if farm.progress() >= 0.8 {
+                        &colors.gold
+                    } else {
+                        &colors.green
+                    };
+                    if material.0 != *color {
+                        material.0 = color.clone();
+                    }
                     *visible = Visibility::Inherited;
                 }
                 continue;
@@ -443,6 +474,7 @@ fn sync(s: Res<Settlement>, mut query: Query<(&FieldVisual, &mut Transform, &mut
         if let Some((at, offset)) = location {
             *visible = Visibility::Inherited;
             tr.translation = Vec3::new(at.x, crate::landscape::height(at) + offset, at.y);
+            tr.scale = Vec3::splat(0.82);
         }
     }
 }

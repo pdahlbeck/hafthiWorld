@@ -95,6 +95,325 @@ fn surface(
     }
     mesh(points, normals, colors, uv)
 }
+fn join_detail(result: &mut Option<Mesh>, detail: Mesh) {
+    if let Some(mesh) = result {
+        mesh.merge(&detail).expect("same procedural detail layout");
+    } else {
+        *result = Some(detail);
+    }
+}
+
+// One largely flat-bottomed sewn bag with cloth folds, a tied throat and seam.
+pub(crate) fn grain_sack() -> Mesh {
+    let mut result = None;
+    let profile = [
+        (-0.19, 0.008),
+        (-0.185, 0.11),
+        (-0.157, 0.15),
+        (-0.07, 0.169),
+        (0.03, 0.155),
+        (0.10, 0.107),
+        (0.14, 0.046),
+        (0.16, 0.046),
+        (0.19, 0.066),
+        (0.198, 0.015),
+    ];
+    join_detail(
+        &mut result,
+        surface(
+            profile.len() - 1,
+            24,
+            |u, v| {
+                let at = (u * (profile.len() - 1) as f32).min((profile.len() - 1) as f32 - 0.00001);
+                let i = at as usize;
+                let (y0, r0) = profile[i];
+                let (y1, r1) = profile[i + 1];
+                let t = at.fract();
+                let y = y0 + (y1 - y0) * t;
+                let angle = v * std::f32::consts::TAU;
+                let fold = 1. + 0.065 * (angle * 7. + u * 2.).cos() + 0.04 * (angle * 3.).sin();
+                let r = (r0 + (r1 - r0) * t) * fold;
+                Vec3::new(r * angle.cos(), y, 0.84 * r * angle.sin())
+            },
+            |u, v| {
+                let s = 0.88 + 0.09 * (v * 148. + u * 8.).sin() * (u * 52.).cos();
+                [s, s, s * 0.96, 1.]
+            },
+            false,
+        ),
+    );
+    let seam: Vec<_> = (0..49)
+        .map(|i| {
+            let a = i as f32 / 48. * std::f32::consts::TAU;
+            Vec3::new(
+                a.cos() * 0.054,
+                0.154 + (a * 2.).sin() * 0.004,
+                a.sin() * 0.046,
+            )
+        })
+        .collect();
+    join_detail(
+        &mut result,
+        tinted_rod(&seam, 0.008, [0.41, 0.30, 0.19, 1.]),
+    );
+    join_detail(
+        &mut result,
+        tinted_rod(
+            &[
+                Vec3::new(0.038, 0.161, 0.034),
+                Vec3::new(0.078, 0.15, 0.055),
+                Vec3::new(0.10, 0.115, 0.073),
+            ],
+            0.006,
+            [0.46, 0.34, 0.22, 1.],
+        ),
+    );
+    result.expect("sack and tie")
+}
+
+fn tinted_rod(path: &[Vec3], radius: f32, color: [f32; 4]) -> Mesh {
+    surface(
+        path.len() - 1,
+        5,
+        |u, v| {
+            let at = (u * (path.len() - 1) as f32).min((path.len() - 1) as f32 - 0.00001);
+            let i = at as usize;
+            let dir = (path[i + 1] - path[i]).normalize();
+            let base = if dir.y.abs() > 0.86 { Vec3::X } else { Vec3::Y };
+            let side = dir.cross(base).normalize();
+            let up = dir.cross(side);
+            let a = v * std::f32::consts::TAU;
+            path[i].lerp(path[i + 1], at.fract()) + radius * (side * a.cos() + up * a.sin())
+        },
+        |_, _| color,
+        true,
+    )
+}
+
+// Folded, uneven fleece with short locks and two cords cutting into its shape.
+pub(crate) fn fleece_bundle() -> Mesh {
+    let mut result = None;
+    join_detail(
+        &mut result,
+        surface(
+            22,
+            32,
+            |u, v| {
+                let x = 0.235 * (2. * u - 1.);
+                let a = v * std::f32::consts::TAU;
+                let fade = (std::f32::consts::PI * u).sin().max(0.02).powf(0.43);
+                let locks =
+                    1. + 0.10 * (a * 11. + u * 31.).sin() + 0.064 * (a * 18. - u * 42.).cos();
+                let cord = 1.
+                    - 0.11 * (-((u - 0.31) / 0.07).powi(2)).exp()
+                    - 0.11 * (-((u - 0.69) / 0.07).powi(2)).exp();
+                Vec3::new(
+                    x,
+                    0.135 * a.cos() * fade * locks * cord - 0.042,
+                    0.16 * a.sin() * fade * locks * cord,
+                )
+            },
+            |u, v| {
+                let s = 0.88 + 0.10 * (u * 53. + v * 80.).sin() * (v * 53. - u * 54.).cos();
+                [s, s, s * 0.94, 1.]
+            },
+            true,
+        ),
+    );
+    for x in [-0.092, 0.092] {
+        let line: Vec<_> = (0..35)
+            .map(|i| {
+                let a = i as f32 / 34. * std::f32::consts::TAU;
+                Vec3::new(
+                    x + 0.006 * a.sin(),
+                    0.124 * a.cos() - 0.042,
+                    0.149 * a.sin(),
+                )
+            })
+            .collect();
+        join_detail(
+            &mut result,
+            tinted_rod(&line, 0.010, [0.44, 0.31, 0.19, 1.]),
+        );
+    }
+    result.expect("fleece and ties")
+}
+
+// Distinct stems, pointed leaves, paired kernels and awns. One mesh for a
+// whole plot rather than separate ECS objects for each stalk.
+pub(crate) fn cereal_plot(rows: usize, columns: usize, dx: f32, dz: f32) -> Mesh {
+    let mut result = None;
+    for row in 0..rows {
+        for col in 0..columns {
+            for stem in 0..2 {
+                let key = (row * columns * 3 + col * 3 + stem) as u32;
+                let noise = |i| crate::world::noise(key * 17 + i);
+                let x = (col as f32 - (columns - 1) as f32 * 0.5) * dx + (noise(1) - 0.5) * 0.20;
+                let z = (row as f32 - (rows - 1) as f32 * 0.5) * dz + (noise(2) - 0.5) * 0.16;
+                let ground = Vec3::new(x, 0., z);
+                let h = 0.44 + noise(3) * 0.25;
+                let lean = Vec3::new((noise(4) - 0.5) * 0.12, 0., (noise(5) - 0.5) * 0.15);
+                let tip = ground + Vec3::Y * h + lean;
+                join_detail(
+                    &mut result,
+                    tinted_rod(
+                        &[ground, ground + Vec3::Y * h * 0.6 + lean * 0.45, tip],
+                        0.006,
+                        [0.74, 0.79, 0.48, 1.],
+                    ),
+                );
+                let angle = noise(6) * std::f32::consts::TAU;
+                let direction = Vec3::new(angle.cos(), 0., angle.sin());
+                for side in [-1., 1.] {
+                    let at = ground + Vec3::Y * h * (0.39 + 0.15 * side) + lean * 0.28;
+                    join_detail(
+                        &mut result,
+                        surface(
+                            2,
+                            2,
+                            |u, v| {
+                                at + direction * side * u * 0.14
+                                    + Vec3::Y * (0.15 * u - 0.085 * u * u)
+                                    + direction.cross(Vec3::Y)
+                                        * (v - 0.5)
+                                        * 0.038
+                                        * (std::f32::consts::PI * u).sin()
+                            },
+                            |_, _| [0.68, 0.78, 0.47, 1.],
+                            false,
+                        ),
+                    );
+                }
+                for grain in 0..3 {
+                    let y = (grain as f32 - 2.) * 0.026;
+                    for side in [-1., 1.] {
+                        let at =
+                            tip + Vec3::Y * y + direction * side * (0.017 - grain as f32 * 0.002);
+                        let q = at + Vec3::Y * 0.082 + direction * side * 0.037;
+                        join_detail(
+                            &mut result,
+                            surface(
+                                3,
+                                5,
+                                |u, v| {
+                                    let a = v * std::f32::consts::TAU;
+                                    let r = (std::f32::consts::PI * u).sin().max(0.01) * 0.012;
+                                    at + Vec3::Y * ((u - 0.35) * 0.042)
+                                        + (direction * a.cos() + direction.cross(Vec3::Y) * a.sin())
+                                            * r
+                                        + direction * side * u * 0.011
+                                },
+                                |_, _| [1., 0.9, 0.63, 1.],
+                                false,
+                            ),
+                        );
+                        join_detail(
+                            &mut result,
+                            tinted_rod(&[at + Vec3::Y * 0.018, q], 0.0023, [0.95, 0.87, 0.71, 1.]),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    result.expect("populated cereal plot")
+}
+
+// A small shore catch: tapered body, forked tail, fins, gill marks and eyes.
+// Units are normalized to the existing fish presentation transform.
+pub(crate) fn shore_fish() -> Mesh {
+    let mut result = None;
+    join_detail(
+        &mut result,
+        surface(
+            22,
+            16,
+            |u, v| {
+                let z = -0.78 + 1.68 * u;
+                let a = v * std::f32::consts::TAU;
+                let mid = (std::f32::consts::PI * u).sin().max(0.01).powf(0.75);
+                let shape = mid * (0.50 + 0.44 * u) + (0.22 * (1. - u) * (-u * 11.).exp());
+                Vec3::new(shape * a.sin(), shape * a.cos(), z)
+            },
+            |u, v| {
+                let a = v * std::f32::consts::TAU;
+                let shade =
+                    0.75 + 0.22 * (0.5 - 0.5 * a.cos()) + 0.035 * (u * 115. + v * 71.).sin();
+                [shade * 0.91, shade * 0.99, shade, 1.]
+            },
+            false,
+        ),
+    );
+    let mut fin = |a: Vec3, b: Vec3, c: Vec3| {
+        let n = (b - a).cross(c - a).normalize();
+        join_detail(
+            &mut result,
+            mesh(
+                vec![a, b, c, a, c, b]
+                    .into_iter()
+                    .map(|p| p.to_array())
+                    .collect(),
+                vec![n, n, n, -n, -n, -n]
+                    .into_iter()
+                    .map(|p| p.to_array())
+                    .collect(),
+                vec![[0.66, 0.72, 0.69, 1.]; 6],
+                vec![[0., 0.], [1., 0.], [1., 1.], [0., 0.], [1., 1.], [1., 0.]],
+            ),
+        );
+    };
+    for side in [-1., 1.] {
+        fin(
+            Vec3::new(0., 0.13 * side, -0.72),
+            Vec3::new(0., 0.81 * side, -1.23),
+            Vec3::new(0., 0., -1.04),
+        );
+        fin(
+            Vec3::new(0.32 * side, -0.20, 0.27),
+            Vec3::new(0.77 * side, -0.22, -0.12),
+            Vec3::new(0.31 * side, -0.21, -0.25),
+        );
+    }
+    fin(
+        Vec3::new(0., 0.43, 0.36),
+        Vec3::new(0., 0.93, 0.10),
+        Vec3::new(0., 0.43, -0.36),
+    );
+    for side in [-1., 1.] {
+        join_detail(
+            &mut result,
+            tinted_rod(
+                &[
+                    Vec3::new(side * 0.42, 0.37, 0.44),
+                    Vec3::new(side * 0.57, 0.05, 0.40),
+                    Vec3::new(side * 0.45, -0.23, 0.38),
+                ],
+                0.024,
+                [0.42, 0.47, 0.44, 1.],
+            ),
+        );
+        join_detail(
+            &mut result,
+            surface(
+                5,
+                8,
+                |u, v| {
+                    let r = 0.104 * (std::f32::consts::PI * u).sin().max(0.01);
+                    let a = v * std::f32::consts::TAU;
+                    Vec3::new(
+                        side * (0.43 + (u - 0.5) * 0.075),
+                        0.17 + r * a.cos(),
+                        0.62 + r * a.sin() * 0.57,
+                    )
+                },
+                |_, _| [0.055, 0.069, 0.060, 1.],
+                side > 0.,
+            ),
+        );
+    }
+    result.expect("fish body and details")
+}
+
 pub fn tunic() -> Mesh {
     let rings = [
         (-0.30, 0.27, 0.18),
