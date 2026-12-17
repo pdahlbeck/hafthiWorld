@@ -162,6 +162,7 @@ fn spawn_farmstead(
     _quality: VisualQuality,
     server: &AssetServer,
 ) {
+    let finish = crate::farmstead_detail::finish(1);
     let timber = materials.add(StandardMaterial {
         base_color: Color::srgb(0.72, 0.72, 0.72),
         perceptual_roughness: 0.95,
@@ -173,7 +174,7 @@ fn spawn_farmstead(
         ..crate::coast::material(server, "wood")
     });
     let thatch = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.92, 0.92, 0.90),
+        base_color: finish.roof,
         base_color_texture: Some(crate::coast::texture(server, "thatch-color", true)),
         normal_map_texture: Some(crate::coast::texture(server, "thatch-normal", false)),
         cull_mode: None,
@@ -184,7 +185,7 @@ fn spawn_farmstead(
     // Earth-toned infill and weathered posts retain the owned home's exact footprint.
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
     let infill = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.68, 0.65, 0.55),
+        base_color: finish.wall,
         perceptual_roughness: 1.,
         ..crate::coast::material(server, "limestone")
     });
@@ -330,6 +331,14 @@ fn spawn_farmstead(
             Transform::from_xyz(2.0, 2.3, z).with_rotation(Quat::from_rotation_y(angle)),
         ));
     }
+    let doorway = commands
+        .spawn((
+            Name::new("Founding farmstead: carved chevron doorway"),
+            Transform::from_xyz(2., 1.20, 2.58),
+            Visibility::Inherited,
+        ))
+        .id();
+    crate::farmstead_detail::decorate(commands, materials, server, doorway, &cube, 1);
 }
 
 fn spawn_pines(

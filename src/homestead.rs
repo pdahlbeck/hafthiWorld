@@ -242,8 +242,14 @@ fn setup_site(
     };
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
     let stone = materials.add(crate::coast::material(&server, "limestone"));
-    let wood = materials.add(crate::coast::material(&server, "wood"));
+    let house = site + 2;
+    let finish = crate::farmstead_detail::finish(house);
+    let wood = materials.add(StandardMaterial {
+        base_color: finish.wall,
+        ..crate::coast::material(server, "wood")
+    });
     let roof = materials.add(StandardMaterial {
+        base_color: finish.roof,
         base_color_texture: Some(crate::coast::texture(&server, "thatch-color", true)),
         normal_map_texture: Some(crate::coast::texture(&server, "thatch-normal", false)),
         double_sided: true,
@@ -375,7 +381,7 @@ fn setup_site(
         }
     }
     let door = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.24, 0.17, 0.10),
+        base_color: finish.door,
         perceptual_roughness: 0.96,
         ..crate::coast::material(&server, "wood")
     });
@@ -388,6 +394,15 @@ fn setup_site(
             .with_scale(Vec3::new(0.88, 1.2, 0.07)),
         Visibility::Hidden,
     ));
+    let doorway = commands
+        .spawn((
+            Part { site, stage: 3 },
+            Name::new(format!("Farmstead {house}: individual doorway")),
+            Transform::from_xyz(center.x, floor + 0.85, center.y + 1.79),
+            Visibility::Hidden,
+        ))
+        .id();
+    crate::farmstead_detail::decorate(commands, materials, server, doorway, &cube, house);
     let doorstep = center + (DOOR - CENTER);
     let shelf = doorstep + Vec2::new(-0.025, -0.25);
     commands.spawn((
