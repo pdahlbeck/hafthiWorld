@@ -66,11 +66,23 @@ unknown fields cannot read the newly extended payload; use the current build.
 The arriving household leads and hunter now use the same textured adult
 model as the original workers. Their own settlement pose drives heading and
 movement, with no new worker or change to the save. Migrant builders use the
-same hand target as the matching carried-log pose. The adult male scan is not
-reused on women or children: the separate farmstead figures have shaped
-textured tunics, softer limbs and distinct age-scaled silhouettes. They are
-still stylized compared with the textured adult scan; unique faces remain
-outstanding.
+same hand target as the matching carried-log pose. Women, girls and boys
+around houses 2–5 use distinct textured heads on the separate farmstead bodies;
+the swaddled infant is unchanged. The heads are shared between matching
+residents, not individual scans. Their original head geometry, UVs and matte
+skin use distinct Rocketbox MIT assets (Female_Adult_07, Female_Child_01 and
+Male_Child_01); no modern clothing, body, armature or original animations were
+added. These heads use the existing actor heading, proportions and animation;
+there is no facial animation or save-format change. A simple head remains
+visible if the new material is still loading.
+
+The three embedded GLBs together are approximately 500 KiB. See
+[`family-face-sources.json`](../tools/art/family-face-sources.json) for the
+pinned source paths and original checksums. Download those files to the
+listed local paths, then run `HAFTHI_FAMILY_FACE_SOURCE=/path/to/cache
+blender -b --python-exit-code 1 --python tools/art/build_family_faces.py`
+(Blender 4.3.2 and ImageMagick). The complete Microsoft MIT notice is included
+in the repo and embedded in each head.
 
 The visible shared timber rack sits alongside the pickup point rather than
 over it. Stored and reserved logs keep the same slots and ownership; the

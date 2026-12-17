@@ -1,0 +1,69 @@
+{
+  "repository": "microsoft/Microsoft-Rocketbox",
+  "commit": "0943055db6ec570bcef9f2c8b41c9e5467c808f9",
+  "license": "MIT",
+  "heads": [
+    {
+      "name": "family-woman",
+      "scale": 1.04,
+      "mesh": {
+        "upstream": "Assets/Avatars/Adults/Female_Adult_07/Export/Female_Adult_07.fbx",
+        "local": "Female_Adult_07/Female_Adult_07.fbx",
+        "sha256": "faaa677ad270784b87538d16839c179b0930a121fa0bb3fed8f3ed189b33a98a"
+      },
+      "color": {
+        "upstream": "Assets/Avatars/Adults/Female_Adult_07/Textures/f007_head_color.tga",
+        "local": "Female_Adult_07/f007_head_color.tga",
+        "sha256": "65e399a091d27b2e66f202ba3628c270f513f80a1ea5776771f5e9239ddeed15"
+      },
+      "normal": {
+        "upstream": "Assets/Avatars/Adults/Female_Adult_07/Textures/f007_head_normal.tga",
+        "local": "Female_Adult_07/f007_head_normal.tga",
+        "sha256": "0e9ca730fe44b83bf5024673d8973ef5c0a04cc6817af42a27b4471c5bc3d5e5"
+      },
+      "hair": {
+        "upstream": "Assets/Avatars/Adults/Female_Adult_07/Textures/f007_opacity_color.tga",
+        "local": "Female_Adult_07/f007_opacity_color.tga",
+        "sha256": "c7c59dfb5f79160ac7cb88091b7c3e9148f9868008915f35ebfe29dc34e917c1"
+      }
+    },
+    {
+      "name": "family-girl",
+      "scale": 1.12,
+      "mesh": {
+        "upstream": "Assets/Avatars/Children/Female_Child_01/Export/Female_Child_01.fbx",
+        "local": "Female_Child_01/Female_Child_01.fbx",
+        "sha256": "d75e13afa7302117d60a2513b1f7de81f48fcb609f7a807b49434333c6ea0949"
+      },
+      "color": {
+        "upstream": "Assets/Avatars/Children/Female_Child_01/Textures/cf001_head_color.tga",
+        "local": "Female_Child_01/cf001_head_color.tga",
+        "sha256": "288227a3af5195b36e54af293787534b4f70cfb0a24589430b3376c12f93e377"
+      },
+      "normal": {
+        "upstream": "Assets/Avatars/Children/Female_Child_01/Textures/cf001_head_normal.tga",
+        "local": "Female_Child_01/cf001_head_normal.tga",
+        "sha256": "a9ed2eb9931cb2cf14c6562c5d59e645d191654503e55f36a6e08a2212fd6a0c"
+      }
+    },
+    {
+      "name": "family-boy",
+      "scale": 1.18,
+      "mesh": {
+        "upstream": "Assets/Avatars/Children/Male_Child_01/Export/Male_Child_01.fbx",
+        "local": "Male_Child_01/Male_Child_01.fbx",
+        "sha256": "ec3b257289dbd4ddeccc1921c25350ad31ed2489a1cb6e88f61c3ccf88d64359"
+      },
+      "color": {
+        "upstream": "Assets/Avatars/Children/Male_Child_01/Textures/cm001_head_color.tga",
+        "local": "Male_Child_01/cm001_head_color.tga",
+        "sha256": "8bba0067268dd0b6e17a46a5b2c8090fc149e06776ac29caa89a22f497180580"
+      },
+      "normal": {
+        "upstream": "Assets/Avatars/Children/Male_Child_01/Textures/cm001_head_normal.tga",
+        "local": "Male_Child_01/cm001_head_normal.tga",
+        "sha256": "b4916e376b3a463d83864b9fc89af6fb7a6e22547c3fb7595ef8cc215d5c5b36"
+      }
+    }
+  ]
+}
