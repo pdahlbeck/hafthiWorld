@@ -25,12 +25,14 @@ def verified(entry):
     return path
 
 
-def resize(source, output, size, normal=False):
+def resize(source, output, size, normal=False, palette=False):
     # Use the pinned image's UV layout; only alter texel density.
     options = ["-set", "colorspace", "RGB"] if normal else []
+    palette_args = ["+dither", "-colors", "224"] if palette else []
+    destination = ("PNG8:" if palette else "") + str(output)
     subprocess.run(
         ["convert", str(source), *options, "-resize", f"{size}x{size}",
-         "-strip", "-quality", "88", str(output)],
+         "-strip", *palette_args, destination],
         check=True,
     )
 
@@ -104,9 +106,9 @@ def export(spec, temp):
     uv = mesh.uv_layers.new(name="Skin UV")
     obj = bpy.data.objects.new(spec["name"], mesh)
     bpy.context.collection.objects.link(obj)
-    color = temp / (spec["name"]+"-color.jpg")
-    normal = temp / (spec["name"]+"-normal.jpg")
-    resize(verified(spec["color"]), color, 512)
+    color = temp / (spec["name"]+"-color.png")
+    normal = temp / (spec["name"]+"-normal.png")
+    resize(verified(spec["color"]), color, 512, palette=True)
     resize(verified(spec["normal"]), normal, 256, normal=True)
     mesh.materials.append(material("Family skin", color, normal))
     if "hair" in spec:

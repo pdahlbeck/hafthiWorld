@@ -76,7 +76,7 @@ added. These heads use the existing actor heading, proportions and animation;
 there is no facial animation or save-format change. A simple head remains
 visible if the new material is still loading.
 
-The three embedded GLBs together are approximately 500 KiB. See
+The three embedded GLBs together are about 844 KiB. See
 [`family-face-sources.json`](../tools/art/family-face-sources.json) for the
 pinned source paths and original checksums. Download those files to the
 listed local paths, then run `HAFTHI_FAMILY_FACE_SOURCE=/path/to/cache
