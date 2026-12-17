@@ -757,7 +757,15 @@ mod tests {
             .query_filtered::<Entity, With<FarmVisual>>()
             .iter(app.world())
             .collect();
-        assert_eq!(visuals.len(), 72 + GRAIN_UNITS + 1);
+        // A single plant mesh replaces the 72 separate render roots.
+        assert_eq!(visuals.len(), 1 + GRAIN_UNITS + 1);
+        assert_eq!(
+            visuals
+                .iter()
+                .filter(|&&id| matches!(app.world().get::<FarmVisual>(id), Some(FarmVisual::Crop)))
+                .count(),
+            1,
+        );
         let worker = app
             .world_mut()
             .query_filtered::<Entity, With<Worker>>()
