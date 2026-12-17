@@ -207,38 +207,35 @@ fn setup(
             .with_scale(Vec3::new(2.8, 0.025, 0.06)),
         ));
     }
-    let green = materials.add(Color::srgb(0.32, 0.48, 0.16));
-    let gold = materials.add(Color::srgb(0.78, 0.60, 0.24));
-    let stalk = meshes.add(Cuboid::new(0.025, 0.60, 0.025));
-    let ear = meshes.add(Sphere::new(0.06).mesh().ico(1).expect("crop ear mesh"));
-    for row in 0..6 {
-        for col in 0..12 {
-            commands
-                .spawn((
-                    Transform::from_xyz(
-                        FIELD_CENTER.x - 1.3 + col as f32 * 0.23,
-                        0.26,
-                        FIELD_CENTER.y - 0.7 + row as f32 * 0.28,
-                    ),
-                    Visibility::Hidden,
-                    FarmVisual::Crop,
-                ))
-                .with_children(|p| {
-                    p.spawn((
-                        Mesh3d(stalk.clone()),
-                        MeshMaterial3d(green.clone()),
-                        Transform::from_xyz(0.0, 0.3, 0.0),
-                    ));
-                    p.spawn((
-                        Mesh3d(ear.clone()),
-                        MeshMaterial3d(green.clone()),
-                        Transform::from_xyz(0.0, 0.62, 0.0).with_scale(Vec3::new(0.7, 2.1, 0.7)),
-                    ));
-                });
-        }
-    }
+    let green = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.35, 0.53, 0.22),
+        perceptual_roughness: 0.96,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
+    let gold = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.88, 0.69, 0.35),
+        perceptual_roughness: 0.96,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
+    commands
+        .spawn((
+            Transform::from_xyz(FIELD_CENTER.x, 0.266, FIELD_CENTER.y),
+            Visibility::Hidden,
+            FarmVisual::Crop,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                Mesh3d(meshes.add(crate::art::cereal_plot(6, 12, 0.23, 0.28))),
+                MeshMaterial3d(green.clone()),
+                Transform::default(),
+            ));
+        });
     commands.insert_resource(CropColors { green, gold });
-    let sack = meshes.add(Sphere::new(0.20).mesh().ico(2).expect("sack mesh"));
+    let sack = meshes.add(crate::art::grain_sack());
     let cloth = materials.add(Color::srgb(0.66, 0.52, 0.32));
     for i in 0..GRAIN_UNITS {
         commands.spawn((
