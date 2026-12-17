@@ -173,6 +173,55 @@ enum MemberVisual {
 fn textured_yard_actor(id: u32) -> bool {
     id == crate::hunting::HUNTER || crate::expansion::member(id).is_some_and(|(_, role)| role == 0)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FamilyFace {
+    Woman,
+    Girl,
+    Boy,
+}
+impl FamilyFace {
+    fn for_member(id: u32) -> Option<Self> {
+        if id == HOME_TWO_PARTNER || crate::expansion::member(id).is_some_and(|(_, role)| role == 1)
+        {
+            Some(Self::Woman)
+        } else if matches!(id, HOME_TWO_YOUNGER | 11 | 25) {
+            // Liv, Tove and Gunn are the authored daughters on these rosters.
+            Some(Self::Girl)
+        } else if matches!(id, HOME_TWO_ELDER | HOME_TWO_BORN)
+            || crate::expansion::member(id).is_some_and(|(_, role)| role == 2)
+        {
+            Some(Self::Boy)
+        } else {
+            None
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Woman => "embedded://hafthi_world/models/family-woman.glb",
+            Self::Girl => "embedded://hafthi_world/models/family-girl.glb",
+            Self::Boy => "embedded://hafthi_world/models/family-boy.glb",
+        }
+    }
+}
+
+#[derive(Component)]
+struct FallbackFace(Entity);
+
+fn reveal_face(
+    ready: On<bevy::world_serialization::WorldInstanceReady>,
+    mut commands: Commands,
+    roots: Query<&FallbackFace>,
+) {
+    if let Ok(fallback) = roots.get(ready.entity) {
+        commands.entity(fallback.0).despawn();
+        commands
+            .entity(ready.entity)
+            .remove::<FallbackFace>()
+            .insert(Visibility::Inherited);
+    }
+}
+
 fn setup(
     mut commands: Commands,
     server: Res<AssetServer>,
@@ -241,26 +290,6 @@ fn setup(
                     Vec3::new(0., 0.823, 0.),
                     Vec3::new(0.184, 0.038, 0.14),
                 ),
-                (
-                    &skin,
-                    Vec3::new(0., 1.35, 0.018),
-                    Vec3::new(0.066, 0.11, 0.07),
-                ),
-                (
-                    &skin,
-                    Vec3::new(0., 1.463, 0.024),
-                    Vec3::new(0.117, 0.151, 0.112),
-                ),
-                (
-                    &hair,
-                    Vec3::new(0., 1.542, -0.024),
-                    Vec3::new(0.122, 0.103, 0.103),
-                ),
-                (
-                    &skin,
-                    Vec3::new(0., 1.456, 0.132),
-                    Vec3::new(0.025, 0.036, 0.028),
-                ),
             ] {
                 c.spawn((
                     Mesh3d(ball.clone()),
@@ -268,20 +297,63 @@ fn setup(
                     Transform::from_translation(at).with_scale(size),
                 ));
             }
-            if adult && !textured_yard_actor(id) {
+
+            let fallback = c
+                .spawn((Transform::default(), Visibility::Inherited))
+                .with_children(|c| {
+                    for (mat, at, size) in [
+                        (
+                            &skin,
+                            Vec3::new(0., 1.35, 0.018),
+                            Vec3::new(0.066, 0.11, 0.07),
+                        ),
+                        (
+                            &skin,
+                            Vec3::new(0., 1.463, 0.024),
+                            Vec3::new(0.117, 0.151, 0.112),
+                        ),
+                        (
+                            &hair,
+                            Vec3::new(0., 1.542, -0.024),
+                            Vec3::new(0.122, 0.103, 0.103),
+                        ),
+                        (
+                            &skin,
+                            Vec3::new(0., 1.456, 0.132),
+                            Vec3::new(0.025, 0.036, 0.028),
+                        ),
+                    ] {
+                        c.spawn((
+                            Mesh3d(ball.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::from_translation(at).with_scale(size),
+                        ));
+                    }
+                    if adult && !textured_yard_actor(id) {
+                        c.spawn((
+                            Mesh3d(ball.clone()),
+                            MeshMaterial3d(hair.clone()),
+                            Transform::from_xyz(0., 1.45, -0.107).with_scale(Vec3::splat(0.061)),
+                        ));
+                    }
+                    for side in [-1., 1.] {
+                        c.spawn((
+                            Mesh3d(ball.clone()),
+                            MeshMaterial3d(eyes.clone()),
+                            Transform::from_xyz(side * 0.043, 1.491, 0.123)
+                                .with_scale(Vec3::new(0.016, 0.008, 0.010)),
+                        ));
+                    }
+                })
+                .id();
+            if let Some(face) = FamilyFace::for_member(id) {
                 c.spawn((
-                    Mesh3d(ball.clone()),
-                    MeshMaterial3d(hair.clone()),
-                    Transform::from_xyz(0., 1.45, -0.107).with_scale(Vec3::splat(0.061)),
-                ));
-            }
-            for side in [-1., 1.] {
-                c.spawn((
-                    Mesh3d(ball.clone()),
-                    MeshMaterial3d(eyes.clone()),
-                    Transform::from_xyz(side * 0.043, 1.491, 0.123)
-                        .with_scale(Vec3::new(0.016, 0.008, 0.010)),
-                ));
+                    WorldAssetRoot(server.load(GltfAssetLabel::Scene(0).from_asset(face.path()))),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    FallbackFace(fallback),
+                ))
+                .observe(reveal_face);
             }
             for side in [-1.0_f32, 1.0] {
                 for (y, x, length, material, direction) in [
@@ -522,6 +594,23 @@ fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn families_use_age_appropriate_heads_without_replacing_the_worker_rig() {
+        for id in [6, 10, 13, 18, 21, 24, 27] {
+            assert_eq!(FamilyFace::for_member(id), Some(FamilyFace::Woman));
+        }
+        for id in [8, 11, 25] {
+            assert_eq!(FamilyFace::for_member(id), Some(FamilyFace::Girl));
+        }
+        for id in [7, 14, 16, 19, 22, 28] {
+            assert_eq!(FamilyFace::for_member(id), Some(FamilyFace::Boy));
+        }
+        for id in [1, 3, 9, 12, 15, 17, 20, 23, 26] {
+            assert_eq!(FamilyFace::for_member(id), None);
+        }
+    }
+
     #[test]
     fn yard_paths_are_clear_and_members_pause_as_well_as_walk() {
         let mut family = FamilyYard::default();

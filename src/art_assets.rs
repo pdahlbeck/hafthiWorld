@@ -24,6 +24,9 @@ pub fn register(app: &mut App) {
     pack!("materials/wool-normal.png");
     pack!("materials/wool-orm.png");
     pack!("models/textured-resident.glb");
+    pack!("models/family-woman.glb");
+    pack!("models/family-girl.glb");
+    pack!("models/family-boy.glb");
     pack!("shaders/coastal_water.wesl");
     pack!("shaders/coastal_ground.wesl");
     pack!("materials/meadow-color.png");
