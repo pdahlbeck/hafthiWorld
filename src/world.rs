@@ -553,10 +553,10 @@ fn inside_shore(p: Vec2) -> bool {
 // Two uneven groups and several clear gaps at the meadow edge. These are not
 // the indexed, harvestable woodland trees or managed tree plots in saved games.
 const PINE_EDGE: [Vec2; 9] = [
-    Vec2::new(-8.1, -8.7),
-    Vec2::new(-6.3, -7.2),
-    Vec2::new(-5.3, -9.6),
-    Vec2::new(-3.2, -8.8),
+    Vec2::new(-8.8, -8.6),
+    Vec2::new(-6.55, -7.35),
+    Vec2::new(-8.25, -10.75),
+    Vec2::new(-5.7, -10.2),
     Vec2::new(-0.2, -10.7),
     Vec2::new(1.2, -7.7),
     Vec2::new(2.3, -10.1),
