@@ -8,6 +8,8 @@ pub const FISH_UNITS: usize = 4;
 pub const BATCH_SIZE: usize = 2;
 pub const FISHING_SPOT: Vec2 = Vec2::new(-5.7, 6.0);
 pub const SALTING_TABLE: Vec2 = Vec2::new(-3.9, 4.75);
+pub(crate) const TABLETOP: f32 = 0.875;
+pub(crate) const TABLE_SALT: Vec2 = Vec2::new(SALTING_TABLE.x + 0.51, SALTING_TABLE.y - 0.22);
 pub const SALTING_WORK: Vec2 = Vec2::new(-3.9, 4.1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FishLocation {
@@ -196,31 +198,25 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    server: Option<Res<AssetServer>>,
 ) {
-    let wood = materials.add(Color::srgb(0.37, 0.25, 0.15));
+    let wood = materials.add(StandardMaterial {
+        // Geometry-only simulation harnesses do not need an asset server.
+        base_color_texture: server
+            .as_deref()
+            .map(|server| crate::coast::texture(server, "wood-color", true)),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
     let fresh = materials.add(Color::srgb(0.47, 0.63, 0.64));
     let preserved = materials.add(Color::srgb(0.65, 0.48, 0.29));
-    let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.09));
-    commands
-        .spawn((
-            Name::new("Salting work table"),
-            Transform::from_xyz(SALTING_TABLE.x, 0.0, SALTING_TABLE.y),
-            Visibility::Inherited,
-        ))
-        .with_children(|table| {
-            table.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(wood.clone()),
-                Transform::from_xyz(0.0, 0.78, 0.0).with_scale(Vec3::new(1.35, 0.12, 0.75)),
-            ));
-            for x in [-0.5, 0.5] {
-                table.spawn((
-                    Mesh3d(cube.clone()),
-                    MeshMaterial3d(wood.clone()),
-                    Transform::from_xyz(x, 0.49, 0.0).with_scale(Vec3::new(0.12, 0.6, 0.6)),
-                ));
-            }
-        });
+    commands.spawn((
+        Name::new("Salting work table"),
+        Mesh3d(meshes.add(crate::art::salting_bench())),
+        MeshMaterial3d(wood),
+        Transform::from_xyz(SALTING_TABLE.x, 0., SALTING_TABLE.y),
+        Visibility::Inherited,
+    ));
     let body = meshes.add(crate::art::shore_fish());
     for i in 0..FISH_UNITS {
         commands.spawn((
@@ -653,7 +649,8 @@ mod tests {
     fn actual_fish_salt_worker_and_visitor_entities_persist_through_both_views_and_meals() {
         use bevy::time::TimeUpdateStrategy;
         let mut app = App::new();
-        app.add_plugins(MinimalPlugins)
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
             .insert_resource(TimeUpdateStrategy::ManualDuration(
                 std::time::Duration::from_millis(100),
             ))
@@ -666,6 +663,7 @@ mod tests {
                 LivestockPlugin,
                 TradePlugin,
             ));
+        crate::art_assets::register(&mut app);
         app.update();
         let fish: Vec<_> = app
             .world_mut()
@@ -692,6 +690,8 @@ mod tests {
             .find_map(|(id, name)| (name.as_str() == "Fishing rowboat").then_some(id))
             .unwrap();
         let mut row_in_views = [false; 2];
+        let mut saw_staged_salt = false;
+        let mut saw_raw_and_preserved = [false; 2];
         let count = app.world().entities().len();
         order_chain(&mut app.world_mut().resource_mut::<Settlement>());
         for frame in 0..6500 {
@@ -707,12 +707,54 @@ mod tests {
                     == crate::camera::CameraMode::FirstPerson;
                 row_in_views[usize::from(first_person)] = true;
             }
+            let world = app.world();
+            let state = world.resource::<Settlement>();
+            let colors = world.resource::<FishColors>();
+            for &id in &fish {
+                let index = world.get::<FishVisual>(id).unwrap().0;
+                let location = state.fishery.fish[index];
+                if matches!(
+                    location,
+                    FishLocation::RawAtTable | FishLocation::PreservedAtTable
+                ) {
+                    let cured = location == FishLocation::PreservedAtTable;
+                    saw_raw_and_preserved[usize::from(cured)] = true;
+                    assert_eq!(
+                        world.get::<Transform>(id).unwrap().translation.xz(),
+                        table_position(index)
+                    );
+                    assert_eq!(*world.get::<Visibility>(id).unwrap(), Visibility::Visible);
+                    let material = world.get::<MeshMaterial3d<StandardMaterial>>(id).unwrap();
+                    assert_eq!(
+                        material.0,
+                        if cured {
+                            &colors.preserved
+                        } else {
+                            &colors.fresh
+                        }
+                        .clone()
+                    );
+                }
+            }
+            if state.barter.count(SaltLocation::AtSalting) == 1 {
+                saw_staged_salt = true;
+                assert_eq!(
+                    salt.iter()
+                        .filter(|&&id| world.get::<Transform>(id).unwrap().translation.xz()
+                            == TABLE_SALT
+                            && *world.get::<Visibility>(id).unwrap() == Visibility::Visible)
+                        .count(),
+                    1
+                );
+            }
             balance(
                 app.world().resource::<Settlement>(),
                 app.world().get::<Worker>(worker).unwrap(),
             );
         }
         assert_eq!(row_in_views, [true; 2]);
+        assert!(saw_staged_salt);
+        assert_eq!(saw_raw_and_preserved, [true; 2]);
         assert_eq!(app.world().resource::<Settlement>().household.fish_used, 4);
         assert_eq!(
             app.world()

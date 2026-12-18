@@ -1,6 +1,8 @@
 //! Original procedural sculpted meshes. These shapes do not define simulation or collision.
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 
+mod salting_bench;
+pub(crate) use salting_bench::salting_bench;
 mod small_thatch;
 pub(crate) use small_thatch::small_thatch;
 mod wattle;
