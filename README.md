@@ -316,6 +316,7 @@ The timber chain has one founder by default, three fixed trees, one timber mater
 - `world.rs`: grass/pines/farmstead, daylight/sky/fog and shared shore/obstacle queries.
 - `coast.rs`: continuous shore/meadow/shelf meshes, layered limestone and tiled PBR surfaces.
 - `footpaths.rs`: original terrain-wear mask connects the pier, booth, yard and built farmsteads. Private approaches follow existing completed houses, including in older saves; the mask does not affect terrain heights or routes.
+- `art/small_thatch.rs`: four original reed and timber roof profiles for the smaller farmsteads, with deep eaves, overlapping ridges and tied spars. Finish geometry inherits the actual construction visibility; collision, timber cost and saves are unchanged.
 - `art/wattle.rs`: hand-woven rods and irregular stakes on the three existing sheepfold edges; the yard-side opening and navigation footprint are unchanged.
 - `resident.rs` / `art_assets.rs`: first skinned resident study, saved-clock bone poses and embedded runtime art.
 - `performance.rs`: low/high render settings, rolling CPU wall-frame statistics and a timed CSV benchmark. It never changes settlement resources or work.

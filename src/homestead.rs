@@ -248,7 +248,7 @@ fn setup_site(
         base_color: finish.wall,
         ..crate::coast::material(server, "wood")
     });
-    let roof = materials.add(StandardMaterial {
+    let roof_material = materials.add(StandardMaterial {
         base_color: finish.roof,
         base_color_texture: Some(crate::coast::texture(&server, "thatch-color", true)),
         normal_map_texture: Some(crate::coast::texture(&server, "thatch-normal", false)),
@@ -336,14 +336,32 @@ fn setup_site(
             Visibility::Hidden,
         ));
     }
-    commands.spawn((
-        Part { site, stage: 3 },
-        Name::new("Timber farmstead thatch"),
-        Mesh3d(meshes.add(crate::art::thatch_roof())),
-        MeshMaterial3d(roof),
-        Transform::from_xyz(center.x, floor, center.y).with_scale(Vec3::new(0.78, 0.79, 0.72)),
-        Visibility::Hidden,
-    ));
+    let [reeds, spars, ties] = crate::art::small_thatch(site);
+    let bindings = materials.add(StandardMaterial {
+        perceptual_roughness: 1.,
+        ..default()
+    });
+    let roof = commands
+        .spawn((
+            Part { site, stage: 3 },
+            Name::new("Timber farmstead thatch"),
+            Transform::from_xyz(center.x, floor, center.y).with_scale(Vec3::new(0.78, 0.79, 0.72)),
+            Visibility::Hidden,
+        ))
+        .id();
+    commands.entity(roof).with_children(|roof| {
+        for (name, mesh, material) in [
+            ("Layered eaves and thatch", reeds, roof_material),
+            ("Ridge spars", spars, wood.clone()),
+            ("Ridge ties", ties, bindings),
+        ] {
+            roof.spawn((
+                Name::new(name),
+                Mesh3d(meshes.add(mesh)),
+                MeshMaterial3d(material),
+            ));
+        }
+    });
     let mut gable = Mesh::new(
         bevy::mesh::PrimitiveTopology::TriangleList,
         bevy::asset::RenderAssetUsages::default(),
@@ -521,6 +539,73 @@ mod tests {
         assert_eq!(w.task, Task::Idle);
         (s, w)
     }
+    #[test]
+    fn roof_assembly_is_inherited_only_after_real_construction_finishes() {
+        use crate::expansion::{self, Phase};
+        use bevy::camera::visibility::VisibilityPlugin;
+
+        let (mut settlement, _) = built();
+        settlement.homestead.arrived = true;
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), VisibilityPlugin))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>()
+            .init_asset::<StandardMaterial>()
+            .insert_resource(settlement)
+            .add_plugins(HomesteadPlugin);
+        crate::art_assets::register(&mut app);
+        app.update();
+        let world = app.world_mut();
+        let (root, children) = world
+            .query::<(Entity, &Name, &Part, &Children)>()
+            .iter(world)
+            .find_map(|(id, name, part, children)| {
+                (part.site == 1 && name.as_str() == "Timber farmstead thatch")
+                    .then(|| (id, children.to_vec()))
+            })
+            .expect("farmstead 3 roof root");
+        assert_eq!(children.len(), 3);
+
+        for (target, visible) in [
+            (Phase::Asking, false),
+            (Phase::Assembling, false),
+            (Phase::Settled, true),
+        ] {
+            {
+                let mut s = app.world_mut().resource_mut::<Settlement>();
+                for _ in 0..4000 {
+                    expansion::advance(&mut s, 0.25);
+                    if s.expansion
+                        .families
+                        .first()
+                        .is_some_and(|f| f.phase == target)
+                    {
+                        break;
+                    }
+                }
+                assert_eq!(s.expansion.families[0].phase, target);
+                if target == Phase::Asking {
+                    assert!(expansion::receive_request(&mut s).contains("welcomed"));
+                } else {
+                    assert_eq!(s.count(LogLocation::ExpansionBuilt(3)), TIMBER_COST);
+                }
+            }
+            app.update();
+            assert_eq!(
+                app.world().get::<InheritedVisibility>(root).unwrap().get(),
+                visible
+            );
+            for &child in &children {
+                assert!(app.world().get::<Mesh3d>(child).is_some());
+                assert_eq!(
+                    app.world().get::<InheritedVisibility>(child).unwrap().get(),
+                    visible
+                );
+            }
+        }
+    }
+
     #[test]
     fn real_construction_preserves_timber_and_clear_approaches() {
         let (mut s, mut w) = built();
