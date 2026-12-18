@@ -326,7 +326,7 @@ The timber chain has one founder by default, three fixed trees, one timber mater
 - `farming.rs`: repeatable crop cycles, explicit seed reservation and cumulative grain accounting, plus persistent field/crop/sack visuals. It reads the shared settlement/worker state; it never advances work in rendering.
 - `livestock.rs`: deterministic bounded grazing, finite fleece state, the three-sided wooden pen and persistent sheep/wool visuals. Work and transport still belong to the shared worker.
 - `fishing.rs`: finite raw/preserved fish, salting and persistent catch/table entities. The plank bench in `art/salting_bench.rs` holds those same real fish and salt pouches; it creates no stock or new navigation obstacles.
-- `fishing_boat.rs`: shared fishing route, separate skiff, seated worker and oar poses.
+- `fishing_boat.rs`: shared fishing route, separate skiff, seated worker and oar poses. The low timber landing in `art/fishing_landing.rs` adds visible supports under the original steps, without changing the route or boarding heights.
 - `coastal_work.rs`: a child module of simulation implementing physical catch, ingredient, output and home-food transport using the same worker and one-cargo rule.
 - `hearth.rs`: owned firewood demand that advances only during calendar winter, a three-log home supply target and a persistent door-side wood rack. It consumes only actually delivered owned logs; transport belongs to the worker.
 - `household.rs`: one household ID, its owned pantry and common grain/fish ration clock and a persistent visible storage rack by the house door. The worker is assigned to that household; supply movement belongs to the common worker task machine. Pure work progression has no camera/rendering/input dependency.

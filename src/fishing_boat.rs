@@ -225,22 +225,12 @@ fn setup(
                 }
             }
         });
-    // The short original landing makes the transition from the dry route to
-    // the real boat visible. It is not part of the trading animation.
-    for i in 0..10 {
-        let z = PIER_START.y + i as f32 * 0.23;
-        commands.spawn((
-            Mesh3d(block.clone()),
-            MeshMaterial3d(wood.clone()),
-            Transform::from_xyz(BERTH.x, 0.12 - i as f32 * 0.031, z)
-                .with_rotation(Quat::from_rotation_y(if i % 2 == 0 {
-                    0.008
-                } else {
-                    -0.008
-                }))
-                .with_scale(Vec3::new(0.70, 0.08, 0.23)),
-        ));
-    }
+    commands.spawn((
+        Name::new("Low timber fishing landing"),
+        Mesh3d(meshes.add(crate::art::fishing_landing(PIER_START))),
+        MeshMaterial3d(wood),
+        Transform::from_xyz(PIER_START.x, 0., PIER_START.y),
+    ));
 }
 
 fn sync(

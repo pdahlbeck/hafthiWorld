@@ -1,6 +1,8 @@
 //! Original procedural sculpted meshes. These shapes do not define simulation or collision.
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 
+mod fishing_landing;
+pub(crate) use fishing_landing::fishing_landing;
 mod salting_bench;
 pub(crate) use salting_bench::salting_bench;
 mod small_thatch;
