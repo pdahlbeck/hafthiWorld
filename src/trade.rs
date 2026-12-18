@@ -310,7 +310,9 @@ fn sync(
         *visibility = Visibility::Visible;
         let (p, y) = match settlement.barter.salt[visual.0] {
             SaltLocation::Consumed => unreachable!(),
-            SaltLocation::AtSalting => (crate::fishing::SALTING_TABLE + Vec2::new(0.45, 0.0), 1.0),
+            SaltLocation::AtSalting => {
+                (crate::fishing::TABLE_SALT, crate::fishing::TABLETOP + 0.152)
+            }
             SaltLocation::Paid if settlement.barter.crew_pickup == Some(visual.0) => {
                 (STALL_ORIGIN + Vec2::new(-0.88, 0.), 0.91)
             }
