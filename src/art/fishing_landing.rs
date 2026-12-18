@@ -109,7 +109,7 @@ mod tests {
             let z = i as f32 * STEP;
             let top = vertices
                 .iter()
-                .filter(|v| v[0].abs() < 0.3 && (v[2] - z).abs() < 0.115)
+                .filter(|v| (v[2] - z).abs() < 0.115)
                 .map(|v| v[1])
                 .max_by(f32::total_cmp)
                 .expect("step surface");
