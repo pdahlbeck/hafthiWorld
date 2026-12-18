@@ -10,6 +10,52 @@ use bevy::{
 pub const WATER_LEVEL: f32 = -0.38;
 pub const MIN: Vec2 = Vec2::new(-60., -80.);
 pub const MAX: Vec2 = Vec2::new(60., 28.);
+// Small clusters, different distances from water and long stretches of bare shore.
+type RaukSite = (f32, f32, coast::Rauk, Vec3, f32);
+const RAUKS: [RaukSite; 6] = [
+    (
+        14.4,
+        1.36,
+        coast::Rauk::Bluff,
+        Vec3::new(1.62, 3.02, 0.88),
+        -0.25,
+    ),
+    (
+        17.2,
+        3.12,
+        coast::Rauk::Leaning,
+        Vec3::new(0.94, 2.18, 0.74),
+        0.90,
+    ),
+    (
+        21.5,
+        1.62,
+        coast::Rauk::Shelf,
+        Vec3::new(1.82, 1.30, 0.91),
+        -0.28,
+    ),
+    (
+        37.8,
+        2.05,
+        coast::Rauk::Overhang,
+        Vec3::new(1.18, 3.96, 0.94),
+        -0.73,
+    ),
+    (
+        47.5,
+        1.49,
+        coast::Rauk::Bluff,
+        Vec3::new(1.33, 2.27, 0.92),
+        0.38,
+    ),
+    (
+        50.0,
+        3.38,
+        coast::Rauk::Shelf,
+        Vec3::new(1.16, 1.31, 0.82),
+        1.46,
+    ),
+];
 /// Dry beach crest, also used by the analytical shore/water material.
 pub fn shoreline(x: f32) -> f32 {
     8.7 + 1.4 * (x * 0.075).sin() + 0.5 * (x * 0.29).sin()
@@ -342,17 +388,14 @@ pub fn spawn(
         MeshMaterial3d(stone.clone()),
         Transform::from_xyz(-7., 0.32, 1.).with_scale(Vec3::new(1.5, 1.2, 1.)),
     ));
-    for (i, x) in [19., 27., 36., 44., 53.].into_iter().enumerate() {
-        let z = shoreline(x) + 0.8 + noise(i as u32 + 702) * 0.7;
-        let vertical = 2.8 + noise(i as u32 + 700) * 1.5;
+    for (i, &(x, offset, shape, size, angle)) in RAUKS.iter().enumerate() {
+        let p = Vec2::new(x, shoreline(x) + offset);
         commands.spawn((
-            Mesh3d(meshes.add(coast::limestone_stack(i as u32 * 71))),
+            Mesh3d(meshes.add(coast::limestone_stack(shape, 910 + i as u32 * 71))),
             MeshMaterial3d(stone.clone()),
-            Transform::from_xyz(x, height(Vec2::new(x, z)), z).with_scale(Vec3::new(
-                0.7 + noise(i as u32 + 701) * 0.5,
-                vertical,
-                0.9,
-            )),
+            Transform::from_xyz(p.x, height(p), p.y)
+                .with_rotation(Quat::from_rotation_y(angle))
+                .with_scale(size),
             Name::new("Eroded limestone stack"),
         ));
     }
@@ -555,6 +598,23 @@ mod tests {
         {
             assert!(!wall_blocks(p) && !tree_blocks(p));
         }
+    }
+    #[test]
+    fn stacks_stay_off_the_dry_walking_surface_and_away_from_boats() {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        for (i, &(x, offset, shape, size, angle)) in RAUKS.iter().enumerate() {
+            let p = Vec2::new(x, shoreline(x) + offset);
+            let mesh = coast::limestone_stack(shape, 910 + i as u32 * 71);
+            let Some(Float32x3(points)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+                panic!("stack positions");
+            };
+            for v in points {
+                let v = Quat::from_rotation_y(angle) * (Vec3::from_array(*v) * size);
+                let world = p + v.xz();
+                assert!(!dry(world) && world.x > 11., "{world:?}");
+            }
+        }
+        assert!(RAUKS.windows(2).any(|pair| pair[1].0 - pair[0].0 > 15.));
     }
     #[test]
     fn normals_are_finite_and_chunk_edges_match() {
