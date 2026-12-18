@@ -5,9 +5,14 @@ Sources consulted 2026-10-21. All meshes and colors in this scene are authored i
 - [SGU: Sveriges berggrund](https://www.sgu.se/om-geologi/berg/sveriges-berggrund/) identifies Gotland among the areas with a sedimentary cover. [SGU: karst on Gotland](https://www.sgu.se/om-sgu/nyheter/2022/april/sgu-har-undersokt-karst-pa-gotland/) describes carbonate bedrock, exposed rock and limestone layers. This supports the limestone material vocabulary. It does **not** establish the shoreline of any particular farm around 900 CE, or justify a medieval/modern quarry industry in the simulation.
 - [Gotlands Museum: Midgård – Gotlands vikingar](https://www.gotlandsmuseum.se/utstallning/midgard/) emphasizes everyday environments, material culture and interaction with nature in a Gotland-specific Viking Age context. This is broad contextual support, **not** documentation for this house's dimensions, roof covering, joinery or farm layout.
 
-The scene is a fictional, very small coastal clearing, not a reconstruction of a named site. The low irregular shore, planted-looking pine group, meadow grass density, simplified timber walls, pitched roof with a straw-colored covering, door placement and warm palette are artistic interpretations. The roof is not claimed as a verified Gotlandic building type from 900 CE. Archaeological plans and specialist evidence are still needed before claiming a specific regional building reconstruction. Present-day farm museums must not be treated as direct Viking Age evidence.
+The scene is a fictional, very small coastal clearing, not a reconstruction of a named site. The low irregular shore, uneven pine groups, meadow grass density, simplified timber walls, pitched roof with a straw-colored covering, door placement and warm palette are artistic interpretations. The roof is not claimed as a verified Gotlandic building type from 900 CE. Archaeological plans and specialist evidence are still needed before claiming a specific regional building reconstruction. Present-day farm museums must not be treated as direct Viking Age evidence.
 
 The shallow-water bands and broken wave lines are stylized color/depth cues, not bathymetry, tide simulation or a reconstruction of historical sea level. The sun's path, 12-minute day, readable night lighting and wind phase are presentation choices, not astronomical or meteorological models. Gameplay work durations, walking clearance and six-log yields remain technical choices. This PR adds no mining, agriculture, weather or household claims.
+
+
+## Irregular shore and woodland edge
+
+[SGU's regional geological map description, figure 15](https://resource.sgu.se/dokument/publikation/k/k221beskrivning/k221-beskrivning.pdf#page=25) contrasts tall irregular stacks, an arch, and low limestone remnants. The game uses original chipped bluffs, leaning columns, stepped shelves and a taller overhang in separate groups, not a reconstruction of any of the photographed sites or their historical shorelines. The meadow-edge pines vary in height and crown spread; the independently indexed woodland trees and managed plots retain their original positions.
 
 ## First crop slice
 

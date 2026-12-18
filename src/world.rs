@@ -376,16 +376,22 @@ fn spawn_pines(
         ],
         0.018,
     ));
-    for i in 0..9 {
-        let Vec2 { x, y: z } = pine_position(i);
+    for (i, &p) in PINE_EDGE.iter().enumerate() {
+        let i = i as u32;
+        let Vec2 { x, y: z } = p;
+        let ground = crate::landscape::height(p);
+        let stature = 0.72 + noise(i * 19 + 812) * 0.42;
+        let crown = 0.78 + noise(i * 19 + 813) * 0.49;
         commands.spawn((
             Mesh3d(trunk.clone()),
             MeshMaterial3d(timber.clone()),
-            Transform::from_xyz(x, 2.90, z),
+            Transform::from_xyz(x, ground + 2.70 * stature, z)
+                .with_scale(Vec3::new(crown, stature, crown)),
         ));
         for layer in 0..5 {
-            let h = 2.75 + layer as f32 * 0.52;
-            let width = (1.35 - layer as f32 * 0.20) * (0.90 + noise(i + 300) * 0.2);
+            let h = ground
+                + (2.55 + layer as f32 * 0.52 + noise(i * 10 + layer + 310) * 0.18) * stature;
+            let width = (1.35 - layer as f32 * 0.20) * crown;
             let branches = if quality == VisualQuality::High { 5 } else { 3 };
             for bough in 0..branches {
                 let angle = bough as f32 * std::f32::consts::TAU / branches as f32
@@ -408,7 +414,11 @@ fn spawn_pines(
                         z + offset.y,
                     )
                     .with_rotation(Quat::from_rotation_y(angle))
-                    .with_scale(Vec3::new(width * 0.86, 0.8, width * 0.72)),
+                    .with_scale(Vec3::new(
+                        width * 0.86,
+                        0.8 * stature,
+                        width * 0.72,
+                    )),
                 ));
             }
         }
@@ -540,12 +550,19 @@ fn daylight(
 fn inside_shore(p: Vec2) -> bool {
     crate::landscape::dry(p)
 }
-fn pine_position(i: u32) -> Vec2 {
-    Vec2::new(
-        -7.7 + i as f32 * 1.7 + (noise(i + 200) - 0.5) * 0.8,
-        -6.65 - noise(i + 201) * 0.65,
-    )
-}
+// Two uneven groups and several clear gaps at the meadow edge. These are not
+// the indexed, harvestable woodland trees or managed tree plots in saved games.
+const PINE_EDGE: [Vec2; 9] = [
+    Vec2::new(-8.8, -8.6),
+    Vec2::new(-6.55, -7.35),
+    Vec2::new(-8.25, -10.75),
+    Vec2::new(-5.7, -10.2),
+    Vec2::new(-0.2, -10.7),
+    Vec2::new(1.2, -7.7),
+    Vec2::new(2.3, -10.1),
+    Vec2::new(4.2, -9.4),
+    Vec2::new(5.15, -7.3),
+];
 pub fn walkable(p: Vec2) -> bool {
     walkable_with(p, None)
 }
@@ -561,7 +578,9 @@ fn walkable_with(p: Vec2, woodland: Option<&crate::woodland::Woodland>) -> bool 
         && !crate::trade::booth_blocks(p)
         && !(p.x > -0.10 && p.x < 4.10 && p.y.abs() < 2.85)
         && !(p.x > -8.85 && p.x < -5.15 && p.y > 0.05 && p.y < 1.95)
-        && !(0..9).any(|i| p.distance_squared(pine_position(i)) < 0.35_f32.powi(2))
+        && !PINE_EDGE
+            .iter()
+            .any(|q| p.distance_squared(*q) < 0.35_f32.powi(2))
 }
 #[cfg(test)]
 pub fn slide(position: Vec2, displacement: Vec2) -> Vec2 {
@@ -606,8 +625,19 @@ mod tests {
         assert!(
             walkable(Vec2::new(0., -20.)) || crate::landscape::tree_blocks(Vec2::new(0., -20.))
         );
-        for i in 0..9 {
-            assert!(!walkable(pine_position(i)));
+        assert!(PINE_EDGE.iter().any(|p| p.y < -10.));
+        assert!(PINE_EDGE.iter().any(|p| p.y > -7.5));
+        for p in PINE_EDGE {
+            assert!(crate::landscape::dry(p));
+            assert!(!walkable(p));
+        }
+        // Open meadow gap and passage to the milking pasture.
+        for p in [
+            Vec2::new(-1.9, -8.9),
+            Vec2::new(6.5, -7.5),
+            Vec2::new(9.2, -5.85),
+        ] {
+            assert!(walkable(p));
         }
         for p in crate::simulation::TREE_POSITIONS {
             assert!(walkable(p));
