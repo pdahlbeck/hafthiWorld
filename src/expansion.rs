@@ -234,6 +234,33 @@ impl Expansion {
         self.families[slot].field.as_ref()?.queued_work(calendar)
     }
 
+    pub(crate) fn queued_supply_work(
+        &self,
+        id: u32,
+        s: &Settlement,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        let (slot, offset) = self.resident_adult_slot(id)?;
+        let family = &self.families[slot];
+        let [grower, partner, _] = self.member_ids(slot);
+        let salter = self.salter_id();
+        let own_food = family
+            .field
+            .as_ref()
+            .map_or(0, |field| field.food(id_for(slot)));
+        let field_work = family
+            .field
+            .as_ref()
+            .is_some_and(|field| field.activity().is_some());
+        family.supplies.as_ref()?.queued_work(
+            s,
+            own_food,
+            offset == 1,
+            salter == Some(grower),
+            salter != Some(partner),
+            field_work,
+        )
+    }
+
     pub(crate) fn skill_of(&self, id: u32) -> Option<Skill> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
@@ -1304,6 +1331,65 @@ mod tests {
         assert_eq!(s.logs[id], Log::Home(3));
         assert_eq!(s.count(Log::Home(3)), 1);
         assert_eq!(s.count(Log::Home(4)), 0);
+        assert!(!s.household_routine);
+    }
+
+    #[test]
+    fn saved_supply_queue_follows_owner_surplus_and_physical_trip() {
+        use crate::simulation::LogLocation as Log;
+        let (mut s, _) = test_village();
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        let [head, partner, child] = s.expansion.member_ids(0);
+        let status = |s: &Settlement, id| s.expansion.queued_supply_work(id, s);
+        assert!(s.expansion.order_supplies(partner, SupplyOrder::Food));
+        assert_eq!(
+            status(&s, partner),
+            Some(("bring food", Some("no shared food surplus")))
+        );
+        assert_eq!(status(&s, head), None);
+        assert_eq!(status(&s, child), None);
+        let saved = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&saved).unwrap();
+        assert_eq!(serde_json::to_string(&s).unwrap(), saved);
+        assert_eq!(
+            status(&s, partner),
+            Some(("bring food", Some("no shared food surplus")))
+        );
+
+        assert!(s.expansion.order_supplies(partner, SupplyOrder::Firewood));
+        assert_eq!(status(&s, partner), Some(("bring firewood", None)));
+        advance(&mut s, 0.125);
+        assert_eq!(
+            pose(&s, partner).unwrap().activity,
+            "Fetching firewood from the shared stores"
+        );
+        assert_eq!(status(&s, partner), None);
+
+        // A different adult's order for the same supply must not be hidden
+        // or consumed by the outgoing partner's trip.
+        assert!(s.expansion.order_supplies(head, SupplyOrder::Firewood));
+        assert_eq!(
+            status(&s, head),
+            Some(("bring firewood", Some("supply trip in progress")))
+        );
+        assert_eq!(status(&s, partner), None);
+        wait_for(&mut s, |s| carries_log(&s.expansion, partner));
+        let Cargo::Wood(log) = cargo(&s.expansion).next().unwrap() else {
+            panic!("expected a physical log");
+        };
+        assert_eq!(s.logs[log], Log::Carried);
+        wait_for(&mut s, |s| {
+            s.expansion.families[0].supplies.as_ref().unwrap().idle()
+        });
+        assert_eq!(s.logs[log], Log::Home(3));
+        assert_eq!(
+            status(&s, head),
+            Some(("bring firewood", Some("home wood rack stocked")))
+        );
+        assert_eq!(status(&s, partner), None);
         assert!(!s.household_routine);
     }
 
