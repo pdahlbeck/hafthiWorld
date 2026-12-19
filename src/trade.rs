@@ -138,6 +138,7 @@ fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    server: Option<Res<AssetServer>>,
 ) {
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
     let timber = materials.add(Color::srgb(0.31, 0.20, 0.12));
@@ -146,11 +147,14 @@ fn setup(
         materials.add(Color::srgb(0.47, 0.33, 0.20)),
         materials.add(Color::srgb(0.43, 0.31, 0.19)),
     ];
-    let shakes = [
-        materials.add(Color::srgb(0.30, 0.27, 0.21)),
-        materials.add(Color::srgb(0.36, 0.31, 0.24)),
-        materials.add(Color::srgb(0.39, 0.34, 0.25)),
-    ];
+    let roof = meshes.add(crate::art::booth_roof(BACK_X));
+    let weathered_wood = materials.add(StandardMaterial {
+        base_color_texture: server
+            .as_deref()
+            .map(|s| crate::coast::texture(s, "wood-color", true)),
+        perceptual_roughness: 0.96,
+        ..default()
+    });
     let limestone = materials.add(Color::srgb(0.58, 0.55, 0.49));
     let cloth = materials.add(Color::srgb(0.46, 0.22, 0.15));
     let pale = materials.add(Color::srgb(0.85, 0.83, 0.74));
@@ -230,21 +234,6 @@ fn setup(
                     Quat::IDENTITY,
                 );
             }
-            let pitch: f32 = 0.268;
-            for row in 0..5 {
-                let x = -1.12 + row as f32 * 0.40;
-                for i in 0..8 {
-                    let stagger = 0.10 * (row % 2) as f32;
-                    let z = (i as f32 - 3.5) * 0.33 + stagger - 0.05;
-                    board(
-                        "Overlapping wooden roof shake",
-                        &shakes[(i + 2 * row) % shakes.len()],
-                        Vec3::new(x, 1.75 + (x - BACK_X) * pitch.tan() + row as f32 * 0.014, z),
-                        Vec3::new(0.55, 0.065, 0.325),
-                        Quat::from_rotation_z(pitch),
-                    );
-                }
-            }
             // Paid wool and offered salt remain the actual existing cargo meshes,
             // on separate low mats so both are visible through the open front.
             for (z, material) in [(-0.65, &boards[1]), (0.7, &cloth)] {
@@ -263,6 +252,12 @@ fn setup(
                     Quat::IDENTITY,
                 );
             }
+            stall.spawn((
+                Name::new("Trade booth hand-split roof"),
+                Mesh3d(roof),
+                MeshMaterial3d(weathered_wood),
+                Transform::default(),
+            ));
         });
     // A wall-hung shelf in the existing booth footprint. It does not change
     // cargo locations, offer quantities, or block the open approach.
