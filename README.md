@@ -627,6 +627,11 @@ Six snapshot tests check uninterrupted versus restored continuation throughout b
 
 ## First outbound wool collection
 
+After **U**, the Boat panel and the on-screen status show the next part of the
+actual trade chain: order barter (**J**), shear sheep (**C**) if more wool is
+needed, or wait for a delivery already in progress. The vessel still waits
+for all four paid wool bundles and for paid salt to reach storage.
+
 This package connects **arrival → physical loading → departure** to the existing wool/salt trade. **U / Boat** requests one collection voyage. The boat waits off scene until **all four wool bundles have actually been delivered to the shore visitor and both paid salt pouches have been carried back** (or subsequently used for salting). Missing fleece, stored wool or incomplete payment cannot summon a usable cargo. C and J remain the orders for obtaining/trading wool; U grants no wool, salt, payment or extra harvest.
 
 The boat approaches an authored southwestern landing over **20 simulation seconds**, then waits without a deadline. The resident assigned to coastal work carries each of the booth's existing bundles from the wool mat to the dry-land handover point, places it aboard, and returns to the booth before choosing more work. The founder performs this if solo; an invited coastal helper takes it after completing any current coastal job. Home fish supply and salting retain priority. Carrying uses the same worker cargo slot and the same four persistent wool meshes. They move from **trader → carried → aboard → exported**. This is forwarding the booth's already-paid goods, with no second sale or reward.

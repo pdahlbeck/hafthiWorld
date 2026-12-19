@@ -65,6 +65,11 @@ impl Barter {
     pub fn count(&self, location: SaltLocation) -> usize {
         self.salt.iter().filter(|&&s| s == location).count()
     }
+    pub(crate) fn remaining_wool_price(&self, wool: &[WoolLocation]) -> usize {
+        let delivered = wool.iter().filter(|&&w| w == WoolLocation::Trader).count();
+        WOOL_PRICE - delivered % WOOL_PRICE
+    }
+
     pub fn wool_candidate(&self, wool: &[WoolLocation]) -> Option<usize> {
         if !self.ordered
             || self.count(SaltLocation::Offered) == 0
@@ -72,8 +77,7 @@ impl Barter {
         {
             return None;
         }
-        let delivered = wool.iter().filter(|&&w| w == WoolLocation::Trader).count();
-        let needed = WOOL_PRICE - delivered % WOOL_PRICE;
+        let needed = self.remaining_wool_price(wool);
         // Do not start a new payment with less than its full remaining price in storage.
         if wool.iter().filter(|&&w| w == WoolLocation::Stored).count() < needed {
             return None;

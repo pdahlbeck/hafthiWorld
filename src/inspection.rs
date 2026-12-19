@@ -1009,7 +1009,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::Boat => {
             let mut text = format!(
                 "WOOL COLLECTION BOAT\n{}\nVisiting sailors: {}\n\nCollection manifest",
-                s.voyage.label(),
+                s.collection_status(),
                 if s.voyage.visible() {
                     "2 aboard"
                 } else {
