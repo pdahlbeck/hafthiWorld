@@ -25,6 +25,60 @@ pub struct Voyage {
     pub phase: VoyagePhase,
     elapsed: f64,
 }
+fn paid_salt_in_transit(salt: &[SaltLocation]) -> bool {
+    salt.iter()
+        .any(|loc| matches!(loc, SaltLocation::Paid | SaltLocation::Carried))
+}
+
+fn trade_complete(wool: &[WoolLocation; WOOL_UNITS], salt: &[SaltLocation]) -> bool {
+    wool.iter().all(|&loc| loc == WoolLocation::Trader)
+        && !salt.contains(&SaltLocation::Offered)
+        && !paid_salt_in_transit(salt)
+}
+
+impl Settlement {
+    /// Observes the same shipment and barter gates without placing work orders.
+    pub(crate) fn collection_status(&self) -> &'static str {
+        match self.voyage.phase {
+            VoyagePhase::Completed => self
+                .next_shore_round_blocker()
+                .unwrap_or("U: start the next coastal production and trade round"),
+            VoyagePhase::WaitingForTrade => self.collection_trade_status(),
+            _ => self.voyage.label(),
+        }
+    }
+
+    fn collection_trade_status(&self) -> &'static str {
+        let wool = &self.flock.wool;
+        let salt = &self.barter.salt;
+        if trade_complete(wool, salt) {
+            return "trade complete; ready to approach";
+        }
+        if paid_salt_in_transit(salt) {
+            return "waiting for paid salt to reach storage";
+        }
+        if !salt.contains(&SaltLocation::Offered) {
+            return "waiting for all paid wool at the booth";
+        }
+        if !self.barter.ordered {
+            return "J: order wool-for-salt trade";
+        }
+        if self.barter.wool_candidate(wool).is_some() {
+            return "wool ready for barter";
+        }
+        let needed = self.barter.remaining_wool_price(wool);
+        let stored = self.flock.count(WoolLocation::Stored);
+        let being_delivered = self.flock.count(WoolLocation::Carried);
+        if stored + being_delivered >= needed || self.flock.shearing_pending() {
+            return "waiting for wool delivery";
+        }
+        if self.flock.count(WoolLocation::Fleece) > 0 {
+            return "C: shear sheep for more wool";
+        }
+        "waiting for enough wool to pay for salt"
+    }
+}
+
 impl Voyage {
     pub fn request(&mut self) -> bool {
         if self.phase != VoyagePhase::NotOrdered {
@@ -93,14 +147,7 @@ impl Voyage {
         loop {
             match self.phase {
                 VoyagePhase::WaitingForTrade => {
-                    if !wool.iter().all(|&w| w == WoolLocation::Trader)
-                        || salt.iter().any(|s| {
-                            matches!(
-                                s,
-                                SaltLocation::Offered | SaltLocation::Paid | SaltLocation::Carried
-                            )
-                        })
-                    {
+                    if !trade_complete(wool, salt) {
                         return;
                     }
                     self.phase = VoyagePhase::Arriving;
@@ -410,12 +457,7 @@ fn sync(
         };
         let completed =
             s.shore_cycles.retired_rounds + u64::from(s.voyage.phase == VoyagePhase::Completed);
-        let next = if s.voyage.phase == VoyagePhase::Completed {
-            s.next_shore_round_blocker()
-                .unwrap_or("U: start the next coastal production and trade round")
-        } else {
-            s.voyage.label()
-        };
+        let next = s.collection_status();
         text.0 = format!(
             "Boat: {next}\nWool: aboard {}/4 | exported {}/4 | completed voyages {completed}",
             s.flock.count(WoolLocation::Aboard),
@@ -609,6 +651,47 @@ mod tests {
         voyage.advance(1000.0, &mut wool, &salt);
         assert_eq!(wool, [WoolLocation::Exported; 4]);
     }
+    #[test]
+    fn collection_status_follows_real_shear_barter_and_salt_return() {
+        let mut s = Settlement::default();
+        let mut worker = Worker::default();
+        assert!(s.voyage.request());
+        assert_eq!(s.collection_status(), "J: order wool-for-salt trade");
+        assert!(s.barter.request());
+        assert_eq!(s.collection_status(), "C: shear sheep for more wool");
+        let before = serde_json::to_string(&s).unwrap();
+        s = serde_json::from_str(&before).unwrap();
+        assert_eq!(s.collection_status(), "C: shear sheep for more wool");
+        assert_eq!(serde_json::to_string(&s).unwrap(), before);
+        assert!(s.flock.request_shear());
+        assert_eq!(s.collection_status(), "waiting for wool delivery");
+
+        let mut returned = [false; 2];
+        let mut saw_ready = false;
+        let mut saw_approach = false;
+        for _ in 0..5000 {
+            worker.advance(0.0625, &mut s);
+            saw_ready |= s.collection_status() == "wool ready for barter";
+            if let Some(i) = worker.carrying_salt {
+                assert_eq!(s.barter.salt[i], SaltLocation::Carried);
+                assert_eq!(s.voyage.phase, VoyagePhase::WaitingForTrade);
+                assert_eq!(
+                    s.collection_status(),
+                    "waiting for paid salt to reach storage"
+                );
+                returned[i] = true;
+            }
+            if s.voyage.phase == VoyagePhase::Arriving {
+                saw_approach = true;
+                assert_eq!(s.collection_status(), "approaching landing");
+                assert_eq!(s.flock.wool, [WoolLocation::Trader; WOOL_UNITS]);
+                assert_eq!(s.barter.salt, [SaltLocation::Stored; 2]);
+                break;
+            }
+        }
+        assert!(saw_ready && saw_approach && returned == [true, true]);
+    }
+
     #[test]
     fn actual_solo_and_two_resident_trade_exports_the_same_four_original_bundles() {
         for helper in [false, true] {
