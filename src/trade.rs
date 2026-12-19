@@ -586,7 +586,19 @@ mod tests {
             .query_filtered::<Entity, With<ShoreTradeBooth>>()
             .single(app.world())
             .unwrap();
-        assert!(app.world().get::<Children>(booth).unwrap().len() > 40);
+        let roof: Vec<_> = app
+            .world()
+            .get::<Children>(booth)
+            .unwrap()
+            .iter()
+            .filter(|&entity| {
+                app.world()
+                    .get::<Name>(entity)
+                    .is_some_and(|name| name.as_str() == "Trade booth hand-split roof")
+            })
+            .collect();
+        assert_eq!(roof.len(), 1);
+        assert!(app.world().get::<Mesh3d>(roof[0]).is_some());
         assert_eq!(
             app.world_mut()
                 .query_filtered::<Entity, With<crate::resident::StaticHuman>>()
@@ -622,6 +634,7 @@ mod tests {
             );
         }
         assert!(app.world().get::<ShoreTradeBooth>(booth).is_some());
+        assert!(app.world().get::<Mesh3d>(roof[0]).is_some());
         assert_eq!(app.world().entities().len(), entity_count);
         assert_eq!(
             app.world()
