@@ -1325,6 +1325,12 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     if let Some(work) = s.expansion.queued_field_work(id, &s.calendar) {
         let _ = write!(text, "\nQueued: {work}");
     }
+    if let Some((work, wait)) = s.expansion.queued_supply_work(id, s) {
+        let _ = write!(text, "\nQueued: {work}");
+        if let Some(reason) = wait {
+            let _ = write!(text, " ({reason})");
+        }
+    }
     if s.expansion.pending_salting() == Some(id) {
         text.push_str("\nQueued: preserve one batch");
     }

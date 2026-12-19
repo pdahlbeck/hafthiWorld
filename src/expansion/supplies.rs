@@ -90,19 +90,75 @@ impl Supplies {
         own_food: usize,
         partner_available: bool,
     ) -> bool {
+        self.manual.is_some_and(|order| {
+            self.manual_wait(order, s, own_food, partner_available)
+                .is_none()
+        })
+    }
+
+    fn manual_wait(
+        &self,
+        order: SupplyOrder,
+        s: &Settlement,
+        own_food: usize,
+        partner_available: bool,
+    ) -> Option<&'static str> {
         let home = self.household.id;
-        self.idle()
-            && (!self.manual_partner || partner_available)
-            && match self.manual {
-                Some(SupplyOrder::Food) => {
-                    crate::homestead::delivered_food(s, home) + own_food < FOOD_TARGET
-                        && Self::next_food(s).is_some()
-                }
-                Some(SupplyOrder::Firewood) => {
-                    s.count(LogLocation::Home(home)) < WOOD_TARGET && Self::next_wood(s).is_some()
-                }
-                None => false,
+        if !self.idle() {
+            return Some("supply trip in progress");
+        }
+        if self.manual_partner && !partner_available {
+            return Some("fish salting in progress");
+        }
+        match order {
+            SupplyOrder::Food
+                if crate::homestead::delivered_food(s, home) + own_food >= FOOD_TARGET =>
+            {
+                Some("home pantry stocked")
             }
+            SupplyOrder::Food if Self::next_food(s).is_none() => Some("no shared food surplus"),
+            SupplyOrder::Firewood if s.count(LogLocation::Home(home)) >= WOOD_TARGET => {
+                Some("home wood rack stocked")
+            }
+            SupplyOrder::Firewood if Self::next_wood(s).is_none() => Some("no spare firewood"),
+            _ => None,
+        }
+    }
+
+    fn fetching_manual(&self) -> bool {
+        self.manual_partner == self.partner_away()
+            && matches!(
+                (self.manual, self.leg),
+                (Some(SupplyOrder::Food), Leg::FetchingFood)
+                    | (Some(SupplyOrder::Firewood), Leg::FetchingWood)
+            )
+    }
+
+    pub(super) fn queued_work(
+        &self,
+        s: &Settlement,
+        own_food: usize,
+        selected_partner: bool,
+        salter_is_grower: bool,
+        partner_available: bool,
+        field_work: bool,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        let order = self.manual?;
+        if self.manual_partner != selected_partner || self.fetching_manual() {
+            return None;
+        }
+        let wait = if salter_is_grower {
+            Some("fish salting in progress")
+        } else if self.idle() && field_work {
+            Some("farm field work in progress")
+        } else {
+            self.manual_wait(order, s, own_food, partner_available)
+        };
+        let label = match order {
+            SupplyOrder::Food => "bring food",
+            SupplyOrder::Firewood => "bring firewood",
+        };
+        Some((label, wait))
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -279,16 +335,7 @@ impl Supplies {
                     Some(Cargo::Wood(i)) => s.logs[i] = LogLocation::Carried,
                     None => {}
                 }
-                if cargo.is_some()
-                    && self.manual_partner == self.partner_away()
-                    && self.manual.is_some_and(|order| {
-                        matches!(
-                            (order, self.leg),
-                            (SupplyOrder::Food, Leg::FetchingFood)
-                                | (SupplyOrder::Firewood, Leg::FetchingWood)
-                        )
-                    })
-                {
+                if cargo.is_some() && self.fetching_manual() {
                     self.manual = None;
                     self.manual_partner = false;
                 }
