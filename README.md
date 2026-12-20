@@ -633,8 +633,11 @@ for salt and go aboard the collection boat. The Boat card lists it separately.
 The original sheep, shearing order, delivery route, and full trade allotment
 still work as before. Older saves never receive a batch retroactively; it
 appears when the source sheep is next actually clipped. The next trade
-round never overwrites it. This is the raw material only: no pickup,
-preparation, spinning or weaving order yet.
+round never overwrites it. Choose **Gather craft wool** on a settled adult
+with the Weaving specialty; this queues a physical fetch even with F8 off.
+It waits for clipping and existing work, reserves the single batch, then
+the selected adult carries it to their own farm. It remains raw material,
+not prepared fibre, thread or cloth. Other adults retain their normal chores.
 
 The Fröjel excavations found [spindle whorls and needles](https://www.gotland-fieldschool.com/research/fr%C3%B6jel.html)
 associated with textile work. Reserving one small batch like this is a

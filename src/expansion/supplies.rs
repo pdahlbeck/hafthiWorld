@@ -4,6 +4,7 @@ use crate::{
     farming::GrainLocation,
     fishing::FishLocation,
     household::Household,
+    livestock::CraftLocation,
     simulation::{LogLocation, STOCKPILE, Settlement},
 };
 use bevy::prelude::*;
@@ -20,6 +21,7 @@ pub(crate) enum Cargo {
     Grain(usize),
     Fish(usize),
     Wood(usize),
+    CraftWool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +29,7 @@ enum Leg {
     Home,
     FetchingFood,
     FetchingWood,
+    FetchingCraft,
     Delivering(Cargo),
     ReturningEmpty,
     ReturningToYard,
@@ -36,6 +39,7 @@ enum Leg {
 pub(crate) enum SupplyOrder {
     Food,
     Firewood,
+    CraftWool,
 }
 
 fn is_false(x: &bool) -> bool {
@@ -121,6 +125,14 @@ impl Supplies {
                 Some("home wood rack stocked")
             }
             SupplyOrder::Firewood if Self::next_wood(s).is_none() => Some("no spare firewood"),
+            SupplyOrder::CraftWool => match s.flock.craft_location() {
+                None => Some("waiting for sheep shearing"),
+                Some(CraftLocation::Ground) => None,
+                Some(CraftLocation::Reserved(_) | CraftLocation::Carried(_)) => {
+                    Some("another craft wool trip underway")
+                }
+                Some(CraftLocation::Home(_)) => Some("craft wool already at a farm"),
+            },
             _ => None,
         }
     }
@@ -131,6 +143,7 @@ impl Supplies {
                 (self.manual, self.leg),
                 (Some(SupplyOrder::Food), Leg::FetchingFood)
                     | (Some(SupplyOrder::Firewood), Leg::FetchingWood)
+                    | (Some(SupplyOrder::CraftWool), Leg::FetchingCraft)
             )
     }
 
@@ -157,6 +170,7 @@ impl Supplies {
         let label = match order {
             SupplyOrder::Food => "bring food",
             SupplyOrder::Firewood => "bring firewood",
+            SupplyOrder::CraftWool => "gather craft wool",
         };
         Some((label, wait))
     }
@@ -224,9 +238,11 @@ impl Supplies {
             Leg::Home => "Tending their own farmstead",
             Leg::FetchingFood => "Fetching food from the shared stores",
             Leg::FetchingWood => "Fetching firewood from the shared stores",
+            Leg::FetchingCraft => "Walking to the sheepfold for craft wool",
             Leg::Delivering(Cargo::Grain(_)) => "Carrying grain to the home pantry",
             Leg::Delivering(Cargo::Fish(_)) => "Carrying preserved fish to the home pantry",
             Leg::Delivering(Cargo::Wood(_)) => "Carrying firewood to the home rack",
+            Leg::Delivering(Cargo::CraftWool) => "Carrying craft wool to the farm",
             Leg::ReturningEmpty => "Returning home without supplies",
             Leg::ReturningToYard => "Walking back to the yard",
         }
@@ -286,6 +302,23 @@ impl Supplies {
         match self.leg {
             Leg::Home => {
                 if self.ready_manual(s, own_food, available_partner.is_some()) {
+                    if self.manual == Some(SupplyOrder::CraftWool) {
+                        let at = if self.manual_partner {
+                            Self::yard_position(family, slot)
+                        } else {
+                            family.position
+                        };
+                        let Some(drop) = s.flock.craft_wool_at() else {
+                            return;
+                        };
+                        if crate::woodland::Route::plan_avoiding(at, drop, blocked).is_none()
+                            || crate::woodland::Route::plan_avoiding(drop, door(slot), blocked)
+                                .is_none()
+                            || !s.flock.reserve_craft(id)
+                        {
+                            return;
+                        }
+                    }
                     if self.manual_partner {
                         let position = Self::yard_position(family, slot);
                         self.partner = Some(PartnerTrip {
@@ -297,6 +330,7 @@ impl Supplies {
                     self.leg = match self.manual.expect("ready manual order") {
                         SupplyOrder::Food => Leg::FetchingFood,
                         SupplyOrder::Firewood => Leg::FetchingWood,
+                        SupplyOrder::CraftWool => Leg::FetchingCraft,
                     };
                     return;
                 }
@@ -311,10 +345,15 @@ impl Supplies {
                     self.leg = Leg::FetchingWood;
                 }
             }
-            Leg::FetchingFood | Leg::FetchingWood => {
-                if self.actor_at(family).0 != STOCKPILE
-                    && !self.walk_to(family, STOCKPILE, dt, blocked)
-                {
+            Leg::FetchingFood | Leg::FetchingWood | Leg::FetchingCraft => {
+                let target = if self.leg == Leg::FetchingCraft {
+                    s.flock
+                        .craft_wool_at()
+                        .expect("reserved craft wool remains at fold")
+                } else {
+                    STOCKPILE
+                };
+                if self.actor_at(family).0 != target && !self.walk_to(family, target, dt, blocked) {
                     return;
                 }
                 self.handling += dt;
@@ -324,16 +363,16 @@ impl Supplies {
                 self.handling = 0.;
                 // Stock may be taken by another resident while we walk: check the real
                 // store and reserve again before removing a single physical item.
-                let cargo = if self.leg == Leg::FetchingFood {
-                    Self::next_food(s)
-                } else {
-                    Self::next_wood(s)
+                let cargo = match self.leg {
+                    Leg::FetchingFood => Self::next_food(s),
+                    Leg::FetchingCraft => s.flock.pickup_craft(id).then_some(Cargo::CraftWool),
+                    _ => Self::next_wood(s),
                 };
                 match cargo {
                     Some(Cargo::Grain(i)) => s.farm.grain[i] = GrainLocation::Carried,
                     Some(Cargo::Fish(i)) => s.fishery.fish[i] = FishLocation::CarriedPreserved,
                     Some(Cargo::Wood(i)) => s.logs[i] = LogLocation::Carried,
-                    None => {}
+                    Some(Cargo::CraftWool) | None => {}
                 }
                 if cargo.is_some() && self.fetching_manual() {
                     self.manual = None;
@@ -349,6 +388,7 @@ impl Supplies {
                     Cargo::Grain(i) => s.farm.grain[i] = GrainLocation::Home(id),
                     Cargo::Fish(i) => s.fishery.fish[i] = FishLocation::Home(id),
                     Cargo::Wood(i) => s.place_log(i, LogLocation::Home(id)),
+                    Cargo::CraftWool => s.flock.deliver_craft(id),
                 }
                 self.leg = if self.partner_away() {
                     if let Some(partner) = available_partner {
@@ -377,6 +417,27 @@ impl Supplies {
         }
     }
 
+    pub(super) fn craft_work_valid(&self, family: &Family) -> bool {
+        let weaving = |offset: usize| {
+            family
+                .skills
+                .is_some_and(|skills| skills[offset] == super::Skill::Weaving)
+        };
+        (self.manual != Some(SupplyOrder::CraftWool) || weaving(usize::from(self.manual_partner)))
+            && (!matches!(
+                self.leg,
+                Leg::FetchingCraft | Leg::Delivering(Cargo::CraftWool)
+            ) || weaving(self.carrier_offset()))
+    }
+
+    pub(super) fn craft_claim(&self) -> Option<CraftLocation> {
+        match self.leg {
+            Leg::FetchingCraft => Some(CraftLocation::Reserved(self.household.id)),
+            Leg::Delivering(Cargo::CraftWool) => Some(CraftLocation::Carried(self.household.id)),
+            _ => None,
+        }
+    }
+
     pub(super) fn valid(&self, id: u32) -> bool {
         let home = &self.household;
         (!self.manual_partner || self.manual.is_some())
@@ -397,7 +458,11 @@ impl Supplies {
             && (0.0..=crate::household::RATION_SECONDS).contains(&home.next_use())
             && (0.0..=crate::hearth::FUEL_SECONDS).contains(&home.hearth.next_use())
             && (0.0..HANDLING).contains(&self.handling)
-            && (self.handling == 0. || matches!(self.leg, Leg::FetchingFood | Leg::FetchingWood))
+            && (self.handling == 0.
+                || matches!(
+                    self.leg,
+                    Leg::FetchingFood | Leg::FetchingWood | Leg::FetchingCraft
+                ))
     }
 }
 
@@ -455,6 +520,30 @@ pub fn fuel_position(id: u32, slot: usize) -> Vec3 {
 
 pub(crate) fn valid_supplies(s: &Settlement) -> bool {
     let owned = |id| id < 3 || stores(&s.expansion, id).is_some();
+    let claims: Vec<_> = s
+        .expansion
+        .families
+        .iter()
+        .filter_map(|f| f.supplies.as_ref()?.craft_claim())
+        .collect();
+    let matches_craft = match s.flock.craft_location() {
+        Some(loc @ (CraftLocation::Reserved(_) | CraftLocation::Carried(_))) => {
+            claims.as_slice() == [loc]
+        }
+        Some(CraftLocation::Home(id)) => {
+            claims.is_empty()
+                && stores(&s.expansion, id).is_some()
+                && super::slot_for(id).is_some_and(|slot| {
+                    s.expansion.member_ids(slot)[..2]
+                        .iter()
+                        .any(|&person| s.expansion.can_order_craft(person))
+                })
+        }
+        _ => claims.is_empty(),
+    };
+    if !matches_craft {
+        return false;
+    }
     for (slot, f) in s.expansion.families.iter().enumerate() {
         let id = super::id_for(slot);
         // The shared supply job has a one-portion target. Owned grain
