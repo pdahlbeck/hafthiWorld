@@ -41,9 +41,10 @@ enum ResidentAction {
     PreserveFish,
     SowOwnField,
     ReapOwnField,
+    GatherCraft,
 }
 impl ResidentAction {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -59,6 +60,7 @@ impl ResidentAction {
         Self::PreserveFish,
         Self::SowOwnField,
         Self::ReapOwnField,
+        Self::GatherCraft,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -77,6 +79,7 @@ impl ResidentAction {
             Self::PreserveFish => "Preserve one batch",
             Self::SowOwnField => "Sow own field",
             Self::ReapOwnField => "Harvest own field",
+            Self::GatherCraft => "Gather craft wool",
         }
     }
 
@@ -89,6 +92,13 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::GatherCraft {
+            return s.expansion.can_order_craft(id)
+                && !matches!(
+                    s.flock.craft_location(),
+                    Some(crate::livestock::CraftLocation::Home(_))
+                );
         }
         if self == Self::PreserveFish {
             return s.expansion.can_order_preserving(id);
@@ -183,6 +193,13 @@ impl ResidentAction {
                     Self::SowOwnField => {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
                     }
+                    Self::GatherCraft
+                        if s.expansion
+                            .order_supplies(id, crate::expansion::SupplyOrder::CraftWool) =>
+                    {
+                        "Craft wool trip queued for this specialist; waits for actual clipped wool."
+                    }
+                    Self::GatherCraft => "That craft wool trip is already queued.",
                     Self::PreserveFish if s.expansion.order_preserving(id) => {
                         "One batch queued for this specialist. The crew must bring two fish and salt."
                     }
@@ -1033,8 +1050,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 s.barter.count(SaltLocation::Stored),
                 s.barter.count(SaltLocation::Consumed)
             ));
-            if s.flock.craft_wool_at().is_some() {
-                text.push_str("\nCraft wool: separate, at sheepfold");
+            use crate::livestock::CraftLocation;
+            match s.flock.craft_location() {
+                Some(CraftLocation::Ground | CraftLocation::Reserved(_)) => {
+                    text.push_str("\nCraft wool: separate, at sheepfold")
+                }
+                Some(CraftLocation::Carried(id)) => {
+                    text.push_str(&format!("\nCraft wool: on way to farm {id}"))
+                }
+                Some(CraftLocation::Home(id)) => {
+                    text.push_str(&format!("\nCraft wool: at farm {id}"))
+                }
+                None => {}
             }
             text
         }

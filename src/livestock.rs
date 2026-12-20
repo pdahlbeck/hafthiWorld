@@ -43,6 +43,22 @@ pub struct Flock {
 struct CraftWool {
     #[serde(with = "crate::session::vector")]
     position: Vec2,
+    #[serde(default, skip_serializing_if = "CraftLocation::is_ground")]
+    location: CraftLocation,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum CraftLocation {
+    #[default]
+    Ground,
+    Reserved(u32),
+    Carried(u32),
+    Home(u32),
+}
+impl CraftLocation {
+    fn is_ground(&self) -> bool {
+        *self == Self::Ground
+    }
 }
 
 const CRAFT_SHEEP: usize = 0;
@@ -140,20 +156,61 @@ impl Flock {
         if i == CRAFT_SHEEP && self.craft_wool.is_none() && craft_drop_is_valid(craft_drop) {
             self.craft_wool = Some(CraftWool {
                 position: craft_drop,
+                location: CraftLocation::Ground,
             });
         }
         true
     }
 
     pub(crate) fn craft_wool_at(&self) -> Option<Vec2> {
-        self.craft_wool.map(|wool| wool.position)
+        self.craft_wool
+            .filter(|w| {
+                matches!(
+                    w.location,
+                    CraftLocation::Ground | CraftLocation::Reserved(_)
+                )
+            })
+            .map(|w| w.position)
+    }
+
+    pub(crate) fn craft_location(&self) -> Option<CraftLocation> {
+        self.craft_wool.map(|w| w.location)
+    }
+
+    pub(crate) fn reserve_craft(&mut self, home: u32) -> bool {
+        let Some(w) = &mut self.craft_wool else {
+            return false;
+        };
+        if w.location != CraftLocation::Ground {
+            return false;
+        }
+        w.location = CraftLocation::Reserved(home);
+        true
+    }
+
+    pub(crate) fn pickup_craft(&mut self, home: u32) -> bool {
+        let Some(w) = &mut self.craft_wool else {
+            return false;
+        };
+        if w.location != CraftLocation::Reserved(home) {
+            return false;
+        }
+        w.location = CraftLocation::Carried(home);
+        true
+    }
+
+    pub(crate) fn deliver_craft(&mut self, home: u32) {
+        let w = self.craft_wool.as_mut().expect("existing craft wool");
+        assert_eq!(w.location, CraftLocation::Carried(home));
+        w.location = CraftLocation::Home(home);
     }
 
     pub(crate) fn valid_craft_wool(&self, retired_rounds: u64) -> bool {
         // After an annual trade reset either sheep can be unshorn again,
         // without destroying the separate locks still on the ground.
-        self.craft_wool_at().is_none_or(|at| {
-            craft_drop_is_valid(at) && (self.sheep[CRAFT_SHEEP].shorn || retired_rounds > 0)
+        self.craft_wool.is_none_or(|wool| {
+            craft_drop_is_valid(wool.position)
+                && (self.sheep[CRAFT_SHEEP].shorn || retired_rounds > 0)
         })
     }
 
@@ -365,9 +422,18 @@ fn sync(
                 transform.translation.z = if front { 0.32 } else { -0.32 } - swing.sin() * 0.18;
             }
             LivestockVisual::CraftWool => {
-                if let Some(at) = flock.craft_wool_at() {
-                    let ground = crate::landscape::height(at);
-                    transform.translation = Vec3::new(at.x, ground + 0.05, at.y);
+                let position = match flock.craft_location() {
+                    Some(CraftLocation::Carried(home)) => {
+                        crate::expansion::craft_carrier(&settlement.expansion, home)
+                    }
+                    Some(CraftLocation::Home(home)) => crate::expansion::craft_home_position(home)
+                        .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y)),
+                    _ => flock
+                        .craft_wool_at()
+                        .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y)),
+                };
+                if let Some(position) = position {
+                    transform.translation = position;
                     *visible = Visibility::Visible;
                 } else {
                     *visible = Visibility::Hidden;

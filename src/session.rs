@@ -1347,6 +1347,79 @@ mod tests {
         assert!(bad.encode().is_err());
     }
     #[test]
+    fn named_weaver_snapshot_keeps_the_same_reserved_and_carried_wool() {
+        use crate::{
+            expansion::{Phase, Skill, SupplyOrder},
+            livestock::CraftLocation,
+        };
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.expansion.set_new_game_skill_seed(31);
+            s.order_homestead();
+            for tree in 0..3 {
+                s.request_harvest(tree);
+            }
+        }
+        let mut id = None;
+        for _ in 0..7500 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready() == Some(0) && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if s.expansion
+                .families
+                .first()
+                .is_some_and(|family| family.phase == Phase::Settled)
+            {
+                s.household_routine = false;
+                let [_, partner, _] = s.expansion.member_ids(0);
+                assert_eq!(s.expansion.skill_of(partner), Some(Skill::Weaving));
+                assert!(s.expansion.order_supplies(partner, SupplyOrder::CraftWool));
+                s.flock.request_shear();
+                id = Some(partner);
+                break;
+            }
+        }
+        let id = id.unwrap();
+        for phase in [
+            CraftLocation::Reserved(3),
+            CraftLocation::Carried(3),
+            CraftLocation::Home(3),
+        ] {
+            for _ in 0..2500 {
+                game.update();
+                if game.world().resource::<Settlement>().flock.craft_location() == Some(phase) {
+                    break;
+                }
+            }
+            let snap = bytes(&mut game);
+            let restored = Snapshot::decode(&snap).unwrap();
+            assert_eq!(restored.settlement.flock.craft_location(), Some(phase));
+            if phase == CraftLocation::Carried(3) {
+                assert!(crate::expansion::is_carrying(
+                    &restored.settlement.expansion,
+                    id
+                ));
+                let mut invalid: SaveFile = serde_json::from_slice(&snap).unwrap();
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(&invalid.payload).unwrap();
+                payload["settlement"]["flock"]["craft_wool"]["location"] =
+                    serde_json::json!({"Carried":4});
+                invalid.payload = serde_json::to_string(&payload).unwrap();
+                invalid.checksum = checksum(invalid.payload.as_bytes());
+                assert!(Snapshot::decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+            }
+            restored.restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), snap);
+            game.world_mut().resource_mut::<Session>().paused = false;
+        }
+    }
+
+    #[test]
     fn clipped_craft_wool_roundtrips_and_invalid_drop_is_rejected() {
         let mut game = app();
         let original = bytes(&mut game);

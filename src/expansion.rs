@@ -198,10 +198,17 @@ impl Expansion {
         self.resident_adult_slot(id).is_some()
     }
 
+    pub(crate) fn can_order_craft(&self, id: u32) -> bool {
+        self.resident_adult_slot(id).is_some() && self.skill_of(id) == Some(Skill::Weaving)
+    }
+
     pub(crate) fn order_supplies(&mut self, id: u32, order: supplies::SupplyOrder) -> bool {
         let Some((slot, offset)) = self.resident_adult_slot(id) else {
             return false;
         };
+        if order == SupplyOrder::CraftWool && !self.can_order_craft(id) {
+            return false;
+        }
         self.families[slot]
             .supplies
             .get_or_insert_with(|| Supplies::new(id_for(slot)))
@@ -513,9 +520,9 @@ impl Expansion {
                     && f.skills.is_none_or(|[a, b]| a != b)
                     && (f.elapsed == 0. || f.phase == Phase::Assembling)
                     && f.yard.valid()
-                    && f.supplies
-                        .as_ref()
-                        .is_none_or(|supply| f.phase == Phase::Settled && supply.valid(id))
+                    && f.supplies.as_ref().is_none_or(|supply| {
+                        f.phase == Phase::Settled && supply.valid(id) && supply.craft_work_valid(f)
+                    })
                     && f.field.as_ref().is_none_or(|field| {
                         f.phase == Phase::Settled
                             && field.valid(id)
@@ -750,6 +757,30 @@ pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f
             (at, yaw, scale)
         })
     })
+}
+
+pub(crate) fn craft_home_position(home: u32) -> Option<Vec2> {
+    Some(door(slot_for(home)?) + Vec2::new(0.35, 0.66))
+}
+
+pub(crate) fn craft_carrier(expansion: &Expansion, home: u32) -> Option<Vec3> {
+    let family = expansion.families.get(slot_for(home)?)?;
+    let supply = family.supplies.as_ref()?;
+    if supply.cargo() != Some(Cargo::CraftWool) {
+        return None;
+    }
+    let (at, yaw) = supply.actor_at(family);
+    let scale = if supply.partner_away() {
+        PARTNER_SCALE
+    } else {
+        1.0
+    };
+    let p = at + Vec2::new(yaw.sin(), yaw.cos()) * 0.38 * scale;
+    Some(Vec3::new(
+        p.x,
+        crate::landscape::height(at) + scale * 1.05,
+        p.y,
+    ))
 }
 
 pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
@@ -1391,6 +1422,67 @@ mod tests {
         );
         assert_eq!(status(&s, partner), None);
         assert!(!s.household_routine);
+    }
+
+    #[test]
+    fn named_weaver_fetches_the_same_real_wool_and_preserves_trade() {
+        use crate::livestock::{CraftLocation, WoolLocation};
+        for (seed, offset) in [(56, 0), (31, 1)] {
+            let (mut s, mut worker) = test_village();
+            s.expansion.set_new_game_skill_seed(seed);
+            wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+            let ids = s.expansion.member_ids(0);
+            let weaver = ids[offset];
+            assert!(!s.expansion.can_order_craft(weaver));
+            assert!(receive_request(&mut s).contains("welcomed"));
+            wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+            s.household_routine = false;
+            assert!(s.expansion.can_order_craft(weaver));
+            for wrong in [ids[1 - offset], ids[2]] {
+                assert!(!s.expansion.order_supplies(wrong, SupplyOrder::CraftWool));
+            }
+            assert!(s.expansion.order_supplies(weaver, SupplyOrder::CraftWool));
+            assert_eq!(
+                s.expansion.queued_supply_work(weaver, &s),
+                Some(("gather craft wool", Some("waiting for sheep shearing")))
+            );
+            assert!(s.flock.craft_location().is_none());
+            s.flock.request_shear();
+            for _ in 0..1800 {
+                worker.advance(0.125, &mut s);
+                if s.flock.craft_wool_at().is_some() {
+                    break;
+                }
+            }
+            let original = s.flock.craft_wool_at().expect("real clipped raw material");
+            wait_for(&mut s, |s| {
+                s.flock.craft_location() == Some(CraftLocation::Reserved(3))
+            });
+            assert_eq!(s.flock.craft_wool_at(), Some(original));
+            assert!(!s.flock.reserve_craft(4));
+            assert!(!s.flock.pickup_craft(4));
+            assert!(valid_supplies(&s));
+            wait_for(&mut s, |s| {
+                s.flock.craft_location() == Some(CraftLocation::Carried(3))
+            });
+            assert!(is_carrying(&s.expansion, weaver));
+            assert!(!is_carrying(&s.expansion, ids[1 - offset]));
+            assert!(valid_supplies(&s));
+            let p = craft_carrier(&s.expansion, 3).unwrap();
+            assert!(Vec2::new(p.x, p.z).distance(pose(&s, weaver).unwrap().position) < 0.6);
+            let snap = serde_json::to_string(&s).unwrap();
+            s = serde_json::from_str(&snap).unwrap();
+            assert_eq!(serde_json::to_string(&s).unwrap(), snap);
+            wait_for(&mut s, |s| {
+                s.flock.craft_location() == Some(CraftLocation::Home(3))
+            });
+            assert!(valid_supplies(&s));
+            assert!(crate::world::walkable(craft_home_position(3).unwrap()));
+            assert!(!is_carrying(&s.expansion, weaver));
+            assert!(s.flock.craft_wool_at().is_none());
+            worker.advance(160., &mut s);
+            assert_eq!(s.flock.wool, [WoolLocation::Stored; 4]);
+        }
     }
 
     #[test]
