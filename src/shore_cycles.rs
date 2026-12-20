@@ -205,8 +205,13 @@ mod tests {
         let mut s = Settlement::default();
         let mut w = Worker::default();
         order_first(&mut s);
+        let mut craft = None;
         for round in 1..=3 {
             finish(&mut s, &mut w);
+            if round == 1 {
+                craft = Some(s.flock.craft_wool_at().expect("physically clipped locks"));
+            }
+            assert_eq!(s.flock.craft_wool_at(), craft);
             assert_eq!(s.household.fish_used, round * 4);
             assert_eq!(s.fishery.batches, round * 2);
             assert_eq!(s.shore_cycles.retired_rounds, round - 1);
@@ -221,6 +226,8 @@ mod tests {
                 assert_eq!(s.fishery.fish, [FishLocation::Uncaught; 4]);
                 assert_eq!(s.barter.salt, [SaltLocation::Offered; 2]);
                 assert_eq!(s.flock.wool, [WoolLocation::Fleece; 4]);
+                assert_eq!(s.flock.craft_wool_at(), craft);
+                assert!(s.flock.valid_craft_wool(s.shore_cycles.retired_rounds));
                 assert!(s.request_shipment().is_err());
             }
         }
