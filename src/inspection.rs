@@ -1033,6 +1033,9 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 s.barter.count(SaltLocation::Stored),
                 s.barter.count(SaltLocation::Consumed)
             ));
+            if s.flock.craft_wool_at().is_some() {
+                text.push_str("\nCraft wool: separate, at sheepfold");
+            }
             text
         }
     }

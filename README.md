@@ -625,6 +625,21 @@ Manual check:
 
 Six snapshot tests check uninterrupted versus restored continuation throughout busy two-resident chains, exact timer/cargo round trips, atomic file failure and damage/version rejection, pause with live camera changes, focused session input, and both domain/visual roster restoration including helper children.
 
+## A separate source of craft wool
+
+Actual shearing leaves one small patch of loose wool near the sheepfold.
+It is saved where it fell and is not one of the four wool bundles that pay
+for salt and go aboard the collection boat. The Boat card lists it separately.
+The original sheep, shearing order, delivery route, and full trade allotment
+still work as before. Older saves never receive a batch retroactively; it
+appears when the source sheep is next actually clipped. The next trade
+round never overwrites it. This is the raw material only: no pickup,
+preparation, spinning or weaving order yet.
+
+The Fröjel excavations found [spindle whorls and needles](https://www.gotland-fieldschool.com/research/fr%C3%B6jel.html)
+associated with textile work. Reserving one small batch like this is a
+gameplay choice, not a reconstruction of a specific excavated practice.
+
 ## First outbound wool collection
 
 After **U**, the Boat panel and the on-screen status show the next part of the

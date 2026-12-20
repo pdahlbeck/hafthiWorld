@@ -80,6 +80,7 @@ impl Snapshot {
                 .regrowth_remaining
                 .iter()
                 .any(|v| !v.is_finite() || !(0.0..=crate::calendar::YEAR_SECONDS).contains(v))
+            || !s.flock.valid_craft_wool(s.shore_cycles.retired_rounds)
             || !s.voyage.valid(&s.flock.wool)
             || !self.daylight.hour.is_finite()
             || !(0.0..24.0).contains(&self.daylight.hour)
@@ -1345,6 +1346,45 @@ mod tests {
         bad.settlement.shore_cycles.last_started_year = u64::MAX;
         assert!(bad.encode().is_err());
     }
+    #[test]
+    fn clipped_craft_wool_roundtrips_and_invalid_drop_is_rejected() {
+        let mut game = app();
+        let original = bytes(&mut game);
+        let before = Snapshot::decode(&original).unwrap();
+        assert!(before.settlement.flock.craft_wool_at().is_none());
+        assert_eq!(before.encode().unwrap(), original);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .flock
+            .request_shear();
+        for _ in 0..1600 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .flock
+                .craft_wool_at()
+                .is_some()
+            {
+                break;
+            }
+        }
+        let clipped = bytes(&mut game);
+        let loaded = Snapshot::decode(&clipped).unwrap();
+        assert!(loaded.settlement.flock.craft_wool_at().is_some());
+        loaded.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), clipped);
+
+        let mut envelope: SaveFile = serde_json::from_slice(&clipped).unwrap();
+        let mut payload: serde_json::Value = serde_json::from_str(&envelope.payload).unwrap();
+        payload["settlement"]["flock"]["craft_wool"]["position"] = serde_json::json!([0.0, 0.0]);
+        envelope.payload = serde_json::to_string(&payload).unwrap();
+        envelope.checksum = checksum(envelope.payload.as_bytes());
+        assert!(Snapshot::decode(&serde_json::to_vec(&envelope).unwrap()).is_err());
+    }
+
     #[test]
     fn old_wool_in_transit_credits_only_actual_loader_and_survives_reload() {
         use crate::{

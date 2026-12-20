@@ -34,7 +34,19 @@ pub struct Flock {
     pub regrowth_remaining: [f64; SHEEP_COUNT],
     #[serde(with = "crate::session::vectors")]
     pub ground: [Vec2; WOOL_UNITS],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    craft_wool: Option<CraftWool>,
 }
+/// A small, loose batch kept beside the clipping spot, not one of the
+/// four full-size trade bundles. This first slice has room for only one.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct CraftWool {
+    #[serde(with = "crate::session::vector")]
+    position: Vec2,
+}
+
+const CRAFT_SHEEP: usize = 0;
+const CRAFT_DROP: Vec2 = Vec2::new(0.0, 1.26);
 const PATCHES: [[Patch; 4]; SHEEP_COUNT] = [
     [
         Patch::new(6.10, -3.70, 5.0),
@@ -71,6 +83,7 @@ impl Default for Flock {
             wool: [WoolLocation::Fleece; WOOL_UNITS],
             regrowth_remaining: [0.0; SHEEP_COUNT],
             ground: [Vec2::ZERO; WOOL_UNITS],
+            craft_wool: None,
         }
     }
 }
@@ -123,12 +136,45 @@ impl Flock {
             self.wool[index] = WoolLocation::Ground;
             self.ground[index] = sheep.position + Vec2::new(offset as f32 * 0.4 - 0.2, 0.75);
         }
+        let craft_drop = sheep.position + CRAFT_DROP;
+        if i == CRAFT_SHEEP && self.craft_wool.is_none() && craft_drop_is_valid(craft_drop) {
+            self.craft_wool = Some(CraftWool {
+                position: craft_drop,
+            });
+        }
         true
     }
+
+    pub(crate) fn craft_wool_at(&self) -> Option<Vec2> {
+        self.craft_wool.map(|wool| wool.position)
+    }
+
+    pub(crate) fn valid_craft_wool(&self, retired_rounds: u64) -> bool {
+        // After an annual trade reset either sheep can be unshorn again,
+        // without destroying the separate locks still on the ground.
+        self.craft_wool_at().is_none_or(|at| {
+            craft_drop_is_valid(at) && (self.sheep[CRAFT_SHEEP].shorn || retired_rounds > 0)
+        })
+    }
+
     pub fn count(&self, location: WoolLocation) -> usize {
         self.wool.iter().filter(|&&w| w == location).count()
     }
 }
+fn craft_drop_is_valid(at: Vec2) -> bool {
+    let source = at - CRAFT_DROP;
+    // Each grazing route stays inside its patch bounds.
+    let (low, high) = PATCHES[CRAFT_SHEEP].iter().fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(low, high), patch| (low.min(patch.at), high.max(patch.at)),
+    );
+    let margin = Vec2::splat(0.02);
+    at.is_finite()
+        && source.cmpge(low - margin).all()
+        && source.cmple(high + margin).all()
+        && crate::world::walkable(at)
+}
+
 // The visible panels run on the centre lines of the existing blocking strips.
 const FENCE_EDGES: [(Vec2, Vec2, u32); 3] = [
     (Vec2::new(5.2, -2.35), Vec2::new(5.2, -4.9), 5),
@@ -153,6 +199,7 @@ enum LivestockVisual {
     Head(usize),
     Leg(usize, bool, bool),
     Wool(usize),
+    CraftWool,
 }
 #[derive(Resource)]
 struct CoatColors {
@@ -237,6 +284,18 @@ fn setup(
             Name::new(format!("Wool {}", i)),
         ));
     }
+    commands.spawn((
+        Mesh3d(meshes.add(crate::art::craft_wool_locks())),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(0.83, 0.73, 0.59),
+            perceptual_roughness: 0.98,
+            ..default()
+        })),
+        Transform::default(),
+        Visibility::Hidden,
+        LivestockVisual::CraftWool,
+        Name::new("Loose craft wool at the sheepfold"),
+    ));
     commands.insert_resource(CoatColors { fleece, shorn });
 }
 type LivestockParts<'w, 's> = Query<
@@ -304,6 +363,15 @@ fn sync(
                 let swing = if right == front { swing } else { -swing };
                 transform.rotation = Quat::from_rotation_x(swing);
                 transform.translation.z = if front { 0.32 } else { -0.32 } - swing.sin() * 0.18;
+            }
+            LivestockVisual::CraftWool => {
+                if let Some(at) = flock.craft_wool_at() {
+                    let ground = crate::landscape::height(at);
+                    transform.translation = Vec3::new(at.x, ground + 0.05, at.y);
+                    *visible = Visibility::Visible;
+                } else {
+                    *visible = Visibility::Hidden;
+                }
             }
             LivestockVisual::Wool(i) => {
                 let (p, y) = match flock.wool[i] {
@@ -499,6 +567,26 @@ mod tests {
         assert_eq!(s.flock.count(WoolLocation::Stored), WOOL_UNITS);
     }
     #[test]
+    fn loose_locks_follow_actually_clipped_fleece_without_using_trade_slots() {
+        for phase in 0..400 {
+            let mut s = Settlement::default();
+            s.flock.graze(f64::from(phase) / 8.);
+            assert!(s.flock.craft_wool_at().is_none());
+            assert!(!s.flock.clip(CRAFT_SHEEP));
+            assert!(s.flock.request_shear());
+            let expected = s.flock.sheep[CRAFT_SHEEP].position + CRAFT_DROP;
+            // Do not fill the loose batch when the other sheep is shorn.
+            assert!(s.flock.clip(1 - CRAFT_SHEEP));
+            assert!(s.flock.craft_wool_at().is_none());
+            assert!(s.flock.clip(CRAFT_SHEEP));
+            assert_eq!(s.flock.craft_wool_at(), Some(expected));
+            assert!(s.flock.valid_craft_wool(0));
+            assert!(!s.flock.clip(CRAFT_SHEEP));
+            assert_eq!(s.flock.count(WoolLocation::Ground), WOOL_UNITS);
+        }
+    }
+
+    #[test]
     fn fence_has_three_blocking_sides_and_a_walkable_southern_approach() {
         for p in [
             Vec2::new(5.2, -3.6),
@@ -559,7 +647,20 @@ mod tests {
             .query_filtered::<Entity, With<LivestockVisual>>()
             .iter(app.world())
             .collect();
-        assert_eq!(ids.len(), SHEEP_COUNT * 7 + WOOL_UNITS);
+        assert_eq!(ids.len(), SHEEP_COUNT * 7 + WOOL_UNITS + 1);
+        let craft = *ids
+            .iter()
+            .find(|&&id| {
+                matches!(
+                    app.world().get::<LivestockVisual>(id),
+                    Some(LivestockVisual::CraftWool)
+                )
+            })
+            .expect("one physical craft wool mesh");
+        assert_eq!(
+            app.world().get::<Visibility>(craft),
+            Some(&Visibility::Hidden)
+        );
         let worker = app
             .world_mut()
             .query_filtered::<Entity, With<Worker>>()
@@ -587,6 +688,18 @@ mod tests {
                 .count(WoolLocation::Stored),
             WOOL_UNITS
         );
+        let at = app
+            .world()
+            .resource::<Settlement>()
+            .flock
+            .craft_wool_at()
+            .unwrap();
+        assert_eq!(
+            app.world().get::<Visibility>(craft),
+            Some(&Visibility::Visible)
+        );
+        let rendered = app.world().get::<Transform>(craft).unwrap().translation;
+        assert_eq!(Vec2::new(rendered.x, rendered.z), at);
         for id in ids {
             if matches!(
                 app.world().get::<LivestockVisual>(id).unwrap(),

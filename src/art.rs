@@ -201,6 +201,42 @@ fn tinted_rod(path: &[Vec3], radius: f32, color: [f32; 4]) -> Mesh {
     )
 }
 
+// Uneven, loose locks spread much lower than a tied trade roll.
+pub(crate) fn craft_wool_locks() -> Mesh {
+    let mut result = None;
+    for (dx, dz, span, twist) in [
+        (-0.12, -0.07, 0.19, -0.34f32),
+        (0.10, 0.05, 0.22, 0.33),
+        (-0.04, 0.14, 0.17, 0.12),
+        (0.09, -0.11, 0.15, -0.46),
+    ] {
+        join_detail(
+            &mut result,
+            surface(
+                14,
+                22,
+                |u, v| {
+                    let a = v * std::f32::consts::TAU;
+                    let fade = (std::f32::consts::PI * u).sin().max(0.02).powf(0.65);
+                    let wave = 1. + 0.16 * (u * 38. + a * 9.).sin();
+                    let x = span * (2. * u - 1.);
+                    Vec3::new(
+                        dx + twist.cos() * x - twist.sin() * a.sin() * 0.092 * fade,
+                        0.038 + a.cos() * 0.073 * fade * wave,
+                        dz + twist.sin() * x + twist.cos() * a.sin() * 0.092 * fade * wave,
+                    )
+                },
+                |u, v| {
+                    let tint = 0.88 + 0.10 * (u * 37. + v * 117.).sin();
+                    [tint, tint, tint * 0.94, 1.]
+                },
+                true,
+            ),
+        );
+    }
+    result.expect("four loose fleece locks")
+}
+
 // Folded, uneven fleece with short locks and two cords cutting into its shape.
 pub(crate) fn fleece_bundle() -> Mesh {
     let mut result = None;
