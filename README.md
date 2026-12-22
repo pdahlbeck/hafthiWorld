@@ -944,3 +944,9 @@ growth, routes or quantities. Grain and seed move as tied cloth sacks; wool
 has a folded, tied-fleece shape. Salt uses a smaller pouch; the catch has a
 forked tail, fins and gill detail. The same meshes follow actual items as
 they are carried, stored, traded or loaded aboard in both views.
+
+## Named specialist workplaces
+
+Select a settled adult with **Boatbuilding** or **Brewing** in the resident bar. **Build boat** queues their own coastal worksite and a small clinker-inspired open hull. **Build brew house & brew** queues a smaller timber shelter with a thatched roof. The chosen resident finishes their present field or supply trip, carries two actual timber units from the shared stores (only spare timber above building and fuel orders), assembles their worksite in stages, and returns home. Adults can work in separate workshops; visitors and children cannot assert these jobs. A finished hull waits on its trestles for a future launch assignment.
+
+The brewer automatically returns when at least two own local grain sacks and committed seed are present; one real sack travels from their pantry to the brew house and becomes one modeled ale batch, leaving a food sack and seed. No actual brewing recipe or instant inventory. The first batch remains visible awaiting future use/trade; the first boat is physically built but independent launch/fishing is a subsequent stage. The names, assigned jobs, worksite, timber IDs, carried grain and first product persist in either view and across old-save loading. Costs, times, shelter placement and goods are gameplay abstractions, not exact historic reconstructions.

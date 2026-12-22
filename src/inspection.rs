@@ -42,9 +42,11 @@ enum ResidentAction {
     SowOwnField,
     ReapOwnField,
     GatherCraft,
+    BuildBoat,
+    BuildBrewery,
 }
 impl ResidentAction {
-    const ALL: [Self; 16] = [
+    const ALL: [Self; 18] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -61,6 +63,8 @@ impl ResidentAction {
         Self::SowOwnField,
         Self::ReapOwnField,
         Self::GatherCraft,
+        Self::BuildBoat,
+        Self::BuildBrewery,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -80,6 +84,8 @@ impl ResidentAction {
             Self::SowOwnField => "Sow own field",
             Self::ReapOwnField => "Harvest own field",
             Self::GatherCraft => "Gather craft wool",
+            Self::BuildBoat => "Build boat",
+            Self::BuildBrewery => "Build brew house & brew",
         }
     }
 
@@ -92,6 +98,16 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::BuildBoat || self == Self::BuildBrewery {
+            return s.expansion.can_order_workshop(
+                id,
+                if self == Self::BuildBoat {
+                    crate::expansion::workshops::Trade::Boat
+                } else {
+                    crate::expansion::workshops::Trade::Brewery
+                },
+            );
         }
         if self == Self::GatherCraft {
             return s.expansion.can_order_craft(id)
@@ -218,6 +234,18 @@ impl ResidentAction {
                     }
                     Self::SowOwnField => {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
+                    }
+                    Self::BuildBoat | Self::BuildBrewery => {
+                        let kind = if self == Self::BuildBoat {
+                            crate::expansion::workshops::Trade::Boat
+                        } else {
+                            crate::expansion::workshops::Trade::Brewery
+                        };
+                        if s.expansion.order_workshop(id, kind) {
+                            "Specialist ordered. Will finish current work and bring spare timber to the workshop."
+                        } else {
+                            "No clear workshop plot or the job is already ordered."
+                        }
                     }
                     Self::GatherCraft
                         if s.expansion
@@ -1460,6 +1488,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         let _ = write!(text, "\nQueued: {work}");
         if let Some(reason) = wait {
             let _ = write!(text, " ({reason})");
+        }
+    }
+    if let Some(status) = s.expansion.workshop_status(id) {
+        if !s.expansion.specialist_active(id) {
+            let _ = write!(text, "\n{status}");
         }
     }
     if s.expansion.pending_salting() == Some(id) {

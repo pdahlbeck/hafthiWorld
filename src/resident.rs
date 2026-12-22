@@ -368,7 +368,9 @@ fn drive_graph(
         {
             let clip = if pose.stride.abs() > 0.0001 {
                 Clip::Walk
-            } else if settlement.expansion.salting_motion(id).is_some() {
+            } else if settlement.expansion.salting_motion(id).is_some()
+                || settlement.expansion.workshop_motion(id)
+            {
                 Clip::Table
             } else {
                 Clip::Idle

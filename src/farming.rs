@@ -42,6 +42,8 @@ pub enum GrainLocation {
     Stored,
     Home(u32),
     Consumed(u32),
+    Brewing(u32),
+    Brewed(u32),
     SavedSeed,
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
@@ -96,7 +98,10 @@ impl Farm {
         self.grain.iter().all(|g| {
             matches!(
                 g,
-                GrainLocation::Unproduced | GrainLocation::Consumed(_) | GrainLocation::SavedSeed
+                GrainLocation::Unproduced
+                    | GrainLocation::Consumed(_)
+                    | GrainLocation::Brewed(_)
+                    | GrainLocation::SavedSeed
             )
         })
     }
@@ -297,6 +302,8 @@ fn sync(
                 let p = match farm.grain[i] {
                     GrainLocation::Unproduced
                     | GrainLocation::Consumed(_)
+                    | GrainLocation::Brewing(_)
+                    | GrainLocation::Brewed(_)
                     | GrainLocation::SavedSeed => {
                         *visible = Visibility::Hidden;
                         continue;

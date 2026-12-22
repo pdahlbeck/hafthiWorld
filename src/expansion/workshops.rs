@@ -1,0 +1,738 @@
+//! Named village crafts. A physical workshop and its first product belong to
+//! the actual settled specialist, regardless of which migrant family arrived.
+use super::{Expansion, Skill, blocks, door, id_for, member, walk_actor};
+use crate::{
+    farming::{GrainLocation as G, SeedLocation},
+    people::DeedKind,
+    settlers::Pose,
+    simulation::{LogLocation as L, STOCKPILE, Settlement},
+    woodland::Route,
+};
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+const TIMBER: usize = 2;
+const BUILD_TIME: f64 = 10.;
+const BREW_TIME: f64 = 12.;
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub(crate) enum Trade {
+    Boat,
+    Brewery,
+}
+impl Trade {
+    fn skill(self) -> Skill {
+        match self {
+            Self::Boat => Skill::Boatbuilding,
+            Self::Brewery => Skill::Brewing,
+        }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+enum Leg {
+    Waiting,
+    FetchWood,
+    CarryWood,
+    Assemble,
+    Back,
+    AwaitGrain,
+    FetchGrain,
+    CarryGrain,
+    Brew,
+    Done,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Workshop {
+    pub id: u32,
+    pub kind: Trade,
+    #[serde(with = "crate::session::vector")]
+    pub site: Vec2,
+    leg: Leg,
+    #[serde(with = "crate::session::vector")]
+    position: Vec2,
+    #[serde(with = "crate::session::vector")]
+    home: Vec2,
+    facing: f32,
+    route: Option<Route>,
+    elapsed: f64,
+    pub wood: usize,
+    pub built: bool,
+    pub beer: bool,
+    timber_cargo: Option<usize>,
+    // The local grain slot and actual harvest generation, not a created sack.
+    grain: Option<(usize, u64)>,
+}
+impl Workshop {
+    pub(super) fn active(&self) -> bool {
+        !matches!(self.leg, Leg::Waiting | Leg::AwaitGrain | Leg::Done)
+    }
+    fn workpoint(&self) -> Vec2 {
+        self.site + Vec2::new(1.55, 0.)
+    }
+    fn walk(&mut self, to: Vec2, dt: f64, e: &Expansion) -> bool {
+        walk_actor(
+            &mut self.position,
+            &mut self.facing,
+            &mut self.route,
+            to,
+            dt,
+            &|p| {
+                blocks(p, e)
+                    || [Vec2::X, Vec2::NEG_X, Vec2::Y, Vec2::NEG_Y]
+                        .iter()
+                        .any(|d| !crate::world::walkable(p + *d * 0.075))
+            },
+        )
+    }
+    fn state(&mut self, leg: Leg) {
+        self.leg = leg;
+        self.elapsed = 0.;
+        self.route = None;
+    }
+    fn status(&self) -> &'static str {
+        match self.leg {
+            Leg::Waiting => "Queued: workshop timber and a free worker",
+            Leg::FetchWood => "Walking to fetch workshop timber",
+            Leg::CarryWood => "Carrying workshop timber",
+            Leg::Assemble if self.kind == Trade::Boat => "Building the boat on trestles",
+            Leg::Assemble => "Assembling the brew house",
+            Leg::Back => "Returning from the workshop",
+            Leg::AwaitGrain => "Brew house ready; waiting for surplus home grain",
+            Leg::FetchGrain => "Fetching surplus grain at home",
+            Leg::CarryGrain => "Carrying grain to the brew house",
+            Leg::Brew => "Brewing a batch at the brew house",
+            Leg::Done if self.kind == Trade::Boat => "Boat complete on its trestles",
+            Leg::Done => "Brew house: one batch of ale ready",
+        }
+    }
+    pub(super) fn footprint(&self, p: Vec2) -> bool {
+        let d = (p - self.site).abs();
+        d.x < 1.05 && d.y < 1.7
+    }
+    pub(super) fn takes_space(&self) -> bool {
+        self.wood > 0
+    }
+}
+fn spare_timber(s: &Settlement) -> bool {
+    s.stored() > s.timber_build_need() + s.timber_winter_need()
+}
+fn local_grain(e: &Expansion, id: u32) -> Option<(usize, u64)> {
+    let (slot, _) = member(id)?;
+    let f = e.families.get(slot)?.field.as_ref()?;
+    let home = id_for(slot);
+    // Always retain one real food portion and the field's committed seed.
+    if f.food(home) < 2 || f.farm.seeds != SeedLocation::Stored {
+        return None;
+    }
+    let i = f.farm.grain.iter().position(|&g| g == G::Home(home))?;
+    Some((i, f.farm.harvests))
+}
+
+fn site_clear(e: &Expansion, site: Vec2) -> bool {
+    // All future family plots and fields retain their room. Keep the two
+    // existing landings, shared store, paths and other workshop sites clear.
+    !super::SITES
+        .iter()
+        .any(|q| (site - *q).abs().x < 3.2 && (site - *q).abs().y < 3.8)
+        && !super::fields::CENTERS
+            .iter()
+            .any(|q| (site - *q).abs().x < 3.0 && (site - *q).abs().y < 3.0)
+        && ![
+            STOCKPILE,
+            crate::fishing_boat::PIER_START,
+            crate::homestead::GATE,
+            crate::trade::TRADE_WORK,
+            super::VISITOR_STOP,
+        ]
+        .iter()
+        .any(|q| q.distance(site) < 3.0)
+        && !e.workshops.iter().any(|j| j.site.distance(site) < 4.0)
+        && (-2..=2).all(|x| {
+            (-3..=3).all(|z| {
+                let p = site + Vec2::new(x as f32 * 0.55, z as f32 * 0.55);
+                crate::world::walkable(p) && !blocks(p, e)
+            })
+        })
+        && crate::world::walkable(site + Vec2::new(1.55, 0.))
+}
+fn find_site(e: &Expansion, id: u32, kind: Trade) -> Option<Vec2> {
+    let (slot, _) = member(id)?;
+    let home = door(slot);
+    let mut candidates = Vec::new();
+    if kind == Trade::Boat {
+        for x in (-34..=10).step_by(2) {
+            let x = x as f32;
+            candidates.push(Vec2::new(x, crate::landscape::shoreline(x) - 2.55));
+        }
+    } else {
+        for x in -34..=-9 {
+            for z in -11..=4 {
+                candidates.push(Vec2::new(x as f32, z as f32));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| {
+        a.distance_squared(home)
+            .total_cmp(&b.distance_squared(home))
+    });
+    candidates.into_iter().find(|&site| {
+        if !site_clear(e, site) {
+            return false;
+        }
+        let work = site + Vec2::new(1.55, 0.);
+        let obstacle = |p: Vec2| {
+            blocks(p, e) || {
+                let d = (p - site).abs();
+                d.x < 1.05 && d.y < 1.7
+            }
+        };
+        Route::plan_avoiding(STOCKPILE, work, obstacle).is_some()
+            && Route::plan_avoiding(work, home, obstacle).is_some()
+    })
+}
+
+impl Expansion {
+    pub(crate) fn can_order_workshop(&self, id: u32, kind: Trade) -> bool {
+        self.resident_adult_slot(id).is_some()
+            && self.skill_of(id) == Some(kind.skill())
+            && !self.workshops.iter().any(|j| j.id == id)
+    }
+    pub(crate) fn order_workshop(&mut self, id: u32, kind: Trade) -> bool {
+        if !self.can_order_workshop(id, kind) {
+            return false;
+        }
+        let Some(site) = find_site(self, id, kind) else {
+            return false;
+        };
+        let (slot, _) = member(id).unwrap();
+        let home = door(slot);
+        self.workshops.push(Workshop {
+            id,
+            kind,
+            site,
+            leg: Leg::Waiting,
+            position: home,
+            home,
+            facing: 0.,
+            route: None,
+            elapsed: 0.,
+            wood: 0,
+            built: false,
+            beer: false,
+            timber_cargo: None,
+            grain: None,
+        });
+        true
+    }
+    pub(crate) fn workshop_status(&self, id: u32) -> Option<&'static str> {
+        self.workshops
+            .iter()
+            .find(|j| j.id == id)
+            .map(Workshop::status)
+    }
+    pub(crate) fn specialist_active(&self, id: u32) -> bool {
+        self.workshops.iter().any(|j| j.id == id && j.active())
+    }
+    pub(super) fn workshop_pose(&self, id: u32) -> Option<Pose> {
+        let j = self.workshops.iter().find(|j| j.id == id && j.active())?;
+        let (_, offset) = member(id)?;
+        Some(Pose {
+            position: j.position,
+            yaw: j.facing,
+            scale: [1., super::PARTNER_SCALE][offset],
+            stride: if j.route.is_some() {
+                (j.position.x * 7. + j.position.y * 5.).sin() * 0.35
+            } else {
+                0.
+            },
+            activity: j.status(),
+        })
+    }
+    pub(crate) fn workshop_elapsed(&self, id: u32) -> Option<f32> {
+        self.workshops
+            .iter()
+            .find(|j| j.id == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+            .map(|j| j.elapsed as f32)
+    }
+    pub(crate) fn workshop_motion(&self, id: u32) -> bool {
+        self.workshops
+            .iter()
+            .any(|j| j.id == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+    }
+    pub(super) fn workshop_cargo(&self) -> impl Iterator<Item = super::Cargo> + '_ {
+        self.workshops
+            .iter()
+            .filter_map(|j| j.timber_cargo.map(super::Cargo::Wood))
+    }
+    pub(super) fn workshop_timber_carrier(&self, log: usize) -> Option<(Vec2, f32, f32)> {
+        let j = self
+            .workshops
+            .iter()
+            .find(|j| j.timber_cargo == Some(log))?;
+        let (_, offset) = member(j.id)?;
+        Some((j.position, j.facing, [1., super::PARTNER_SCALE][offset]))
+    }
+    pub(super) fn workshop_carries_log(&self, id: u32) -> bool {
+        self.workshops
+            .iter()
+            .any(|j| j.id == id && j.timber_cargo.is_some())
+    }
+    pub(super) fn workshop_carrying(&self, id: u32) -> bool {
+        self.workshops
+            .iter()
+            .any(|j| j.id == id && (j.timber_cargo.is_some() || j.leg == Leg::CarryGrain))
+    }
+    pub(super) fn workshop_blocks(&self, p: Vec2) -> bool {
+        self.workshops
+            .iter()
+            .any(|j| j.takes_space() && j.footprint(p))
+    }
+    pub(super) fn workshop_step(&self, from: Vec2, to: Vec2) -> bool {
+        self.workshops.iter().all(|j| {
+            if !j.takes_space() || !j.footprint(to) {
+                return true;
+            }
+            if !j.footprint(from) {
+                return false;
+            }
+            let inset = |p: Vec2| {
+                let d = (p - j.site).abs();
+                (1.05 - d.x).min(1.7 - d.y)
+            };
+            inset(to) <= inset(from)
+        })
+    }
+    pub(super) fn grain_pose(&self, id: u32) -> Option<(Vec2, f32)> {
+        let j = self.workshops.iter().find(|j| j.id == id)?;
+        match j.leg {
+            Leg::CarryGrain => Some((j.position + Vec2::new(0.24, 0.19), 0.88)),
+            Leg::Brew => Some((j.workpoint(), 0.18)),
+            _ => None,
+        }
+    }
+    pub(super) fn claim_workshops(&mut self, s: &Settlement) {
+        for i in 0..self.workshops.len() {
+            let j = &self.workshops[i];
+            let next = match j.leg {
+                Leg::Waiting if spare_timber(s) => Leg::FetchWood,
+                Leg::AwaitGrain if local_grain(self, j.id).is_some() => Leg::FetchGrain,
+                _ => continue,
+            };
+            let (slot, offset) = member(j.id).expect("known specialist");
+            let f = &self.families[slot];
+            if (offset == 0 && !f.free_for_salting())
+                || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))
+                || self.salter_id() == Some(j.id)
+            {
+                continue;
+            }
+            let at = if offset == 0 {
+                f.position
+            } else {
+                f.yard.pose(offset).position + door(slot) - crate::homestead::DOOR
+            };
+            let job = &mut self.workshops[i];
+            job.home = at;
+            job.position = at;
+            job.facing = 0.;
+            job.state(next);
+        }
+    }
+    pub(super) fn advance_workshops(&mut self, s: &mut Settlement, dt: f64) {
+        for i in 0..self.workshops.len() {
+            let mut j = self.workshops[i].clone();
+            let (slot, _) = member(j.id).unwrap();
+            let home = id_for(slot);
+            match j.leg {
+                Leg::Waiting | Leg::AwaitGrain | Leg::Done => continue,
+                Leg::FetchWood => {
+                    if j.walk(STOCKPILE, dt, self) {
+                        if spare_timber(s)
+                            && let Some(log) = s.logs.iter().position(|&l| l == L::Stored)
+                        {
+                            s.logs[log] = L::Carried;
+                            j.timber_cargo = Some(log);
+                            j.state(Leg::CarryWood);
+                        } else {
+                            j.state(Leg::Back);
+                        }
+                    }
+                }
+                Leg::CarryWood => {
+                    if j.walk(j.workpoint(), dt, self) {
+                        let log = j.timber_cargo.take().expect("real workshop timber");
+                        s.logs[log] = L::WorkshopBuilt(j.id);
+                        j.wood += 1;
+                        j.state(if j.wood == TIMBER {
+                            Leg::Assemble
+                        } else {
+                            Leg::FetchWood
+                        });
+                    }
+                }
+                Leg::Assemble => {
+                    j.elapsed += dt;
+                    if j.elapsed >= BUILD_TIME {
+                        j.built = true;
+                        s.people.record(
+                            j.id,
+                            s.calendar.date(),
+                            if j.kind == Trade::Boat {
+                                DeedKind::BuiltBoat
+                            } else {
+                                DeedKind::BuiltBrewHouse
+                            },
+                        );
+                        j.state(Leg::Back);
+                    }
+                }
+                Leg::Back => {
+                    if j.walk(j.home, dt, self) {
+                        j.state(if !j.built {
+                            Leg::Waiting
+                        } else if j.kind == Trade::Brewery && !j.beer {
+                            Leg::AwaitGrain
+                        } else {
+                            Leg::Done
+                        });
+                    }
+                }
+                Leg::FetchGrain => {
+                    let pantry = super::pantry_position(home, 0);
+                    if j.walk(pantry, dt, self) {
+                        if let Some((index, harvest)) = local_grain(self, j.id) {
+                            self.families[slot].field.as_mut().unwrap().farm.grain[index] =
+                                G::Brewing(j.id);
+                            j.grain = Some((index, harvest));
+                            j.state(Leg::CarryGrain);
+                        } else {
+                            j.state(Leg::Back);
+                        }
+                    }
+                }
+                Leg::CarryGrain => {
+                    if j.walk(j.workpoint(), dt, self) {
+                        j.state(Leg::Brew);
+                    }
+                }
+                Leg::Brew => {
+                    j.elapsed += dt;
+                    if j.elapsed >= BREW_TIME {
+                        let (index, _) = j.grain.expect("actual barley batch");
+                        self.families[slot].field.as_mut().unwrap().farm.grain[index] =
+                            G::Brewed(home);
+                        j.beer = true;
+                        s.people
+                            .record(j.id, s.calendar.date(), DeedKind::BrewedAle);
+                        j.state(Leg::Back);
+                    }
+                }
+            }
+            self.workshops[i] = j;
+        }
+    }
+    pub(crate) fn valid_workshops(&self, s: &Settlement) -> bool {
+        self.workshops.iter().enumerate().all(|(i, j)| {
+            let Some((slot, offset)) = self.resident_adult_slot(j.id) else {
+                return false;
+            };
+            let f = &self.families[slot];
+            let home = id_for(slot);
+            self.skill_of(j.id) == Some(j.kind.skill())
+                && !self.workshops[..i]
+                    .iter()
+                    .any(|k| k.id == j.id || k.site.distance(j.site) < 4.)
+                && crate::world::walkable(j.site)
+                && crate::world::walkable(j.workpoint())
+                && crate::world::walkable(j.position)
+                && crate::world::walkable(j.home)
+                && j.facing.is_finite()
+                && j.route.as_ref().is_none_or(Route::valid)
+                && j.wood <= TIMBER
+                && s.count(L::WorkshopBuilt(j.id)) == j.wood
+                && (!j.built || j.wood == TIMBER)
+                && (j.leg != Leg::Assemble
+                    || (j.wood == TIMBER && !j.built && (0.0..BUILD_TIME).contains(&j.elapsed)))
+                && (j.leg != Leg::Brew
+                    || (j.built && !j.beer && (0.0..BREW_TIME).contains(&j.elapsed)))
+                && (matches!(j.leg, Leg::Assemble | Leg::Brew) || j.elapsed == 0.)
+                && (j.timber_cargo.is_some() == (j.leg == Leg::CarryWood))
+                && j.timber_cargo
+                    .is_none_or(|log| s.logs.get(log) == Some(&L::Carried))
+                && (j.kind == Trade::Brewery || (!j.beer && j.grain.is_none()))
+                && (!j.beer || (j.built && j.grain.is_some()))
+                && (j.leg != Leg::Done || (j.built && (j.kind == Trade::Boat || j.beer)))
+                && (j.leg != Leg::AwaitGrain || (j.kind == Trade::Brewery && j.built && !j.beer))
+                && j.grain.is_none_or(|(index, harvest)| {
+                    f.field.as_ref().is_some_and(|field| {
+                        let farm = &field.farm;
+                        harvest > 0
+                            && harvest <= farm.harvests
+                            && index < farm.grain.len()
+                            && if j.beer {
+                                harvest < farm.harvests || farm.grain[index] == G::Brewed(home)
+                            } else {
+                                harvest == farm.harvests
+                                    && farm.grain[index] == G::Brewing(j.id)
+                                    && matches!(j.leg, Leg::CarryGrain | Leg::Brew)
+                            }
+                    })
+                })
+                && (!matches!(j.leg, Leg::CarryGrain | Leg::Brew) || j.grain.is_some())
+                && (!j.active()
+                    || (self.salter_id() != Some(j.id)
+                        && if offset == 0 {
+                            f.free_for_salting()
+                        } else {
+                            f.supplies.as_ref().is_none_or(|p| !p.partner_away())
+                        }))
+        }) && s.logs.iter().all(|l| match *l {
+            L::WorkshopBuilt(id) => self.workshops.iter().any(|j| j.id == id),
+            _ => true,
+        }) && self.families.iter().enumerate().all(|(slot, f)| {
+            f.field.as_ref().is_none_or(|field| {
+                field
+                    .farm
+                    .grain
+                    .iter()
+                    .enumerate()
+                    .all(|(index, g)| match *g {
+                        G::Brewing(id) => self.workshops.iter().any(|j| {
+                            j.id == id
+                                && member(id).is_some_and(|(s, _)| s == slot)
+                                && !j.beer
+                                && j.grain == Some((index, field.farm.harvests))
+                        }),
+                        G::Brewed(home) => {
+                            home == id_for(slot)
+                                && self.workshops.iter().any(|j| {
+                                    member(j.id).is_some_and(|(s, _)| s == slot)
+                                        && j.beer
+                                        && j.grain == Some((index, field.farm.harvests))
+                                })
+                        }
+                        _ => true,
+                    })
+            })
+        })
+    }
+}
+
+/// Procedural visuals, independently persistent from either camera.
+pub(crate) fn install(app: &mut App) {
+    app.add_systems(Startup, setup).add_systems(Update, sync);
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Trestle,
+    Keel,
+    Hull,
+    Inner,
+    Bench,
+    Foundation,
+    Post,
+    Wall,
+    Roof,
+    Vat,
+    Ale,
+}
+#[derive(Component)]
+struct Visual {
+    slot: usize,
+    offset: usize,
+    part: Part,
+    local: Transform,
+}
+fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    server: Option<Res<AssetServer>>,
+) {
+    let box_mesh = meshes.add(crate::art::softened_box(Vec3::ONE, 0.055));
+    let hull = meshes.add(crate::art::boat_hull(false));
+    let inner = meshes.add(crate::art::boat_hull(true));
+    let roof = meshes.add(crate::art::thatch_roof());
+    let cylinder = meshes.add(Cylinder::new(0.5, 1.));
+    let wood = |base_color| StandardMaterial {
+        base_color,
+        ..server
+            .as_deref()
+            .map(|s| crate::coast::material(s, "wood"))
+            .unwrap_or_default()
+    };
+    let lumber = materials.add(wood(Color::srgb(0.58, 0.42, 0.27)));
+    let weathered = materials.add(wood(Color::srgb(0.40, 0.29, 0.19)));
+    let plank = materials.add(wood(Color::srgb(0.72, 0.53, 0.36)));
+    let thatch = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.76, 0.65, 0.43),
+        base_color_texture: server
+            .as_deref()
+            .map(|s| crate::coast::texture(s, "thatch-color", true)),
+        normal_map_texture: server
+            .as_deref()
+            .map(|s| crate::coast::texture(s, "thatch-normal", false)),
+        cull_mode: None,
+        double_sided: true,
+        perceptual_roughness: 1.,
+        ..default()
+    });
+    let beer = materials.add(Color::srgb(0.78, 0.43, 0.13));
+    let hoop = materials.add(Color::srgb(0.26, 0.19, 0.12));
+    for slot in 0..super::SITES.len() {
+        for offset in 0..2 {
+            let mut add = |part: Part,
+                           mesh: Handle<Mesh>,
+                           mat: Handle<StandardMaterial>,
+                           local: Transform| {
+                commands.spawn((
+                    Name::new("Specialist workshop part"),
+                    Visual {
+                        slot,
+                        offset,
+                        part,
+                        local,
+                    },
+                    Mesh3d(mesh),
+                    MeshMaterial3d(mat),
+                    Transform::default(),
+                    Visibility::Hidden,
+                ));
+            };
+            for z in [-0.95, 0.95] {
+                add(
+                    Part::Trestle,
+                    box_mesh.clone(),
+                    weathered.clone(),
+                    Transform::from_xyz(0., 0.11, z).with_scale(Vec3::new(1.6, 0.22, 0.23)),
+                );
+            }
+            add(
+                Part::Keel,
+                box_mesh.clone(),
+                lumber.clone(),
+                Transform::from_xyz(0., 0.32, 0.).with_scale(Vec3::new(0.13, 0.17, 3.15)),
+            );
+            for (p, m) in [(Part::Hull, hull.clone()), (Part::Inner, inner.clone())] {
+                add(
+                    p,
+                    m,
+                    plank.clone(),
+                    Transform::from_xyz(0., 0.51, 0.).with_scale(Vec3::new(0.78, 0.75, 0.80)),
+                );
+            }
+            for z in [-0.85, 0., 0.85] {
+                add(
+                    Part::Bench,
+                    box_mesh.clone(),
+                    lumber.clone(),
+                    Transform::from_xyz(0., 0.72, z).with_scale(Vec3::new(0.96, 0.09, 0.25)),
+                );
+            }
+            add(
+                Part::Foundation,
+                box_mesh.clone(),
+                weathered.clone(),
+                Transform::from_xyz(0., 0.10, 0.).with_scale(Vec3::new(1.86, 0.2, 2.50)),
+            );
+            for x in [-0.83, 0.83] {
+                for z in [-1.12, 1.12] {
+                    add(
+                        Part::Post,
+                        box_mesh.clone(),
+                        lumber.clone(),
+                        Transform::from_xyz(x, 0.98, z).with_scale(Vec3::new(0.16, 1.8, 0.16)),
+                    );
+                }
+            }
+            // Open-front timber shelter; deliberately a small working building.
+            for x in [-0.84, 0.84] {
+                for k in 0..5 {
+                    add(
+                        Part::Wall,
+                        box_mesh.clone(),
+                        plank.clone(),
+                        Transform::from_xyz(x, 0.26 + 0.29 * k as f32, -0.05)
+                            .with_scale(Vec3::new(0.12, 0.27, 2.18)),
+                    );
+                }
+            }
+            for k in 0..5 {
+                add(
+                    Part::Wall,
+                    box_mesh.clone(),
+                    weathered.clone(),
+                    Transform::from_xyz(0., 0.26 + 0.29 * k as f32, -1.10)
+                        .with_scale(Vec3::new(1.65, 0.27, 0.12)),
+                );
+            }
+            add(
+                Part::Roof,
+                roof.clone(),
+                thatch.clone(),
+                Transform::from_xyz(0., 0.40, 0.).with_scale(Vec3::new(0.51, 0.56, 0.56)),
+            );
+            add(
+                Part::Vat,
+                cylinder.clone(),
+                lumber.clone(),
+                Transform::from_xyz(-0.25, 0.51, 0.37).with_scale(Vec3::new(0.80, 0.82, 0.80)),
+            );
+            for y in [0.26, 0.74] {
+                add(
+                    Part::Vat,
+                    cylinder.clone(),
+                    hoop.clone(),
+                    Transform::from_xyz(-0.25, y, 0.37).with_scale(Vec3::new(0.83, 0.08, 0.83)),
+                );
+            }
+            // A small wooden keg with dark bands and an amber top appears
+            // only after the real sack has been used.
+            add(
+                Part::Ale,
+                cylinder.clone(),
+                lumber.clone(),
+                Transform::from_xyz(0.43, 0.33, 1.0).with_scale(Vec3::new(0.44, 0.54, 0.44)),
+            );
+            for y in [0.17, 0.48] {
+                add(
+                    Part::Ale,
+                    cylinder.clone(),
+                    hoop.clone(),
+                    Transform::from_xyz(0.43, y, 1.0).with_scale(Vec3::new(0.46, 0.06, 0.46)),
+                );
+            }
+            add(
+                Part::Ale,
+                cylinder.clone(),
+                beer.clone(),
+                Transform::from_xyz(0.43, 0.607, 1.0).with_scale(Vec3::new(0.35, 0.025, 0.35)),
+            );
+        }
+    }
+}
+fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibility)>) {
+    for (v, mut t, mut visible) in &mut q {
+        let id = s.expansion.member_ids(v.slot)[v.offset];
+        let Some(j) = s.expansion.workshops.iter().find(|j| j.id == id) else {
+            *visible = Visibility::Hidden;
+            continue;
+        };
+        let show = match v.part {
+            Part::Trestle | Part::Keel => j.kind == Trade::Boat && j.wood >= 1,
+            Part::Hull | Part::Inner => j.kind == Trade::Boat && j.wood >= 2,
+            Part::Bench => j.kind == Trade::Boat && j.built,
+            Part::Foundation | Part::Post => j.kind == Trade::Brewery && j.wood >= 1,
+            Part::Wall => j.kind == Trade::Brewery && j.wood >= 2,
+            Part::Roof | Part::Vat => j.kind == Trade::Brewery && j.built,
+            Part::Ale => j.kind == Trade::Brewery && j.beer,
+        };
+        *visible = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        *t = v.local;
+        t.translation += Vec3::new(j.site.x, crate::landscape::height(j.site), j.site.y);
+    }
+}
