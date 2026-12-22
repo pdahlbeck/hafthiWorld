@@ -103,7 +103,7 @@ fn boat_yaw(task: Task) -> f32 {
     seated_facing(task) + std::f32::consts::PI
 }
 
-fn oar_points(side: f32, clock: f64, active: bool) -> (Vec3, Vec3) {
+pub(crate) fn oar_points(side: f32, clock: f64, active: bool) -> (Vec3, Vec3) {
     let t = clock as f32 * 5.2;
     let sweep = if active { t.sin() } else { 0.0 };
     let lift = if active { t.cos() } else { 0.5 };
@@ -126,7 +126,7 @@ pub fn foot(w: &Worker, side: f32, clock: f64) -> Vec3 {
     local_world(w, clock, Vec3::new(-side * 0.14, DECK_Y + 0.11, -0.43))
 }
 
-fn tackle_points(clock: f64) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn tackle_points(clock: f64) -> (Vec3, Vec3, Vec3) {
     let tug = (clock as f32 * 2.0).sin() * 0.045;
     (
         Vec3::new(0.30, 0.73, -0.22),

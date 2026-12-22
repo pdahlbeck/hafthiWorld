@@ -476,11 +476,23 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                 let mut both = [GrainLocation::Unproduced; GRAIN_UNITS * 2];
                 both[..GRAIN_UNITS].copy_from_slice(&field.farm.grain);
                 both[GRAIN_UNITS..].copy_from_slice(&s.farm.grain);
-                home.advance_food(dt, &mut both, &mut s.fishery.fish);
+                super::skiffs::eat_home(
+                    home,
+                    dt,
+                    &mut both,
+                    &mut s.fishery.fish,
+                    &mut s.expansion.skiffs,
+                );
                 field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
                 s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
             } else {
-                home.advance_food(dt, &mut s.farm.grain, &mut s.fishery.fish);
+                super::skiffs::eat_home(
+                    home,
+                    dt,
+                    &mut s.farm.grain,
+                    &mut s.fishery.fish,
+                    &mut s.expansion.skiffs,
+                );
             }
             home.hearth.advance(winter, home.id, &mut s.logs);
         }
@@ -578,7 +590,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.workshop_carrying(id)
+    expansion.skiff_carrying(id)
+        || expansion.workshop_carrying(id)
         || super::member(id).is_some_and(|(slot, offset)| {
             expansion.member_ids(slot)[offset] == id
                 && expansion.families.get(slot).is_some_and(|f| {

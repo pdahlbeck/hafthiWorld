@@ -225,10 +225,13 @@ impl Expansion {
         true
     }
     pub(crate) fn workshop_status(&self, id: u32) -> Option<&'static str> {
-        self.workshops
-            .iter()
-            .find(|j| j.id == id)
-            .map(Workshop::status)
+        self.workshops.iter().find(|j| j.id == id).map(|j| {
+            if self.skiff_for_builder(id).is_some_and(|b| b.launched) {
+                "Built boat launched for fishing"
+            } else {
+                j.status()
+            }
+        })
     }
     pub(crate) fn specialist_active(&self, id: u32) -> bool {
         self.workshops.iter().any(|j| j.id == id && j.active())
@@ -323,6 +326,7 @@ impl Expansion {
             if (offset == 0 && !f.free_for_salting())
                 || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))
                 || self.salter_id() == Some(j.id)
+                || self.skiff_active(j.id)
             {
                 continue;
             }
@@ -529,6 +533,12 @@ enum Part {
     Hull,
     Inner,
     Bench,
+    Deck,
+    Oar { side: i8, blade: bool },
+    Tackle { line: bool },
+    FishingCatch,
+    LandingBoard(u8),
+    LandingPost(u8),
     Foundation,
     Post,
     Wall,
@@ -564,6 +574,9 @@ fn setup(
     let lumber = materials.add(wood(Color::srgb(0.58, 0.42, 0.27)));
     let weathered = materials.add(wood(Color::srgb(0.40, 0.29, 0.19)));
     let plank = materials.add(wood(Color::srgb(0.72, 0.53, 0.36)));
+    let fish_mesh = meshes.add(crate::art::shore_fish());
+    let fish_mat = materials.add(Color::srgb(0.56, 0.65, 0.65));
+    let deck_mesh = meshes.add(crate::art::boat_deck());
     let thatch = materials.add(StandardMaterial {
         base_color: Color::srgb(0.76, 0.65, 0.43),
         base_color_texture: server
@@ -627,6 +640,60 @@ fn setup(
                     box_mesh.clone(),
                     lumber.clone(),
                     Transform::from_xyz(0., 0.72, z).with_scale(Vec3::new(0.96, 0.09, 0.25)),
+                );
+            }
+            add(
+                Part::Deck,
+                deck_mesh.clone(),
+                lumber.clone(),
+                Transform::from_xyz(0., 0.04, 0.).with_scale(Vec3::new(0.70, 0.68, 0.78)),
+            );
+            for side in [-1, 1] {
+                for blade in [false, true] {
+                    add(
+                        Part::Oar { side, blade },
+                        box_mesh.clone(),
+                        if blade {
+                            lumber.clone()
+                        } else {
+                            weathered.clone()
+                        },
+                        Transform::default(),
+                    );
+                }
+            }
+            for line in [false, true] {
+                add(
+                    Part::Tackle { line },
+                    box_mesh.clone(),
+                    weathered.clone(),
+                    Transform::default(),
+                );
+            }
+            add(
+                Part::FishingCatch,
+                fish_mesh.clone(),
+                fish_mat.clone(),
+                Transform::default(),
+            );
+            for n in 0..10 {
+                add(
+                    Part::LandingBoard(n),
+                    box_mesh.clone(),
+                    if n % 3 == 0 {
+                        weathered.clone()
+                    } else {
+                        lumber.clone()
+                    },
+                    Transform::default(),
+                );
+            }
+            for n in 0..4 {
+                add(
+                    Part::LandingPost(n),
+                    box_mesh.clone(),
+                    weathered.clone(),
+                    Transform::default(),
                 );
             }
             add(
@@ -711,17 +778,33 @@ fn setup(
         }
     }
 }
-fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibility)>) {
+fn sync(
+    s: Res<Settlement>,
+    clock: Res<crate::simulation::SimulationClock>,
+    mut q: Query<(&Visual, &mut Transform, &mut Visibility)>,
+) {
     for (v, mut t, mut visible) in &mut q {
         let id = s.expansion.member_ids(v.slot)[v.offset];
         let Some(j) = s.expansion.workshops.iter().find(|j| j.id == id) else {
             *visible = Visibility::Hidden;
             continue;
         };
+        let boat = s.expansion.skiff_for_builder(id);
+        let moving = boat.is_some_and(|b| b.moving_hull());
+        let launched = boat.is_some_and(|b| b.launched);
+        let fishing = boat.is_some_and(|b| b.leg == super::skiffs::Leg::Fishing);
         let show = match v.part {
-            Part::Trestle | Part::Keel => j.kind == Trade::Boat && j.wood >= 1,
+            Part::Trestle => j.kind == Trade::Boat && j.wood >= 1,
+            Part::Keel => j.kind == Trade::Boat && j.wood >= 1 && !moving,
             Part::Hull | Part::Inner => j.kind == Trade::Boat && j.wood >= 2,
             Part::Bench => j.kind == Trade::Boat && j.built,
+            Part::Deck => moving,
+            Part::Oar { .. } => boat.is_some_and(|b| b.rowing()),
+            Part::Tackle { .. } => fishing,
+            Part::FishingCatch => boat.is_some_and(|b| b.catch != super::skiffs::Catch::Empty),
+            Part::LandingBoard(_) | Part::LandingPost(_) => {
+                launched || boat.is_some_and(|b| b.leg == super::skiffs::Leg::LaunchWater)
+            }
             Part::Foundation | Part::Post => j.kind == Trade::Brewery && j.wood >= 1,
             Part::Wall => j.kind == Trade::Brewery && j.wood >= 2,
             Part::Roof | Part::Vat => j.kind == Trade::Brewery && j.built,
@@ -734,5 +817,73 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
         };
         *t = v.local;
         t.translation += Vec3::new(j.site.x, crate::landscape::height(j.site), j.site.y);
+        if !show {
+            continue;
+        }
+        if let Some(b) = boat {
+            let root =
+                Transform::from_translation(Vec3::new(b.boat.x, b.boat_floor(clock.0), b.boat.y))
+                    .with_rotation(Quat::from_rotation_y(b.boat_yaw()));
+            match v.part {
+                Part::Hull | Part::Inner | Part::Bench | Part::Deck if moving => {
+                    let mut local = v.local;
+                    if v.part != Part::Deck {
+                        local.translation.y -= 0.51;
+                    }
+                    if v.part == Part::Bench {
+                        local.translation.y = 0.33;
+                    }
+                    *t = root.mul_transform(local);
+                }
+                Part::Oar { side, blade } => {
+                    let (grip, tip) = crate::fishing_boat::oar_points(side as f32, clock.0, true);
+                    let d = tip - grip;
+                    let length = d.length();
+                    let local =
+                        Transform::from_translation(grip + d * if blade { 0.91 } else { 0.46 })
+                            .with_rotation(Quat::from_rotation_arc(Vec3::Z, d.normalize()))
+                            .with_scale(if blade {
+                                Vec3::new(0.15, 0.035, length * 0.22)
+                            } else {
+                                Vec3::new(0.043, 0.043, length * 0.92)
+                            });
+                    *t = root.mul_transform(local);
+                }
+                Part::Tackle { line } => {
+                    let (hand, tip, water) = crate::fishing_boat::tackle_points(clock.0);
+                    let (a, c, diameter) = if line {
+                        (tip, water, 0.013)
+                    } else {
+                        (hand, tip, 0.029)
+                    };
+                    let d = c - a;
+                    *t = root.mul_transform(
+                        Transform::from_translation(a.lerp(c, 0.5))
+                            .with_rotation(Quat::from_rotation_arc(Vec3::Z, d.normalize()))
+                            .with_scale(Vec3::new(diameter, diameter, d.length())),
+                    );
+                }
+                Part::FishingCatch => {
+                    if let Some(catch) = s.expansion.catch_transform(b, clock.0) {
+                        *t = catch;
+                    }
+                }
+                Part::LandingBoard(n) => {
+                    let p = b.landing.lerp(b.berth(), (n as f32 + 0.5) * 0.081);
+                    *t = Transform::from_xyz(p.x, 0.06, p.y).with_scale(Vec3::new(
+                        0.98 + 0.08 * (n % 3) as f32,
+                        0.12,
+                        0.24,
+                    ));
+                }
+                Part::LandingPost(n) => {
+                    let p = b.landing.lerp(b.berth(), if n < 2 { 0.22 } else { 0.74 })
+                        + Vec2::X * if n % 2 == 0 { -0.43 } else { 0.43 };
+                    *t = Transform::from_xyz(p.x, -0.27, p.y)
+                        .with_scale(Vec3::new(0.13, 0.85, 0.13));
+                }
+                _ => {}
+            }
+        }
     }
 }

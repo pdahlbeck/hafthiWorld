@@ -94,7 +94,7 @@ pub fn food(s: &Settlement, id: u32) -> usize {
                 + s.dairy.as_ref().map_or(0, |p| p.pantry())
                 + s.hunt.as_ref().map_or(0, |h| h.pantry())
         } else {
-            0
+            s.expansion.skiff_food(id)
         }
 }
 impl Settlement {
