@@ -158,6 +158,7 @@ pub struct SettlerPlugin;
 impl Plugin for SettlerPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup).add_systems(Update, sync);
+        crate::expansion::workshops::install(app);
     }
 }
 #[derive(Component)]
@@ -579,7 +580,12 @@ fn sync(
                         -0.95
                     } else if hauling {
                         -0.75
-                    } else if arm && let Some(t) = s.expansion.salting_motion(id) {
+                    } else if arm
+                        && let Some(t) = s
+                            .expansion
+                            .salting_motion(id)
+                            .or_else(|| s.expansion.workshop_elapsed(id))
+                    {
                         -0.85 + (t * 6. + side).sin() * 0.21
                     } else {
                         side * pose.stride

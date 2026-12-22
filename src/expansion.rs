@@ -3,6 +3,7 @@ pub(crate) mod fields;
 pub(crate) mod salting;
 mod skills;
 mod supplies;
+pub(crate) mod workshops;
 pub(crate) use supplies::SupplyOrder;
 
 pub(crate) use skills::Skill;
@@ -106,6 +107,8 @@ pub struct Expansion {
     salter: Option<salting::Salter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named_salting: Option<salting::NamedOrder>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    workshops: Vec<workshops::Workshop>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -339,6 +342,12 @@ impl Expansion {
                 self.arrive(&mut s.people, s.calendar.year);
             }
         }
+        self.claim_workshops(s);
+        let active: Vec<u32> = self
+            .residents()
+            .filter(|&id| self.specialist_active(id))
+            .collect();
+        let workshop_sites = self.workshops.clone();
         let blocked: [bool; SITES.len()] = std::array::from_fn(|slot| {
             self.families.get(slot).is_some_and(|f| !f.phase.visiting())
         });
@@ -347,6 +356,9 @@ impl Expansion {
                 .iter()
                 .enumerate()
                 .any(|(slot, &blocked)| blocked && in_footprint(slot, p))
+                || workshop_sites
+                    .iter()
+                    .any(|j| j.takes_space() && j.footprint(p))
         };
         // A single supply trip can claim the surplus at a time. When several
         // pantries are empty, give the less-fed household the next chance,
@@ -358,6 +370,7 @@ impl Expansion {
             .filter(|(slot, f)| {
                 f.phase == Phase::Settled
                     && self.salter_id() != Some(self.member_ids(*slot)[0])
+                    && !active.contains(&self.member_ids(*slot)[0])
                     && crate::homestead::delivered_food(s, id_for(*slot)) == 0
                     && f.field
                         .as_ref()
@@ -432,15 +445,16 @@ impl Expansion {
                     }
                 }
                 Phase::Settled => {
+                    let [grower, partner, _] = candidate(slot, self.declined & (1 << slot) != 0).0;
                     if f.supplies
                         .as_ref()
                         .is_none_or(|supply| !supply.partner_away())
+                        && !active.contains(&partner)
                     {
                         f.yard.advance(seconds);
                     }
-                    let [grower, partner, _] = candidate(slot, self.declined & (1 << slot) != 0).0;
-                    let partner_available = salter != Some(partner);
-                    if salter == Some(grower) {
+                    let partner_available = salter != Some(partner) && !active.contains(&partner);
+                    if salter == Some(grower) || active.contains(&grower) {
                         // Sowing, hauling and salting cannot use the same person.
                         continue;
                     }
@@ -483,6 +497,7 @@ impl Expansion {
             self.wait = 0.;
         }
         self.advance_salter(s, seconds);
+        self.advance_workshops(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -675,27 +690,29 @@ pub fn receive_request(s: &mut Settlement) -> &'static str {
 }
 
 pub fn blocks(p: Vec2, expansion: &Expansion) -> bool {
-    expansion.families.iter().enumerate().any(|(slot, f)| {
-        matches!(f.phase, Phase::Assembling | Phase::Settled) && in_footprint(slot, p)
-    })
+    expansion.workshop_blocks(p)
+        || expansion.families.iter().enumerate().any(|(slot, f)| {
+            matches!(f.phase, Phase::Assembling | Phase::Settled) && in_footprint(slot, p)
+        })
 }
 
 // If construction completes while a camera is standing in the plot, allow
 // walking towards the closest edge but never walking deeper into the walls.
 pub fn can_step(from: Vec2, to: Vec2, expansion: &Expansion) -> bool {
-    expansion.families.iter().enumerate().all(|(slot, f)| {
-        if !matches!(f.phase, Phase::Assembling | Phase::Settled) || !in_footprint(slot, to) {
-            return true;
-        }
-        if !in_footprint(slot, from) {
-            return false;
-        }
-        let inset = |p: Vec2| {
-            let d = (p - SITES[slot]).abs();
-            (1.6 - d.x).min(2.1 - d.y)
-        };
-        inset(to) <= inset(from)
-    })
+    expansion.workshop_step(from, to)
+        && expansion.families.iter().enumerate().all(|(slot, f)| {
+            if !matches!(f.phase, Phase::Assembling | Phase::Settled) || !in_footprint(slot, to) {
+                return true;
+            }
+            if !in_footprint(slot, from) {
+                return false;
+            }
+            let inset = |p: Vec2| {
+                let d = (p - SITES[slot]).abs();
+                (1.6 - d.x).min(2.1 - d.y)
+            };
+            inset(to) <= inset(from)
+        })
 }
 
 fn in_footprint(slot: usize, p: Vec2) -> bool {
@@ -731,20 +748,25 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 }
 
 pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
-    member(id).is_some_and(|(slot, offset)| {
-        expansion.member_ids(slot)[offset] == id
-            && expansion.families.get(slot).is_some_and(|f| {
-                (offset == 0 && f.cargo.is_some())
-                    || f.supplies.as_ref().is_some_and(|s| {
-                        s.carrier_offset() == offset && matches!(s.cargo(), Some(Cargo::Wood(_)))
-                    })
-            })
-    })
+    expansion.workshop_carries_log(id)
+        || member(id).is_some_and(|(slot, offset)| {
+            expansion.member_ids(slot)[offset] == id
+                && expansion.families.get(slot).is_some_and(|f| {
+                    (offset == 0 && f.cargo.is_some())
+                        || f.supplies.as_ref().is_some_and(|s| {
+                            s.carrier_offset() == offset
+                                && matches!(s.cargo(), Some(Cargo::Wood(_)))
+                        })
+                })
+        })
 }
 
 const PARTNER_SCALE: f32 = 0.72;
 
 pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32, f32)> {
+    if let Some(pose) = expansion.workshop_timber_carrier(log) {
+        return Some(pose);
+    }
     expansion.families.iter().find_map(|f| {
         let supply = f.supplies.as_ref()?;
         (supply.cargo() == Some(Cargo::Wood(log))).then(|| {
@@ -788,6 +810,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.workshop_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.salter_pose(id) {
         return Some(pose);
@@ -1422,6 +1447,128 @@ mod tests {
         );
         assert_eq!(status(&s, partner), None);
         assert!(!s.household_routine);
+    }
+
+    #[test]
+    fn both_boatbuilder_and_brewer_construct_real_workplaces_and_brew_surplus_grain() {
+        use crate::{
+            farming::{CropPhase, GrainLocation},
+            people::DeedKind,
+        };
+        use workshops::Trade;
+        let (mut s, mut worker) = test_village();
+        let seed = (0..20000)
+            .find(|&seed| skills::roll(seed, 0) == [Skill::Brewing, Skill::Boatbuilding])
+            .unwrap();
+        s.expansion.set_new_game_skill_seed(seed);
+        wait_for(&mut s, |s| s.expansion.ready() == Some(0));
+        let [brewer, builder, child] = s.expansion.member_ids(0);
+        assert!(!s.expansion.can_order_workshop(brewer, Trade::Brewery));
+        assert!(receive_request(&mut s).contains("welcomed"));
+        wait_for(&mut s, |s| s.expansion.families[0].phase == Phase::Settled);
+        s.household_routine = false;
+        add_woodland_surplus(&mut s, 4);
+        assert!(s.expansion.can_order_workshop(builder, Trade::Boat));
+        assert!(!s.expansion.order_workshop(child, Trade::Boat));
+        assert!(!s.expansion.order_workshop(brewer, Trade::Boat));
+        assert!(s.expansion.order_workshop(builder, Trade::Boat));
+        assert!(s.expansion.order_workshop(brewer, Trade::Brewery));
+        assert!(!s.expansion.order_workshop(builder, Trade::Boat));
+        let mut saw_carry = false;
+        for _ in 0..8000 {
+            advance(&mut s, 0.125);
+            assert!(
+                s.expansion.valid_workshops(&s),
+                "workshops={:?} families={:?} logs={:?}",
+                s.expansion.workshops,
+                s.expansion.families,
+                s.logs
+            );
+            if s.expansion.workshop_carrying(builder) {
+                if !saw_carry {
+                    let snap = serde_json::to_string(&s).unwrap();
+                    s = serde_json::from_str(&snap).unwrap();
+                    assert_eq!(serde_json::to_string(&s).unwrap(), snap);
+                }
+                saw_carry = true;
+            }
+            if s.expansion.workshops.iter().all(|j| j.built && !j.active()) {
+                break;
+            }
+        }
+        assert!(saw_carry);
+        assert!(
+            s.expansion.workshops.iter().all(|j| j.built && !j.active()),
+            "{:?}",
+            s.expansion.workshops
+        );
+        assert_eq!(s.count(LogLocation::WorkshopBuilt(builder)), 2);
+        assert_eq!(s.count(LogLocation::WorkshopBuilt(brewer)), 2);
+        assert_eq!(
+            s.people
+                .get(builder)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BuiltBoat)
+                .count(),
+            1
+        );
+        assert!(!s.expansion.workshops.iter().any(|j| j.beer));
+        // Start a real crop after the workshop exists. The first sack becomes
+        // seed; at least one of the remaining home sacks stays available as food.
+        s.expansion.families[0].field = Some(Default::default());
+        assert!(s.expansion.order_own_sowing(brewer));
+        for _ in 0..8000 {
+            worker.advance(0.125, &mut s);
+            advance(&mut s, 0.125);
+            if s.expansion.families[0].field.as_ref().unwrap().farm.phase == CropPhase::Ripe {
+                break;
+            }
+        }
+        assert!(s.expansion.order_own_harvest(brewer));
+        let mut carried_grain = false;
+        for _ in 0..8000 {
+            worker.advance(0.125, &mut s);
+            advance(&mut s, 0.125);
+            assert!(
+                s.expansion.valid_workshops(&s),
+                "{:?}",
+                s.expansion.workshops
+            );
+            if s.expansion.families[0]
+                .field
+                .as_ref()
+                .unwrap()
+                .farm
+                .grain
+                .contains(&GrainLocation::Brewing(brewer))
+            {
+                carried_grain = true;
+            }
+            if s.expansion.workshops.iter().any(|j| j.beer) {
+                break;
+            }
+        }
+        assert!(
+            carried_grain,
+            "the brewer brings a real own grain sack {:?}",
+            s.expansion.workshops
+        );
+        assert!(s.expansion.workshops.iter().any(|j| j.beer));
+        let farm = &s.expansion.families[0].field.as_ref().unwrap().farm;
+        assert!(farm.grain.contains(&GrainLocation::SavedSeed));
+        assert!(farm.grain.contains(&GrainLocation::Brewed(3)));
+        assert_eq!(
+            s.people
+                .get(brewer)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BrewedAle)
+                .count(),
+            1
+        );
     }
 
     #[test]

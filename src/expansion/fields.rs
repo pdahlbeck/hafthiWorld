@@ -296,7 +296,9 @@ impl LocalField {
                 )
             && (f.seeds == SeedLocation::Carried) == matches!(self.job, Job::Sow | Job::ReturnSeed)
             && f.grain.iter().enumerate().all(|(i, g)| match *g {
-                GrainLocation::Home(id) | GrainLocation::Consumed(id) => id == home,
+                GrainLocation::Home(id)
+                | GrainLocation::Consumed(id)
+                | GrainLocation::Brewed(id) => id == home,
                 GrainLocation::Carried => self.job == Job::Haul(i),
                 GrainLocation::Stored => false,
                 _ => true,
@@ -468,6 +470,7 @@ fn sync(
                 GrainLocation::Ground => Some((grain_at(slot, i), 0.13)),
                 GrainLocation::Carried => Some((held, 0.88)),
                 GrainLocation::Home(id) => Some((pantry_position(id, i), 0.19)),
+                GrainLocation::Brewing(id) => s.expansion.grain_pose(id),
                 _ => None,
             },
         };

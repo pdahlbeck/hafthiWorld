@@ -102,6 +102,7 @@ impl Snapshot {
             || !s.expansion.valid(&s.logs, s.homestead.arrived)
             || !crate::expansion::valid_supplies(s)
             || !s.expansion.valid_salter(s)
+            || !s.expansion.valid_workshops(s)
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1647,6 +1648,119 @@ mod tests {
         bad.settlement.shore_cycles.last_started_year = u64::MAX;
         assert!(bad.encode().is_err());
     }
+    #[test]
+    fn old_five_home_save_builds_named_workshops_and_preserves_cargo_across_views() {
+        use crate::{
+            expansion::{Phase, Skill, workshops::Trade},
+            simulation::LogLocation as L,
+        };
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.expansion.set_new_game_skill_seed(362);
+            s.order_homestead();
+            for tree in 0..3 {
+                s.request_harvest(tree);
+            }
+            s.toggle_woodland();
+        }
+        let mut ready = false;
+        for _ in 0..22000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready().is_some() && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+            if s.expansion.families.len() == 3
+                && s.expansion.families[2].phase == Phase::Settled
+                && s.stored() >= 4
+            {
+                s.stop_woodland();
+                ready = true;
+                break;
+            }
+        }
+        assert!(
+            ready,
+            "all five actual households and spare workshop timber"
+        );
+        let before = bytes(&mut game);
+        let old = Snapshot::decode(&before).unwrap();
+        assert!(
+            serde_json::to_value(&old.settlement.expansion)
+                .unwrap()
+                .get("workshops")
+                .is_none()
+        );
+        assert_eq!(old.settlement.expansion.skill_of(9), Some(Skill::Brewing));
+        assert_eq!(
+            old.settlement.expansion.skill_of(17),
+            Some(Skill::Boatbuilding)
+        );
+        if let Ok(path) = std::env::var("WORKSHOP_FIXTURE_DIR") {
+            std::fs::write(std::path::Path::new(&path).join("older-five.json"), &before).unwrap();
+        }
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), before);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(s.expansion.order_workshop(9, Trade::Brewery));
+            assert!(s.expansion.order_workshop(17, Trade::Boat));
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        for _ in 0..10000 {
+            game.update();
+            let world = game.world();
+            let s = world.resource::<Settlement>();
+            if crate::expansion::carries_log(&s.expansion, 17) {
+                carried = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carried.expect("Botulf carries real workshop timber");
+        let r = Snapshot::decode(&carried).unwrap();
+        r.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), carried);
+        if let Ok(path) = std::env::var("WORKSHOP_FIXTURE_DIR") {
+            std::fs::write(std::path::Path::new(&path).join("carrying.json"), &carried).unwrap();
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.workshop_status(17) == Some("Boat complete on its trestles")
+                && s.expansion.workshop_status(9)
+                    == Some("Brew house ready; waiting for surplus home grain")
+            {
+                break;
+            }
+        }
+        let result = Snapshot::decode(&bytes(&mut game)).unwrap();
+        assert_eq!(result.settlement.count(L::WorkshopBuilt(17)), 2);
+        assert_eq!(result.settlement.count(L::WorkshopBuilt(9)), 2);
+        assert_eq!(
+            result.settlement.expansion.workshop_status(17),
+            Some("Boat complete on its trestles")
+        );
+        assert_eq!(
+            result.settlement.expansion.workshop_status(9),
+            Some("Brew house ready; waiting for surplus home grain")
+        );
+        if let Ok(path) = std::env::var("WORKSHOP_FIXTURE_DIR") {
+            std::fs::write(
+                std::path::Path::new(&path).join("completed.json"),
+                result.encode().unwrap(),
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn named_weaver_snapshot_keeps_the_same_reserved_and_carried_wool() {
         use crate::{

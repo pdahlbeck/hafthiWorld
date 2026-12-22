@@ -62,6 +62,7 @@ pub enum LogLocation {
     ExpansionReserved(u32),
     ExpansionCargo(u32),
     ExpansionBuilt(u32),
+    WorkshopBuilt(u32),
     Home(u32),
     Burned(u32),
 }

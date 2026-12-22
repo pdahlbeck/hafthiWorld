@@ -492,6 +492,7 @@ pub(crate) fn cargo(expansion: &Expansion) -> impl Iterator<Item = Cargo> + '_ {
         .families
         .iter()
         .filter_map(|f| f.supplies.as_ref()?.cargo())
+        .chain(expansion.workshop_cargo())
 }
 
 pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {
@@ -568,6 +569,7 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
         _ => true,
     }) && s.farm.grain.iter().all(|g| match *g {
         GrainLocation::Home(id) | GrainLocation::Consumed(id) => owned(id),
+        GrainLocation::Brewing(_) | GrainLocation::Brewed(_) => false,
         _ => true,
     }) && s.fishery.fish.iter().all(|f| match *f {
         FishLocation::Home(id) | FishLocation::Eaten(id) => owned(id),
@@ -576,16 +578,17 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    super::member(id).is_some_and(|(slot, offset)| {
-        expansion.member_ids(slot)[offset] == id
-            && expansion.families.get(slot).is_some_and(|f| {
-                f.supplies
-                    .as_ref()
-                    .is_some_and(|s| s.carrier_offset() == offset && s.cargo().is_some())
-                    || (offset == 0
-                        && f.field
-                            .as_ref()
-                            .is_some_and(super::fields::LocalField::carrying))
-            })
-    })
+    expansion.workshop_carrying(id)
+        || super::member(id).is_some_and(|(slot, offset)| {
+            expansion.member_ids(slot)[offset] == id
+                && expansion.families.get(slot).is_some_and(|f| {
+                    f.supplies
+                        .as_ref()
+                        .is_some_and(|s| s.carrier_offset() == offset && s.cargo().is_some())
+                        || (offset == 0
+                            && f.field
+                                .as_ref()
+                                .is_some_and(super::fields::LocalField::carrying))
+                })
+        })
 }

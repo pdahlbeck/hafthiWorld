@@ -497,6 +497,7 @@ fn sync_logs(
                 | LogLocation::Installed
                 | LogLocation::Homestead
                 | LogLocation::ExpansionBuilt(_)
+                | LogLocation::WorkshopBuilt(_)
                 | LogLocation::BoothShelf
                 | LogLocation::Burned(_)
         ) {
