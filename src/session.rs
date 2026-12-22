@@ -1763,6 +1763,244 @@ mod tests {
     }
 
     #[test]
+    fn old_no_boatbuilder_village_builds_and_fishes_with_a_basic_hull() {
+        use crate::{
+            expansion::{Phase, Skill, workshops::Trade},
+            fishing::FishLocation as F,
+            inspection::activate_resident_chore,
+            people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let mut game = App::new();
+        game.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins((
+                SimulationPlugin,
+                crate::orders::OrdersPlugin,
+                crate::inspection::InspectionPlugin,
+            ));
+        game.world_mut().spawn((Window::default(), PrimaryWindow));
+        game.update();
+        let original = if let Ok(path) = std::env::var("NO_BUILDER_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(5);
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            let mut ready = false;
+            for _ in 0..22000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready().is_some_and(|slot| slot < 3) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if s.expansion.families.len() == 3
+                    && s.expansion.families[2].phase == Phase::Settled
+                    && s.stored() >= 4
+                {
+                    s.stop_woodland();
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(ready);
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                assert!(s.expansion.order_workshop(9, Trade::Brewery));
+                s.household_routine = false;
+            }
+            bytes(&mut game)
+        };
+        let old = Snapshot::decode(&original).unwrap();
+        assert_eq!(old.settlement.expansion.skill_of(9), Some(Skill::Brewing));
+        assert!(
+            old.settlement
+                .expansion
+                .residents()
+                .all(|id| old.settlement.expansion.skill_of(id) != Some(Skill::Boatbuilding))
+        );
+        let old_work =
+            serde_json::to_value(&old.settlement.expansion).unwrap()["workshops"].clone();
+        assert_eq!(old_work.as_array().unwrap().len(), 1);
+        assert_eq!(old_work[0]["id"], 9);
+        let before_skills: Vec<_> = old
+            .settlement
+            .expansion
+            .residents()
+            .map(|id| (id, old.settlement.expansion.skill_of(id)))
+            .collect();
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), original);
+        assert!(!activate_resident_chore(&mut game, 11, "Build boat"));
+        assert!(activate_resident_chore(&mut game, 9, "Build boat"));
+        assert!(!activate_resident_chore(&mut game, 9, "Build boat"));
+        let projects = serde_json::to_value(&game.world().resource::<Settlement>().expansion)
+            .unwrap()["workshops"]
+            .clone();
+        assert_eq!(projects.as_array().unwrap().len(), 2);
+        assert_eq!(projects[0], old_work[0]);
+        let key = projects[1]["id"].as_u64().unwrap() as u32;
+        assert_ne!(key, 9);
+        assert_eq!(projects[1]["kind"], "Boat");
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(s.request_helper());
+            s.fishery.order_household_fishing();
+        }
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        let mut complete = false;
+        for _ in 0..20000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let j = serde_json::to_value(&s.expansion).unwrap();
+            let projects = j["workshops"].as_array().unwrap();
+            assert!(s.expansion.valid_workshops(s), "{projects:?}");
+            if carried.is_none() && !projects[1]["timber_cargo"].is_null() {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+                carried = Some(payload);
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.can_order_skiff(10) && s.fishery.fish == [F::RawStored; 4] {
+                complete = true;
+                break;
+            }
+        }
+        assert!(complete && carried.is_some());
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let built = bytes(&mut game);
+        {
+            let s = game.world().resource::<Settlement>();
+            assert_eq!(s.count(L::WorkshopBuilt(9)), 2);
+            assert_eq!(s.count(L::WorkshopBuilt(key)), 2);
+            assert_eq!(
+                s.people
+                    .get(9)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::BuiltBoat)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                s.people
+                    .get(9)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::BuiltBrewHouse)
+                    .count(),
+                1
+            );
+            assert!(
+                before_skills
+                    .iter()
+                    .all(|&(id, skill)| s.expansion.skill_of(id) == skill)
+            );
+        }
+        assert!(activate_resident_chore(
+            &mut game,
+            10,
+            "Fish with built boat / pause"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut afloat = None;
+        let mut delivered = None;
+        for _ in 0..20000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let b = serde_json::to_value(&s.expansion).unwrap()["skiffs"][0].clone();
+            assert_eq!(b["builder"], key);
+            assert_eq!(b["operator"], 10);
+            assert!(s.expansion.valid_skiffs());
+            if afloat.is_none() && b["catch"] == "Aboard" {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+                afloat = Some(payload);
+            }
+            if delivered.is_none() && b["catch"] == serde_json::json!({"Home":3}) {
+                delivered = Some(bytes(&mut game));
+                game.world_mut().resource_mut::<Session>().paused = true;
+                assert!(activate_resident_chore(
+                    &mut game,
+                    10,
+                    "Fish with built boat / pause"
+                ));
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            if b["eaten"] == 1 && b["leg"] == "Idle" {
+                break;
+            }
+        }
+        assert!(afloat.is_some() && delivered.is_some());
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        let j = serde_json::to_value(&snap.settlement.expansion).unwrap();
+        assert_eq!(j["skiffs"][0]["caught"], 1);
+        assert_eq!(j["skiffs"][0]["eaten"], 1);
+        assert_eq!(j["skiffs"][0]["leg"], "Idle");
+        assert_eq!(snap.settlement.fishery.fish, [F::RawStored; 4]);
+        assert_eq!(snap.settlement.count(L::WorkshopBuilt(9)), 2);
+        assert_eq!(snap.settlement.count(L::WorkshopBuilt(key)), 2);
+        assert_eq!(snap.settlement.expansion.skiff_food(3), 0);
+        assert!(
+            crate::expansion::stores(&snap.settlement.expansion, 3)
+                .unwrap()
+                .fish_used
+                >= 1
+        );
+        // Reject a duplicated material key even if all other state is valid.
+        let mut bad = serde_json::to_value(&snap.settlement).unwrap();
+        bad["expansion"]["workshops"][1]["id"] = serde_json::json!(9);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_workshops(&bad));
+        if let Ok(path) = std::env::var("BASIC_BOAT_FIXTURE_DIR") {
+            let dir = std::path::Path::new(&path);
+            for (file, data) in [
+                ("old.json", original),
+                ("queued.json", queued),
+                ("carried.json", carried.unwrap()),
+                ("built.json", built),
+                ("afloat.json", afloat.unwrap()),
+                ("delivered.json", delivered.unwrap()),
+                ("final.json", final_bytes),
+            ] {
+                std::fs::write(dir.join(file), data).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn built_boat_launches_for_a_different_adult_and_feeds_their_home() {
         use crate::{
             expansion::{Phase, workshops::Trade},

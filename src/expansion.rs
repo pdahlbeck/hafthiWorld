@@ -1543,7 +1543,7 @@ mod tests {
         add_woodland_surplus(&mut s, 4);
         assert!(s.expansion.can_order_workshop(builder, Trade::Boat));
         assert!(!s.expansion.order_workshop(child, Trade::Boat));
-        assert!(!s.expansion.order_workshop(brewer, Trade::Boat));
+        assert!(s.expansion.can_order_workshop(brewer, Trade::Boat));
         assert!(s.expansion.order_workshop(builder, Trade::Boat));
         assert!(s.expansion.order_workshop(brewer, Trade::Brewery));
         assert!(!s.expansion.order_workshop(builder, Trade::Boat));
