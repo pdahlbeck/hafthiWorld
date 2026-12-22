@@ -709,7 +709,8 @@ fn hud(
     let crew =
         if let Some((_, helper)) = workers.iter().find(|(_, w)| w.role == WorkerRole::Coastal) {
             format!(
-                "Crew 2 | Resident 2 coastal: {:?} | coastal job held by {}",
+                "Crew 2 | Resident 2 {}: {:?} | coastal job held by {}",
+                s.helper_duty.label(),
                 helper.task,
                 s.coastal_owner
                     .map_or("none".to_owned(), |id| format!("resident {id}"))
@@ -749,7 +750,7 @@ fn hud(
     for (mut text, mut font) in &mut texts {
         font.font_size = px(14).into();
         *text = Text::new(format!(
-            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | booth {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} / milk {} | food used {} (fish {}, eggs {}, milk {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
+            "hafthiWorld | {mode} | Simulation {:.1}s | Year {} {} ({:.0}s left) | {}\nWorker {id:?} (home {}): {:?} | Carrying log: {} | Tree {}: {tree_status}\n{crew}\nLogs: in trees {} | ground {} | carried {} | stored {} | installed {}/{}\nTimber rack: {build}\nCrop: {} {:.0}% | seeds stored {} / carried {} / used {}\nGrain: field {} | carried {} | stored {} | harvests {} | seed batches saved {} ({})\nSheep shorn {}/{} | Wool: fleece {} | ground {} | carried {} | stored {} | booth {}\nTrade 2 wool : 1 salt ({}): offered {} | paid {} | carried {} | stored {} | table {} | used {}\nFish for salting: uncaught {} | raw {} | processing {} | preserved {} | carried {} | home {} | eaten {}\nFresh catch: {}\nHome {}: {} | pantry grain {} / fish {} / eggs {} / milk {} | food used {} (fish {}, eggs {}, milk {}) | missed {} | next use {:.0}s\nWinter fuel: {} | at home {} / {} | burned {} | missed {} | next use {:.0} winter s\n{}\n{controls}",
             clock.0,
             s.calendar.year,
             s.calendar.season().label(),
@@ -821,6 +822,16 @@ fn hud(
             s.fishery.count(Fish::CarriedRaw) + s.fishery.count(Fish::CarriedPreserved),
             s.fishery.count(Fish::Home(s.household.id)),
             s.fishery.count(Fish::Eaten(s.household.id)),
+            s.fishery.fresh.as_ref().map_or_else(
+                || "P to order".into(),
+                |f| format!(
+                    "{} | {} home | {} caught | {} eaten",
+                    if f.ordered { "ordered" } else { "paused" },
+                    f.pantry(),
+                    f.caught,
+                    f.eaten
+                )
+            ),
             s.household.id,
             s.household
                 .status(crate::homestead::food(&s, s.household.id)),

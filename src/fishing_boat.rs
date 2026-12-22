@@ -10,6 +10,15 @@ use bevy::prelude::*;
 pub const PIER_START: Vec2 = Vec2::new(-4.6, 7.30);
 pub const BERTH: Vec2 = Vec2::new(-4.6, 10.02);
 pub const GROUNDS: Vec2 = Vec2::new(-2.2, 15.0);
+/// Supplemental meal trips travel well beyond the old shallow-water grounds.
+const OUTER_GROUNDS: Vec2 = Vec2::new(1.16, 21.972);
+pub fn grounds(worker: &Worker) -> Vec2 {
+    if worker.fresh_fishing_trip() {
+        OUTER_GROUNDS
+    } else {
+        GROUNDS
+    }
+}
 pub const ROW_SPEED: f32 = 1.75;
 const DECK_Y: f32 = 0.19;
 
@@ -36,13 +45,26 @@ fn on_segment(p: Vec2, start: Vec2, end: Vec2) -> bool {
 
 pub fn valid_route(task: Task, p: Vec2) -> bool {
     match task {
-        Task::Coastal(C::RowOut | C::RowBack) => on_segment(p, BERTH, GROUNDS),
-        Task::Coastal(C::FishingAfloat) => p.distance_squared(GROUNDS) < 0.03_f32.powi(2),
+        Task::Coastal(C::RowOut | C::RowBack) => on_segment(p, BERTH, OUTER_GROUNDS),
+        Task::Coastal(C::FishingAfloat) => [GROUNDS, OUTER_GROUNDS]
+            .into_iter()
+            .any(|g| p.distance_squared(g) < 0.03_f32.powi(2)),
         Task::Coastal(C::BoardFishingBoat | C::LandCatch) => on_segment(p, PIER_START, BERTH),
         _ => false,
     }
 }
 
+pub fn valid_worker_route(worker: &Worker) -> bool {
+    match worker.task {
+        Task::Coastal(C::RowOut | C::RowBack) => {
+            on_segment(worker.position, BERTH, grounds(worker))
+        }
+        Task::Coastal(C::FishingAfloat) => {
+            worker.position.distance_squared(grounds(worker)) < 0.03_f32.powi(2)
+        }
+        _ => valid_route(worker.task, worker.position),
+    }
+}
 pub fn route_heading() -> f32 {
     let offset = GROUNDS - BERTH;
     offset.x.atan2(offset.y)

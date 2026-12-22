@@ -89,7 +89,8 @@ pub fn delivered_food(s: &Settlement, id: u32) -> usize {
 pub fn food(s: &Settlement, id: u32) -> usize {
     delivered_food(s, id)
         + if id == crate::household::HOME_ID {
-            s.poultry.as_ref().map_or(0, |p| p.pantry())
+            s.fishery.fresh_pantry()
+                + s.poultry.as_ref().map_or(0, |p| p.pantry())
                 + s.dairy.as_ref().map_or(0, |p| p.pantry())
                 + s.hunt.as_ref().map_or(0, |h| h.pantry())
         } else {

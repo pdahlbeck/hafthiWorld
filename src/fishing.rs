@@ -6,6 +6,8 @@ use crate::{
 use bevy::prelude::*;
 pub const FISH_UNITS: usize = 4;
 pub const BATCH_SIZE: usize = 2;
+/// The ordinary household catch is separate from the four coastal-round fish.
+pub const FRESH_SLOT: usize = FISH_UNITS;
 pub const FISHING_SPOT: Vec2 = Vec2::new(-5.7, 6.0);
 pub const SALTING_TABLE: Vec2 = Vec2::new(-3.9, 4.75);
 pub(crate) const TABLETOP: f32 = 0.875;
@@ -24,12 +26,54 @@ pub enum FishLocation {
     Home(u32),
     Eaten(u32),
 }
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FreshCatch {
+    pub ordered: bool,
+    pub location: FishLocation,
+    pub caught: u64,
+    pub eaten: u64,
+}
+impl Default for FreshCatch {
+    fn default() -> Self {
+        Self {
+            ordered: true,
+            location: FishLocation::Uncaught,
+            caught: 0,
+            eaten: 0,
+        }
+    }
+}
+impl FreshCatch {
+    pub fn pantry(&self) -> usize {
+        usize::from(self.location == FishLocation::Home(1))
+    }
+    pub fn eat(&mut self, max: u64) -> u64 {
+        if max > 0 && self.pantry() == 1 {
+            self.location = FishLocation::Uncaught;
+            self.eaten += 1;
+            1
+        } else {
+            0
+        }
+    }
+    pub fn valid(&self) -> bool {
+        matches!(
+            self.location,
+            FishLocation::Uncaught | FishLocation::CarriedRaw | FishLocation::Home(1)
+        ) && self
+            .eaten
+            .checked_add(u64::from(self.location != FishLocation::Uncaught))
+            == Some(self.caught)
+    }
+}
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct Fishery {
     pub fishing_ordered: bool,
     pub salting_ordered: bool,
     pub fish: [FishLocation; FISH_UNITS],
     pub batches: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<FreshCatch>,
 }
 impl Default for Fishery {
     fn default() -> Self {
@@ -38,6 +82,7 @@ impl Default for Fishery {
             salting_ordered: false,
             fish: [FishLocation::Uncaught; FISH_UNITS],
             batches: 0,
+            fresh: None,
         }
     }
 }
@@ -48,6 +93,28 @@ impl Fishery {
         }
         self.fishing_ordered = true;
         true
+    }
+    /// P keeps the original salt-processing allowance and toggles only the
+    /// supplemental fresh-food trips. Already caught cargo is always delivered.
+    pub fn order_household_fishing(&mut self) -> bool {
+        self.request_fishing();
+        if let Some(fresh) = self.fresh.as_mut() {
+            fresh.ordered = !fresh.ordered;
+            fresh.ordered
+        } else {
+            self.fresh = Some(FreshCatch::default());
+            true
+        }
+    }
+    pub fn location(&self, index: usize) -> Option<FishLocation> {
+        if index == FRESH_SLOT {
+            self.fresh.as_ref().map(|f| f.location)
+        } else {
+            self.fish.get(index).copied()
+        }
+    }
+    pub fn fresh_pantry(&self) -> usize {
+        self.fresh.as_ref().map_or(0, FreshCatch::pantry)
     }
     pub fn request_salting(&mut self) -> bool {
         if self.salting_ordered {
@@ -218,7 +285,7 @@ fn setup(
         Visibility::Inherited,
     ));
     let body = meshes.add(crate::art::shore_fish());
-    for i in 0..FISH_UNITS {
+    for i in 0..=FRESH_SLOT {
         commands.spawn((
             FishVisual(i),
             Name::new(format!("Fish {}", i)),
@@ -243,7 +310,10 @@ fn sync(
     )>,
 ) {
     for (visual, mut transform, mut visibility, mut material) in &mut visuals {
-        let location = s.fishery.fish[visual.0];
+        let Some(location) = s.fishery.location(visual.0) else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
         if matches!(location, FishLocation::Uncaught | FishLocation::Eaten(_)) {
             *visibility = Visibility::Hidden;
             continue;
@@ -255,7 +325,7 @@ fn sync(
         {
             crate::fishing_boat::stowed_catch(w, clock.0)
         } else {
-            let (p, y) = fish_position(
+            let (mut p, y) = fish_position(
                 location,
                 visual.0,
                 carrier
@@ -268,6 +338,9 @@ fn sync(
                     })
                     .unwrap_or(STOCKPILE),
             );
+            if visual.0 == FRESH_SLOT && location == FishLocation::Home(1) {
+                p = crate::household::PANTRY + Vec2::new(0.55, -0.02);
+            }
             Vec3::new(
                 p.x,
                 if let Some(w) = carrier.filter(|w| crate::fishing_boat::wharf_task(w.task)) {
@@ -287,13 +360,14 @@ fn sync(
             )
         };
         transform.scale = Vec3::new(0.12, 0.07, 0.30);
-        let handle = if matches!(
-            location,
-            FishLocation::PreservedAtTable
-                | FishLocation::CarriedPreserved
-                | FishLocation::PreservedStored
-                | FishLocation::Home(_)
-        ) {
+        let handle = if visual.0 != FRESH_SLOT
+            && matches!(
+                location,
+                FishLocation::PreservedAtTable
+                    | FishLocation::CarriedPreserved
+                    | FishLocation::PreservedStored
+                    | FishLocation::Home(_)
+            ) {
             &colors.preserved
         } else {
             &colors.fresh
@@ -681,7 +755,7 @@ mod tests {
             .iter(app.world())
             .filter_map(|(e, n)| n.as_str().starts_with("Salt pouch ").then_some(e))
             .collect();
-        assert_eq!(fish.len(), FISH_UNITS);
+        assert_eq!(fish.len(), FISH_UNITS + 1);
         assert_eq!(salt.len(), SALT_UNITS);
         let boat = app
             .world_mut()
@@ -712,7 +786,10 @@ mod tests {
             let colors = world.resource::<FishColors>();
             for &id in &fish {
                 let index = world.get::<FishVisual>(id).unwrap().0;
-                let location = state.fishery.fish[index];
+                let Some(location) = state.fishery.location(index) else {
+                    assert_eq!(*world.get::<Visibility>(id).unwrap(), Visibility::Hidden);
+                    continue;
+                };
                 if matches!(
                     location,
                     FishLocation::RawAtTable | FishLocation::PreservedAtTable
