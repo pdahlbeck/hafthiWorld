@@ -9,15 +9,25 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 // Plot geometry is derived from the permanent household slot, not the save.
-pub(super) const CENTERS: [Vec2; SITES.len()] = [
+pub(crate) const CENTERS: [Vec2; SITES.len()] = [
     Vec2::new(-16.15, 4.65),
     Vec2::new(-22.50, 1.80),
     Vec2::new(-27.05, -2.95),
+    Vec2::new(14.25, 0.45),
+    Vec2::new(25.20, -1.75),
+    Vec2::new(31.15, 2.45),
+    Vec2::new(37.30, -3.55),
+    Vec2::new(42.45, -0.45),
 ];
 pub(super) const WORK: [Vec2; SITES.len()] = [
     Vec2::new(-16.15, 3.78),
     Vec2::new(-22.50, 0.93),
     Vec2::new(-27.05, -3.82),
+    Vec2::new(14.25, -0.42),
+    Vec2::new(25.20, -2.62),
+    Vec2::new(31.15, 1.58),
+    Vec2::new(37.30, -4.42),
+    Vec2::new(42.45, -1.32),
 ];
 const HANDLING: f64 = 2.0;
 
@@ -374,6 +384,11 @@ fn setup(
     for (slot, center) in CENTERS.into_iter().enumerate() {
         for row in 0..4 {
             let at = center + Vec2::new(0., row as f32 * 0.33 - 0.5);
+            let ground_rotation = if slot < 3 {
+                Quat::IDENTITY
+            } else {
+                Quat::from_rotation_arc(Vec3::Y, crate::landscape::normal(at))
+            };
             commands.spawn((
                 Mesh3d(bed.clone()),
                 MeshMaterial3d(soil.clone()),
@@ -382,6 +397,7 @@ fn setup(
                     part: Part::Bed,
                 },
                 Transform::from_xyz(at.x, crate::landscape::height(at) + 0.035, at.y)
+                    .with_rotation(ground_rotation)
                     .with_scale(Vec3::new(2.40, 0.065, 0.29)),
                 Visibility::Hidden,
             ));
@@ -394,7 +410,13 @@ fn setup(
                 slot,
                 part: Part::Plant,
             },
-            Transform::from_xyz(at.x, crate::landscape::height(at) + 0.07, at.y),
+            Transform::from_xyz(at.x, crate::landscape::height(at) + 0.07, at.y).with_rotation(
+                if slot < 3 {
+                    Quat::IDENTITY
+                } else {
+                    Quat::from_rotation_arc(Vec3::Y, crate::landscape::normal(at))
+                },
+            ),
             Visibility::Hidden,
         ));
         for part in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {

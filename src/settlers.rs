@@ -185,8 +185,8 @@ impl FamilyFace {
         if id == HOME_TWO_PARTNER || crate::expansion::member(id).is_some_and(|(_, role)| role == 1)
         {
             Some(Self::Woman)
-        } else if matches!(id, HOME_TWO_YOUNGER | 11 | 25) {
-            // Liv, Tove and Gunn are the authored daughters on these rosters.
+        } else if matches!(id, HOME_TWO_YOUNGER | 11 | 25 | 31 | 37 | 43 | 46 | 52 | 58) {
+            // Authored daughters on the original and expanded rosters.
             Some(Self::Girl)
         } else if matches!(id, HOME_TWO_ELDER | HOME_TWO_BORN)
             || crate::expansion::member(id).is_some_and(|(_, role)| role == 2)

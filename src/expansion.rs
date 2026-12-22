@@ -22,21 +22,41 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 // Keep earlier slots stable: site index defines the permanent household ID.
-pub const SITES: [Vec2; 3] = [
+pub const SITES: [Vec2; 8] = [
     Vec2::new(-16.5, -0.5),
     Vec2::new(-21.0, -4.5),
     Vec2::new(-26.6, -8.0),
+    // The eastern meadow is outside the original workshop search area.
+    Vec2::new(13.9, -4.7),
+    Vec2::new(25.8, -7.0),
+    Vec2::new(30.8, -2.7),
+    Vec2::new(36.8, -8.8),
+    Vec2::new(42.0, -5.7),
 ];
-const WAIT: [f64; SITES.len()] = [42., 118., 171.];
+const WAIT: [f64; SITES.len()] = [42., 118., 171., 78., 93., 110., 123., 137.];
 const ASSEMBLY: f64 = 10.;
 const SPEED: f32 = 1.15;
 pub const VISITOR_STOP: Vec2 = Vec2::new(-10.2, 2.8);
 const ENTRY: Vec2 = Vec2::new(-14.1, 4.25);
-pub const IDS: [[u32; 3]; SITES.len()] = [[9, 10, 11], [12, 13, 14], [17, 18, 19]];
+pub const IDS: [[u32; 3]; SITES.len()] = [
+    [9, 10, 11],
+    [12, 13, 14],
+    [17, 18, 19],
+    [29, 30, 31],
+    [32, 33, 34],
+    [35, 36, 37],
+    [38, 39, 40],
+    [41, 42, 43],
+];
 pub const NAMES: [[&str; 3]; SITES.len()] = [
     ["Asgaut", "Inga", "Tove"],
     ["Hallvard", "Alva", "Gorm"],
     ["Botulf", "Astrid", "Ulf"],
+    ["Björn", "Signe", "Tora"],
+    ["Arne", "Gunhild", "Styr"],
+    ["Kettil", "Ingrid", "Asa"],
+    ["Vigmund", "Gudrun", "Ivar"],
+    ["Ragnfast", "Sif", "Freydis"],
 ];
 
 pub fn id_for(slot: usize) -> u32 {
@@ -49,11 +69,25 @@ pub fn slot_for(home: u32) -> Option<usize> {
 pub fn door(slot: usize) -> Vec2 {
     SITES[slot] + Vec2::new(0., 2.7)
 }
-const ALTERNATE_IDS: [[u32; 3]; SITES.len()] = [[20, 21, 22], [23, 24, 25], [26, 27, 28]];
+const ALTERNATE_IDS: [[u32; 3]; SITES.len()] = [
+    [20, 21, 22],
+    [23, 24, 25],
+    [26, 27, 28],
+    [44, 45, 46],
+    [47, 48, 49],
+    [50, 51, 52],
+    [53, 54, 55],
+    [56, 57, 58],
+];
 const ALTERNATE_NAMES: [[&str; 3]; SITES.len()] = [
     ["Sten", "Sigrid", "Åke"],
     ["Tore", "Yrsa", "Gunn"],
     ["Einar", "Runa", "Kåre"],
+    ["Tjälve", "Borghild", "Vera"],
+    ["Knut", "Alda", "Harald"],
+    ["Gisle", "Frida", "Helga"],
+    ["Ulfar", "Ragna", "Birk"],
+    ["Sigfast", "Tyra", "Disa"],
 ];
 const REPLACEMENT_WAIT: f64 = 36.;
 
@@ -91,7 +125,7 @@ pub fn member(id: u32) -> Option<(usize, usize)> {
         })
 }
 
-fn no_declines(value: &u8) -> bool {
+fn no_declines(value: &u16) -> bool {
     *value == 0
 }
 
@@ -102,7 +136,7 @@ pub struct Expansion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     skill_seed: Option<u64>,
     #[serde(default, skip_serializing_if = "no_declines")]
-    declined: u8,
+    declined: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     salter: Option<salting::Salter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,7 +344,12 @@ impl Expansion {
             field: None,
             skills: Some(skills::roll(
                 self.skill_seed.unwrap_or(0x7722f91e93382ab6),
-                slot + usize::from(alternate) * SITES.len(),
+                // Keep both original offer streams stable for older saves.
+                if slot < 3 {
+                    slot + usize::from(alternate) * 3
+                } else {
+                    6 + (slot - 3) * 2 + usize::from(alternate)
+                },
             )),
         });
         people.register_expansion(slot, alternate, year);
@@ -1179,10 +1218,10 @@ mod tests {
     }
 
     #[test]
-    fn sporadic_families_physically_build_three_distinct_houses_on_clear_ground() {
+    fn sporadic_families_physically_build_eight_distinct_houses_on_clear_ground() {
         let (mut s, _) = test_village();
         assert!(crate::world::walkable(ENTRY));
-        add_woodland_surplus(&mut s, 6);
+        add_woodland_surplus(&mut s, 2 * SITES.len());
         let initial_inventory = s.logs.len();
         for slot in 0..SITES.len() {
             assert!(
@@ -1193,6 +1232,17 @@ mod tests {
             // Arrivals from beyond the yard are real, but do not change ownership
             // before a player accepts a proposal.
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+            if slot + 1 == SITES.len() {
+                let first = s.expansion.member_ids(slot);
+                assert!(decline_request(&mut s).contains("Family declined"));
+                wait_for(&mut s, |s| s.expansion.families.len() == slot);
+                let payload = serde_json::to_string(&s).unwrap();
+                s = serde_json::from_str(&payload).unwrap();
+                wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
+                assert_eq!(s.expansion.member_ids(slot), ALTERNATE_IDS[slot]);
+                assert!(!s.expansion.can_decline());
+                assert!(first.iter().all(|&id| s.people.get(id).is_none()));
+            }
             let home_id = id_for(slot);
             assert_eq!(s.count(LogLocation::ExpansionCargo(home_id)), 0);
             let held_inventory = s.logs.clone();
@@ -1230,7 +1280,7 @@ mod tests {
             assert!(blocks(SITES[slot], &s.expansion));
             for _ in 0..160 {
                 advance(&mut s, 0.1);
-                for id in IDS[slot] {
+                for id in s.expansion.member_ids(slot) {
                     let p = pose(&s, id).unwrap().position;
                     assert!(crate::world::walkable(p) && !blocks(p, &s.expansion));
                 }
@@ -1239,7 +1289,15 @@ mod tests {
         assert_eq!(s.stored(), 0);
         assert_eq!(s.logs.len(), initial_inventory);
         assert_eq!(s.count(LogLocation::Homestead), 2);
-        assert_eq!(s.expansion.residents().count(), 9);
+        assert_eq!(s.expansion.residents().count(), 3 * SITES.len());
+        assert_eq!(id_for(SITES.len() - 1), 10);
+        let all: Vec<_> = s.expansion.residents().collect();
+        for _ in 0..2000 {
+            advance(&mut s, 0.125);
+        }
+        assert_eq!(s.expansion.residents().collect::<Vec<_>>(), all);
+        assert!(s.expansion.ready().is_none());
+        assert!(s.expansion.valid(&s.logs, s.homestead.arrived));
         assert!(s.people.valid_for(
             s.calendar.year,
             [1, 3].into_iter().chain(s.additional_residents())
@@ -1250,7 +1308,7 @@ mod tests {
     fn only_the_builder_records_completion_of_each_new_farmstead() {
         use crate::people::{Deed, DeedKind};
         let (mut s, _) = test_village();
-        add_woodland_surplus(&mut s, 6);
+        add_woodland_surplus(&mut s, 2 * SITES.len());
         for (slot, &[builder, partner, child]) in IDS.iter().enumerate() {
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
             assert!(s.people.get(builder).unwrap().deeds.is_empty());
@@ -1884,7 +1942,7 @@ mod tests {
     fn all_migrant_farms_reuse_fields_without_sharing_seed_grain_or_routes() {
         use crate::farming::{GRAIN_UNITS, GrainLocation as Grain, SeedLocation};
         let (mut s, _) = test_village();
-        add_woodland_surplus(&mut s, 6);
+        add_woodland_surplus(&mut s, 2 * SITES.len());
         for slot in 0..SITES.len() {
             wait_for(&mut s, |s| s.expansion.ready() == Some(slot));
             assert!(receive_request(&mut s).contains("welcomed"));

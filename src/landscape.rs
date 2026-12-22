@@ -330,6 +330,8 @@ pub fn spawn(
             path_wear: images.add(crate::footpaths::texture()),
             path_bounds: crate::footpaths::bounds(),
             paths_enabled: Vec4::ZERO,
+            paths_enabled_extra: Vec4::ZERO,
+            paths_enabled_last: 0.,
         },
     });
     for iz in 0..9 {

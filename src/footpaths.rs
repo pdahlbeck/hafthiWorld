@@ -7,10 +7,10 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-const MIN: Vec2 = Vec2::new(-29., -7.);
-const MAX: Vec2 = Vec2::new(8., 8.);
-const WIDTH: u32 = 512;
-const HEIGHT: u32 = 208;
+const MIN: Vec2 = Vec2::new(-29., -12.);
+const MAX: Vec2 = Vec2::new(45., 8.);
+const WIDTH: u32 = 1024;
+const HEIGHT: u32 = 280;
 const PIER: Vec2 = Vec2::new(-7., 6.6);
 const BOOTH_TURN: Vec2 = Vec2::new(-4.95, 4.12);
 const YARD: Vec2 = Vec2::new(2., 3.15);
@@ -21,17 +21,18 @@ struct Trail<const N: usize> {
 }
 impl<const N: usize> Trail<N> {
     fn wear(&self, p: Vec2) -> f32 {
-        let d = self
-            .nodes
-            .windows(2)
-            .map(|pair| crate::landscape::distance_to_segment(p, pair[0], pair[1]))
-            .fold(f32::INFINITY, f32::min);
-        // Uneven, contiguous worn centres, with low-frequency broken grassy edges.
-        let width = self.spread
-            + 0.075 * (p.x * 2.2 + p.y * 1.37).sin()
-            + 0.040 * (p.x * 7.3 - p.y * 5.2).sin();
-        1. - crate::landscape::smooth(width * 0.32, width, d)
+        trail_wear(&self.nodes, self.spread, p)
     }
+}
+fn trail_wear(nodes: &[Vec2], spread: f32, p: Vec2) -> f32 {
+    let d = nodes
+        .windows(2)
+        .map(|pair| crate::landscape::distance_to_segment(p, pair[0], pair[1]))
+        .fold(f32::INFINITY, f32::min);
+    // Uneven, contiguous worn centres, with low-frequency broken grassy edges.
+    let width =
+        spread + 0.075 * (p.x * 2.2 + p.y * 1.37).sin() + 0.040 * (p.x * 7.3 - p.y * 5.2).sin();
+    1. - crate::landscape::smooth(width * 0.32, width, d)
 }
 const PIER_WALK: Trail<6> = Trail {
     nodes: [
@@ -155,9 +156,59 @@ pub(crate) fn enabled(settlement: &crate::simulation::Settlement) -> Vec4 {
     )
 }
 
+// Plan visible approaches to the new east-meadow doors, avoiding both
+// present and future footprints and crops. These wear masks are visual only.
+fn extra_approaches() -> [Vec<Vec2>; 5] {
+    std::array::from_fn(|i| {
+        let dest = expansion::door(i + 3);
+        let blocked = |p: Vec2| {
+            expansion::SITES.iter().any(|q| {
+                let d = (p - *q).abs();
+                d.x < 1.8 && d.y < 2.3
+            }) || expansion::fields::CENTERS
+                .iter()
+                .chain([&FIELD_CENTER])
+                .any(|q| {
+                    let d = (p - *q).abs();
+                    d.x < 1.45 && d.y < 0.88
+                })
+        };
+        let mut route = crate::woodland::Route::plan_avoiding(YARD, dest, blocked)
+            .expect("reachable east-meadow door");
+        let mut nodes = vec![YARD];
+        while let Some(p) = route.next() {
+            if nodes.last() != Some(&p) {
+                if nodes.len() >= 2 {
+                    let a = nodes[nodes.len() - 2];
+                    let b = nodes[nodes.len() - 1];
+                    if (b - a).normalize_or_zero().dot((p - b).normalize_or_zero()) > 0.99999 {
+                        nodes.pop();
+                    }
+                }
+                nodes.push(p);
+            }
+            route.arrive();
+        }
+        nodes
+    })
+}
+pub(crate) fn enabled_extra(s: &crate::simulation::Settlement) -> (Vec4, f32) {
+    let active = |i| {
+        s.expansion
+            .families
+            .get(i)
+            .is_some_and(|f: &expansion::Family| f.phase == expansion::Phase::Settled) as u8
+            as f32
+    };
+    (
+        Vec4::new(active(3), active(4), active(5), active(6)),
+        active(7),
+    )
+}
 pub(super) fn texture() -> Image {
     let approaches = approaches();
-    let mut bytes = vec![0; (WIDTH * HEIGHT * 4 * 2) as usize];
+    let extra = extra_approaches();
+    let mut bytes = vec![0; (WIDTH * HEIGHT * 4 * 3) as usize];
     let layer_size = (WIDTH * HEIGHT * 4) as usize;
     for z in 1..HEIGHT - 1 {
         for x in 1..WIDTH - 1 {
@@ -169,13 +220,21 @@ pub(super) fn texture() -> Image {
             for (i, trail) in approaches.iter().enumerate() {
                 bytes[index + if i == 3 { layer_size } else { i + 1 }] = encode(trail.wear(p));
             }
+            for (i, nodes) in extra.iter().enumerate() {
+                let offset = if i < 3 {
+                    layer_size + i + 1
+                } else {
+                    2 * layer_size + i - 3
+                };
+                bytes[index + offset] = encode(trail_wear(nodes, 0.66 + 0.025 * i as f32, p));
+            }
         }
     }
     let mut image = Image::new(
         Extent3d {
             width: WIDTH,
             height: HEIGHT,
-            depth_or_array_layers: 2,
+            depth_or_array_layers: 3,
         },
         TextureDimension::D2,
         bytes,
@@ -217,6 +276,19 @@ mod tests {
                         let d = (p - centre).abs();
                         assert!(d.x >= 1.6 || d.y >= 2.1, "trail through home at {p:?}");
                     }
+                }
+            }
+        }
+        for (i, nodes) in extra_approaches().iter().enumerate() {
+            assert_eq!(nodes.last().copied(), Some(expansion::door(i + 3)));
+            for pair in nodes.windows(2) {
+                for step in 0..=80 {
+                    let p = pair[0].lerp(pair[1], step as f32 / 80.);
+                    assert!(crate::world::walkable(p));
+                    assert!(expansion::SITES.iter().all(|q| {
+                        let d = (p - q).abs();
+                        d.x >= 1.6 || d.y >= 2.1
+                    }));
                 }
             }
         }

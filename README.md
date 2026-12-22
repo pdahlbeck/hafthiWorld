@@ -207,8 +207,10 @@ shore path. When the HUD says a family wants to settle, press **G**. They need a
 clear available plot and two unreserved timber units. The new family brings
 the logs from shared storage themselves, puts up the walls and roof, then
 settles into their yard. After farms 3 and 4 are occupied, Botulf, Astrid and Ulf
-can arrive later and build farmstead 5. There are now three authored expansion
-plots, not unrestricted free building. The plots and families are inspectable in strategy;
+can arrive later and build farmstead 5. Five more families can then build
+farms 6–10 on the eastern meadow, for ten households total. All eight expansion
+plots use the same material-backed building, family, farming and supply rules;
+this is not unrestricted free building. The plots and families are inspectable in strategy;
 **I** cycles all current people in both views. The new houses, families and
 in-flight timber are saved. With household routines on (**F8**), the new
 families fetch one meal's worth of grain or salted fish and one bundle of fuel
@@ -896,7 +898,7 @@ table. The coastal worker brings those ingredients; only the named specialist
 processes them. It works with routines off and does not start the standing
 salting order or interrupt an earlier batch.
 Open a farmstead's card to click its named residents; the resident bar has a
-back link to their home. H3–H5 in the inspector jump directly to established
+back link to their home. H3–H10 in the inspector jump directly to established
 outlying farmsteads. In first person you can also aim at a farmstead and click
 to open its card without moving the resident or the simulation.
 A settled outlying household's grower with an established field can **Sow own

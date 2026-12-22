@@ -19,6 +19,10 @@ pub struct Meadow {
     pub path_bounds: Vec4,
     #[uniform(106)]
     pub paths_enabled: Vec4,
+    #[uniform(107)]
+    pub paths_enabled_extra: Vec4,
+    #[uniform(108)]
+    pub paths_enabled_last: f32,
 }
 impl MaterialExtension for Meadow {
     fn fragment_shader() -> ShaderRef {
@@ -37,13 +41,17 @@ impl Plugin for GroundPlugin {
 fn sync_path_wear(
     settlement: Res<crate::simulation::Settlement>,
     mut materials: ResMut<Assets<GroundMaterial>>,
-    mut last: Local<Option<Vec4>>,
+    mut last: Local<Option<(Vec4, Vec4, f32)>>,
 ) {
     let active = crate::footpaths::enabled(&settlement);
-    if *last != Some(active) {
+    let (extra, last_extra) = crate::footpaths::enabled_extra(&settlement);
+    let flags = (active, extra, last_extra);
+    if *last != Some(flags) {
         for (_, material) in materials.iter_mut() {
             material.extension.paths_enabled = active;
+            material.extension.paths_enabled_extra = extra;
+            material.extension.paths_enabled_last = last_extra;
         }
-        *last = Some(active);
+        *last = Some(flags);
     }
 }

@@ -236,10 +236,22 @@ fn setup_site(
     site: usize,
     center: Vec2,
 ) {
-    let floor = if site == 0 {
-        0.0
+    let (floor, ground_base) = if site >= 4 {
+        let mut low = f32::INFINITY;
+        let mut high = f32::NEG_INFINITY;
+        for x in -3..=3 {
+            for z in -4..=4 {
+                let h =
+                    crate::landscape::height(center + Vec2::new(0.5 * x as f32, 0.5 * z as f32));
+                low = low.min(h);
+                high = high.max(h);
+            }
+        }
+        (high - 0.18, Some(low - 0.03))
+    } else if site == 0 {
+        (0.0, None)
     } else {
-        crate::landscape::height(center) - 0.18
+        (crate::landscape::height(center) - 0.18, None)
     };
     let cube = meshes.add(crate::art::softened_box(Vec3::ONE, 0.035));
     let stone = materials.add(crate::coast::material(&server, "limestone"));
@@ -287,9 +299,20 @@ fn setup_site(
             }
         }
     }
+    // The later hillside sites sit on a supporting stone plinth rather than
+    // a floating floor or walls buried on the uphill side.
+    let (foundation_y, foundation_depth) = ground_base.map_or((0.24, 0.10), |base| {
+        let top = floor + 0.29;
+        ((top + base) * 0.5 - floor, top - base)
+    });
     // Shared authored roof/materials, scaled for a modest outlying timber house.
     for (stage, offset, size, mat) in [
-        (0, Vec3::new(0., 0.24, 0.), Vec3::new(2.8, 0.10, 3.8), stone),
+        (
+            0,
+            Vec3::new(0., foundation_y, 0.),
+            Vec3::new(2.8, foundation_depth, 3.8),
+            stone,
+        ),
         (
             1,
             Vec3::new(-1.25, 1.05, 0.),
