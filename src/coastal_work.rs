@@ -52,7 +52,7 @@ impl Worker {
             C::RowOut => {
                 return self.coastal_move_at(
                     seconds,
-                    boat::GROUNDS,
+                    boat::grounds(self),
                     C::FishingAfloat,
                     boat::ROW_SPEED,
                 );
@@ -108,7 +108,14 @@ impl Worker {
                 self.coastal_start(C::ReturnFromBoat);
             }
             C::FishingAfloat => {
-                assert!(s.fishery.catch_aboard(self.target));
+                if self.fresh_fishing_trip() {
+                    let fresh = s.fishery.fresh.as_mut().expect("fresh trip");
+                    assert_eq!(fresh.location, F::Uncaught);
+                    fresh.location = F::CarriedRaw;
+                    fresh.caught += 1;
+                } else {
+                    assert!(s.fishery.catch_aboard(self.target));
+                }
                 self.carrying_fish = Some(self.target);
                 self.coastal_start(C::RowBack);
             }
@@ -123,6 +130,10 @@ impl Worker {
                 self.coastal_start(C::ReturningFresh);
             }
             C::StoringFresh => {
+                if self.fresh_fishing_trip() {
+                    self.coastal_start(C::ToFishHome);
+                    return;
+                }
                 let fish = self.carrying_fish.take().expect("fresh catch cargo");
                 s.fishery.fish[fish] = F::RawStored;
                 self.start(Task::Idle);
@@ -199,7 +210,14 @@ impl Worker {
             }
             C::UnloadingMeal => {
                 let fish = self.carrying_fish.take().expect("home fish cargo");
-                s.fishery.fish[fish] = F::Home(self.home_id);
+                if self.fresh_fishing_trip() {
+                    let fresh = s.fishery.fresh.as_mut().expect("fresh delivery");
+                    assert_eq!(fresh.location, F::CarriedRaw);
+                    fresh.location = F::Home(self.home_id);
+                    self.target = 0;
+                } else {
+                    s.fishery.fish[fish] = F::Home(self.home_id);
+                }
                 self.start(Task::FromHome);
             }
             _ => unreachable!("movement handled above"),

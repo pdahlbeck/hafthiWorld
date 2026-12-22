@@ -110,6 +110,10 @@ impl Snapshot {
                 && self.workers.iter().any(|w| {
                     w.task == crate::simulation::Task::Coastal(crate::fishing::CoastalTask::Salting)
                 }))
+            || s.fishery
+                .fresh
+                .as_ref()
+                .is_some_and(|f| !f.valid() || f.eaten > s.household.fish_used)
             || s.household.id != 1
             || s.household
                 .fish_used
@@ -146,6 +150,16 @@ impl Snapshot {
                     .workers
                     .iter()
                     .any(|w| w.id == 3 && w.home_id == 2 && w.role == WorkerRole::General))
+            || (!s.coastal_assigned && !s.helper_duty.is_coastal())
+            || self.workers.iter().filter(|w| w.woodland_felling()).count()
+                != usize::from(s.forestry.woodland.target.is_some())
+            || self.workers.iter().filter(|w| w.id == 1).any(|founder| {
+                founder.active_land_duty().is_some_and(|d| {
+                    self.workers
+                        .iter()
+                        .any(|helper| helper.id == 2 && helper.active_land_duty() == Some(d))
+                })
+            })
             || s.coastal_owner
                 .is_some_and(|id| !self.workers.iter().any(|w| w.id == id))
             || self.workers.iter().any(|w| {
@@ -220,6 +234,7 @@ impl Snapshot {
                 s.fishery
                     .fish
                     .iter()
+                    .chain(s.fishery.fresh.iter().map(|f| &f.location))
                     .map(|l| {
                         matches!(
                             l,
@@ -597,6 +612,292 @@ mod tests {
         let mut invalid = Snapshot::decode(&bytes).unwrap();
         invalid.workers[0].position = Vec2::new(0.0, 0.0);
         assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn helper_switches_from_fishing_to_woodland_to_shearing_and_fuel_without_losing_cargo() {
+        use crate::fishing::{CoastalTask as C, FishLocation as F};
+        use crate::livestock::WoolLocation as W;
+        use crate::simulation::{HelperDuty as D, LogLocation as L, Task};
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            s.request_helper();
+            s.fishery.request_fishing();
+        }
+        let mut old = None;
+        for _ in 0..3000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            if snap
+                .workers
+                .iter()
+                .any(|w| w.id == 2 && w.task == Task::Coastal(C::RowBack))
+            {
+                old = Some(snap.encode().unwrap());
+                break;
+            }
+        }
+        let old = old.expect("helper returning with first original catch");
+        // Older saves omit the new default assignment.
+        let legacy = Snapshot::decode(&old).unwrap();
+        assert_eq!(legacy.settlement.helper_duty, D::Coastal);
+        assert!(
+            serde_json::to_value(&legacy.settlement)
+                .unwrap()
+                .get("helper_duty")
+                .is_none()
+        );
+        legacy.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.assign_helper(D::Woodland);
+            assert!(s.toggle_woodland());
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried_log = None;
+        for _ in 0..4000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            let helper = snap.workers.iter().find(|w| w.id == 2).unwrap();
+            assert!(
+                snap.workers
+                    .iter()
+                    .find(|w| w.id == 1)
+                    .unwrap()
+                    .carrying
+                    .is_none()
+            );
+            if helper.carrying.is_some() {
+                assert_eq!(snap.settlement.fishery.fish[0], F::RawStored);
+                carried_log = Some((helper.carrying.unwrap(), snap.encode().unwrap()));
+                break;
+            }
+        }
+        let (log, save) = carried_log.expect("Austain actually fells and carries timber");
+        let restored = Snapshot::decode(&save).unwrap();
+        assert_eq!(restored.settlement.logs[log], L::Carried);
+        restored.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), save);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.assign_helper(D::Sheep);
+            assert!(s.flock.request_shear());
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut saw_wool = false;
+        for _ in 0..6000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            saw_wool |= snap
+                .workers
+                .iter()
+                .any(|w| w.id == 2 && w.carrying_wool.is_some());
+            assert!(
+                snap.workers
+                    .iter()
+                    .find(|w| w.id == 1)
+                    .unwrap()
+                    .carrying_wool
+                    .is_none()
+            );
+            if snap.settlement.flock.wool == [W::Stored; 4] {
+                assert_eq!(snap.settlement.logs[log], L::Stored);
+                break;
+            }
+        }
+        assert!(saw_wool);
+        assert_eq!(
+            game.world().resource::<Settlement>().flock.wool,
+            [W::Stored; 4]
+        );
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.assign_helper(D::Fuel);
+            assert!(s.household.hearth.request());
+        }
+        let mut delivered = false;
+        for _ in 0..3000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            let helper = snap.workers.iter().find(|w| w.id == 2).unwrap();
+            if helper.task == Task::ToFuelHome {
+                assert!(helper.carrying.is_some());
+                let saved = snap.encode().unwrap();
+                assert_eq!(Snapshot::decode(&saved).unwrap().encode().unwrap(), saved);
+            }
+            if snap.settlement.count(L::Home(1)) > 0 {
+                delivered = true;
+                break;
+            }
+        }
+        assert!(delivered, "helper delivered actual fuel to home");
+        assert_eq!(
+            game.world().resource::<Settlement>().fishery.fish[0],
+            F::RawStored
+        );
+    }
+    #[test]
+    fn helper_can_sow_harvest_and_carry_food_with_routines_off() {
+        use crate::farming::{CropPhase as C, GrainLocation as G};
+        use crate::simulation::{HelperDuty as D, Task};
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            s.request_helper();
+        }
+        // Allow invitation to materialize before assigning.
+        game.update();
+        game.update();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.assign_helper(D::Field);
+            assert!(s.farm.request_sow());
+        }
+        let mut sowing = false;
+        for _ in 0..4000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            sowing |= snap
+                .workers
+                .iter()
+                .any(|w| w.id == 2 && w.task == Task::Sowing);
+            assert_ne!(
+                snap.workers.iter().find(|w| w.id == 1).unwrap().task,
+                Task::Sowing
+            );
+            if snap.settlement.farm.phase == C::Ripe {
+                break;
+            }
+        }
+        assert!(sowing);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(s.farm.request_reap());
+        }
+        let mut hauling = false;
+        for _ in 0..4000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            hauling |= snap
+                .workers
+                .iter()
+                .any(|w| w.id == 2 && w.carrying_grain.is_some());
+            assert!(
+                snap.workers
+                    .iter()
+                    .find(|w| w.id == 1)
+                    .unwrap()
+                    .carrying_grain
+                    .is_none()
+            );
+            if snap.settlement.farm.grain == [G::Stored; 4] {
+                break;
+            }
+        }
+        assert!(hauling);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert_eq!(s.farm.grain, [G::Stored; 4]);
+            s.assign_helper(D::Food);
+            assert!(s.household.request_supply());
+        }
+        let mut carried = false;
+        for _ in 0..1000 {
+            game.update();
+            let snap = Snapshot::capture(game.world_mut());
+            let helper = snap.workers.iter().find(|w| w.id == 2).unwrap();
+            if helper.task == Task::ToHome && helper.carrying_grain.is_some() {
+                carried = true;
+                let b = snap.encode().unwrap();
+                assert_eq!(Snapshot::decode(&b).unwrap().encode().unwrap(), b);
+            }
+            if snap.settlement.farm.grain.contains(&G::Home(1)) {
+                break;
+            }
+        }
+        assert!(carried);
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .farm
+                .grain
+                .contains(&G::Home(1))
+        );
+    }
+    #[test]
+    fn helper_repeats_outer_fishing_and_keeps_real_trade_fish_and_saved_cargo() {
+        use crate::fishing::{CoastalTask as C, FRESH_SLOT, FishLocation as F};
+        let mut game = app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            s.request_helper();
+            assert!(s.fishery.order_household_fishing());
+        }
+        let mut outer = false;
+        let mut carried = None;
+        for _ in 0..12000 {
+            game.update();
+            let world = game.world_mut();
+            let w = world
+                .query::<&Worker>()
+                .iter(world)
+                .find(|w| w.id == 2)
+                .unwrap();
+            outer |= w.task == Task::Coastal(C::FishingAfloat) && w.position.y > 21.;
+            if w.task == Task::Coastal(C::RowBack) && w.carrying_fish == Some(FRESH_SLOT) {
+                carried = Some(bytes(&mut game));
+                break;
+            }
+        }
+        assert!(outer);
+        let saved = carried.expect("actual helper fresh catch");
+        let loaded = Snapshot::decode(&saved).unwrap();
+        assert_eq!(loaded.settlement.fishery.fish, [F::RawStored; 4]);
+        let raw = loaded.settlement.fishery.fresh.as_ref().unwrap();
+        assert_eq!((raw.caught, raw.eaten, raw.location), (1, 0, F::CarriedRaw));
+        let mut invalid = Snapshot::decode(&saved).unwrap();
+        invalid.workers.iter_mut().find(|w| w.id == 2).unwrap().task = Task::Idle;
+        assert!(invalid.validate().is_err());
+        loaded.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), saved);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(!s.fishery.order_household_fishing()); // current catch still comes home
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2000 {
+            game.update();
+        }
+        {
+            let s = game.world().resource::<Settlement>();
+            let f = s.fishery.fresh.as_ref().unwrap();
+            assert_eq!((f.caught, f.eaten, f.location), (1, 1, F::Uncaught));
+            assert_eq!(s.fishery.fish, [F::RawStored; 4]);
+            assert_eq!(s.household.fish_used, 1);
+        }
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(s.fishery.order_household_fishing());
+        }
+        for _ in 0..12000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.fishery.fresh.as_ref().unwrap().eaten >= 5 {
+                assert_eq!(s.fishery.fish, [F::RawStored; 4]);
+                assert_eq!(s.fishery.batches, 0);
+                assert_eq!(s.household.fish_used, 5);
+                return;
+            }
+        }
+        panic!("the helper did not continue bringing fresh meals");
     }
 
     #[test]

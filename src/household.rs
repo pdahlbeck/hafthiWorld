@@ -81,6 +81,18 @@ impl Household {
         dairy: Option<&mut crate::dairy::Dairy>,
         hunt: Option<&mut crate::hunting::Hunt>,
     ) {
+        self.advance_food_with_fresh(seconds, grain, fish, poultry, dairy, hunt, None);
+    }
+    pub fn advance_food_with_fresh(
+        &mut self,
+        seconds: f64,
+        grain: &mut [GrainLocation],
+        fish: &mut [crate::fishing::FishLocation],
+        poultry: Option<&mut crate::poultry::Poultry>,
+        dairy: Option<&mut crate::dairy::Dairy>,
+        hunt: Option<&mut crate::hunting::Hunt>,
+        fresh: Option<&mut crate::fishing::FreshCatch>,
+    ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
@@ -90,6 +102,7 @@ impl Household {
                 && !poultry.as_ref().is_some_and(|p| p.pantry() > 0)
                 && !dairy.as_ref().is_some_and(|p| p.pantry() > 0)
                 && !hunt.as_ref().is_some_and(|h| h.pantry() > 0)
+                && !fresh.as_ref().is_some_and(|f| f.pantry() > 0)
             {
                 return;
             }
@@ -114,6 +127,13 @@ impl Household {
                 used += 1;
                 self.fish_used = self.fish_used.saturating_add(1);
             }
+        }
+        // Preserve the established grain/salted deliveries and finish the
+        // four-fish trade round even when fresh food is also available.
+        if let Some(fresh) = fresh {
+            let from_fish = fresh.eat(due - used);
+            used += from_fish;
+            self.fish_used = self.fish_used.saturating_add(from_fish);
         }
         if let Some(hunt) = hunt {
             let game = hunt.eat(due - used);

@@ -233,6 +233,31 @@ mod tests {
         }
     }
     #[test]
+    fn fresh_meals_do_not_replace_the_four_trade_fish_or_reset_with_a_shipment() {
+        let mut s = Settlement::default();
+        let mut w = Worker::default();
+        order_first(&mut s);
+        assert!(s.fishery.order_household_fishing());
+        // The real four salt fish must still be processed, delivered and eaten.
+        for _ in 0..1800 {
+            w.advance(1.0, &mut s);
+            if s.next_shore_round_blocker().is_none()
+                && s.fishery.fresh.as_ref().is_some_and(|f| f.eaten > 0)
+            {
+                let fresh = serde_json::to_string(&s.fishery.fresh).unwrap();
+                assert_eq!(s.fishery.fish, [FishLocation::Eaten(1); 4]);
+                assert_eq!(s.fishery.batches, 2);
+                assert_eq!(s.barter.salt, [SaltLocation::Consumed; 2]);
+                assert_eq!(s.request_shipment(), Ok(true));
+                assert_eq!(serde_json::to_string(&s.fishery.fresh).unwrap(), fresh);
+                assert_eq!(s.fishery.fish, [FishLocation::Uncaught; 4]);
+                return;
+            }
+        }
+        panic!("fresh fishing prevented the coastal round");
+    }
+
+    #[test]
     fn pending_stock_and_fleece_cooldown_cannot_be_overwritten() {
         let mut s = Settlement::default();
         let mut w = Worker::default();

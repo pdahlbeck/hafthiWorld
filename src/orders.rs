@@ -113,13 +113,25 @@ pub(crate) fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Se
             };
         }
         OrderButton::Fish => {
-            ui.feedback = if settlement.fishery.request_fishing() {
-                "Fishing ordered: the worker rows out and brings up to four fish back to storage."
+            use crate::simulation::HelperDuty;
+            let newly_assigned = settlement.helper_duty != HelperDuty::Coastal;
+            if newly_assigned {
+                settlement.assign_helper(HelperDuty::Coastal);
+                settlement.fishery.request_fishing();
+                settlement
+                    .fishery
+                    .fresh
+                    .get_or_insert_with(Default::default)
+                    .ordered = true;
+            }
+            ui.feedback = if newly_assigned || settlement.fishery.order_household_fishing() {
+                "Fishing ordered: the four fish for salting, then recurring fresh fish for the home. P pauses fresh trips."
             } else {
-                "Fishing already ordered or this coastal round's four-fish catch is exhausted."
+                "New fresh-fish trips paused. Finish the current catch and the four fish for salting."
             };
         }
         OrderButton::SaltFish => {
+            settlement.assign_helper(crate::simulation::HelperDuty::Coastal);
             ui.feedback = if settlement.fishery.request_salting() {
                 "Salting ordered: waits for two stored raw fish and one stored salt, then carries ingredients to the table."
             } else {
@@ -156,8 +168,9 @@ pub(crate) fn apply(order: OrderButton, ui: &mut OrderState, settlement: &mut Se
         }
         OrderButton::Shear => {
             let accepted = settlement.flock.request_shear();
-            let stopped =
-                (accepted || settlement.flock.shearing_pending()) && settlement.stop_woodland();
+            let stopped = (accepted || settlement.flock.shearing_pending())
+                && settlement.helper_duty != crate::simulation::HelperDuty::Woodland
+                && settlement.stop_woodland();
             ui.feedback = if stopped {
                 "Woodland stopped. Any load already underway is finished before shearing."
             } else if accepted {

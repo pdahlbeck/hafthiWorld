@@ -5,7 +5,7 @@ use crate::{
     fishing::{CoastalTask as C, FishLocation},
     livestock::WoolLocation,
     orders::{ORDER_PANEL_BOTTOM, ORDER_PANEL_HEIGHT, OrderButton, OrderInput, OrderState},
-    simulation::{LogLocation, Settlement, Task, Worker},
+    simulation::{HelperDuty, LogLocation, Settlement, Task, Worker},
     trade::SaltLocation,
 };
 use bevy::{
@@ -70,7 +70,7 @@ impl ResidentAction {
             Self::Shear => "Shear",
             Self::BringFood => "Bring food",
             Self::BringFuel => "Bring firewood",
-            Self::Fish => "Fish",
+            Self::Fish => "Fish / pause fresh trips",
             Self::SaltFish => "Send fish to salting",
             Self::CollectEgg => "Collect egg",
             Self::FeedHens => "Feed hens",
@@ -113,8 +113,10 @@ impl ResidentAction {
             return false;
         };
         match self {
-            Self::Woodland | Self::Sow | Self::Reap | Self::Shear => id == 1,
-            Self::BringFood | Self::BringFuel => id == 1 || (id == 3 && s.homestead.arrived),
+            Self::Woodland | Self::Sow | Self::Reap | Self::Shear => matches!(id, 1 | 2),
+            Self::BringFood | Self::BringFuel => {
+                matches!(id, 1 | 2) || (id == 3 && s.homestead.arrived)
+            }
             Self::Fish | Self::SaltFish => {
                 w.role == crate::simulation::WorkerRole::Coastal
                     || (id == 1 && !s.coastal_assigned && !s.helper_requested)
@@ -127,14 +129,38 @@ impl ResidentAction {
         if !self.allowed(id, s, worker) {
             return;
         }
+        let duty = match self {
+            Self::Woodland => Some(HelperDuty::Woodland),
+            Self::Sow | Self::Reap => Some(HelperDuty::Field),
+            Self::Shear => Some(HelperDuty::Sheep),
+            Self::BringFood => Some(HelperDuty::Food),
+            Self::BringFuel => Some(HelperDuty::Fuel),
+            _ => None,
+        };
+        // Transfer only this shared job. The previous worker completes any
+        // physical cargo, then the new worker can reserve the next item.
+        if let Some(duty) = duty {
+            if id == 2 && s.helper_duty != duty {
+                s.assign_helper(duty);
+                if duty == HelperDuty::Woodland
+                    && s.forestry.woodland.order == crate::woodland::Order::Gather
+                {
+                    ui.feedback =
+                        "Woodland assigned to Austain; waits for the current timber trip.";
+                    return;
+                }
+            } else if id == 1 && s.helper_duty == duty {
+                s.assign_helper(HelperDuty::Coastal);
+            }
+        }
         let order = match self {
             Self::Sow => OrderButton::Sow,
             Self::Reap => OrderButton::Reap,
             Self::Shear => OrderButton::Shear,
             Self::Fish => OrderButton::Fish,
             Self::SaltFish => OrderButton::SaltFish,
-            Self::BringFood if id == 1 => OrderButton::SupplyHome,
-            Self::BringFuel if id == 1 => OrderButton::SupplyFuel,
+            Self::BringFood if matches!(id, 1 | 2) => OrderButton::SupplyHome,
+            Self::BringFuel if matches!(id, 1 | 2) => OrderButton::SupplyFuel,
             _ => {
                 ui.feedback = match self {
                     Self::Woodland if s.toggle_woodland() => {
@@ -613,6 +639,9 @@ fn cargo(worker: &Worker, s: &Settlement) -> String {
         }
     }
     if let Some(slot) = worker.carrying_fish {
+        if slot == crate::fishing::FRESH_SLOT {
+            return "Fresh fish for the home".into();
+        }
         let kind = if s.fishery.fish[slot] == FishLocation::CarriedRaw {
             "raw"
         } else {
@@ -624,6 +653,19 @@ fn cargo(worker: &Worker, s: &Settlement) -> String {
         return "seed batch".into();
     }
     "empty hands".into()
+}
+fn worker_job(w: &Worker) -> &'static str {
+    if w.fresh_fishing_trip() {
+        match w.task {
+            Task::Coastal(C::RowOut) => return "Rowing farther out for fresh fish",
+            Task::Coastal(C::FishingAfloat) => return "Fishing farther offshore",
+            Task::Coastal(
+                C::ReturningFresh | C::StoringFresh | C::ToFishHome | C::UnloadingMeal,
+            ) => return "Carrying fresh fish home",
+            _ => {}
+        }
+    }
+    job(w.task)
 }
 fn job(task: Task) -> &'static str {
     match task {
@@ -971,13 +1013,13 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let mut text = format!(
                 "{header}\nRole: {}\n\n{}\nCarrying: {}\n\nCoastal work held by: {coastal_owner}",
                 if w.role == crate::simulation::WorkerRole::Coastal {
-                    "coastal worker"
+                    "household helper"
                 } else if w.home_id == 2 {
                     "household 2 food and fuel provider"
                 } else {
                     "founder / general work"
                 },
-                job(w.task),
+                worker_job(w),
                 cargo(w, s),
             );
             append_deeds(&mut text, person);
@@ -988,6 +1030,19 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let grain = s.farm.count(GrainLocation::Home(id));
             let fish = s.fishery.count(FishLocation::Home(id));
             let eggs = s.poultry.as_ref().map_or(0, |p| p.pantry());
+            let fresh_text = s.fishery.fresh.as_ref().map_or(String::new(), |f| {
+                format!(
+                    "\nFresh fish: {} in pantry | {} caught | {} eaten | {}",
+                    f.pantry(),
+                    f.caught,
+                    f.eaten,
+                    if f.ordered {
+                        "P to pause"
+                    } else {
+                        "P to resume"
+                    }
+                )
+            });
             let poultry_text = s.poultry.as_ref().map_or(String::new(), |p| {
                 format!("\nEggs: {eggs} in pantry | {} gathered", p.delivered)
             });
@@ -1003,10 +1058,15 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 format!("\nGame: {game} in pantry | {} brought home", h.delivered)
             });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{poultry_text}{dairy_text}{hunt_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{fresh_text}{poultry_text}{dairy_text}{hunt_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
                 workers.iter().filter(|w| w.home_id == id).count() + s.chore_residents().count(),
                 s.household.status(
-                    grain + fish + eggs + game + s.dairy.as_ref().map_or(0, |d| d.pantry())
+                    grain
+                        + fish
+                        + eggs
+                        + game
+                        + s.fishery.fresh_pantry()
+                        + s.dairy.as_ref().map_or(0, |d| d.pantry())
                 ),
                 s.household.food_used,
                 s.household.missed_rations,
@@ -1322,7 +1382,7 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         let _ = write!(text, "\n{standing}");
     }
     let activity = if let Some(w) = worker {
-        Some(job(w.task))
+        Some(worker_job(w))
     } else if id == crate::poultry::CHILD {
         s.poultry.as_ref().map(|p| p.child.phase.label())
     } else if id == crate::dairy::MILKER {
@@ -1338,6 +1398,47 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             let held = cargo(w, s);
             if held != "empty hands" {
                 let _ = write!(text, " | Carrying: {held}");
+            }
+        }
+    }
+    if id == 2 && s.coastal_assigned {
+        let duty = s.helper_duty;
+        let _ = write!(text, "\nAssignment: {}", duty.label());
+        if let Some(w) = worker {
+            if w.task == Task::Idle && duty != HelperDuty::Coastal {
+                let reason = match duty {
+                    HelperDuty::Woodland
+                        if s.forestry.woodland.order == crate::woodland::Order::Full =>
+                    {
+                        "timber store full"
+                    }
+                    HelperDuty::Woodland
+                        if s.forestry.woodland.order == crate::woodland::Order::NoRoute =>
+                    {
+                        "no reachable timber"
+                    }
+                    HelperDuty::Woodland
+                        if s.forestry.woodland.order == crate::woodland::Order::Off =>
+                    {
+                        "woodland paused"
+                    }
+                    HelperDuty::Sheep if !s.flock.shearing_pending() => "no fleece ordered",
+                    HelperDuty::Fuel if !s.timber_for_fuel() => "waiting for spare timber",
+                    HelperDuty::Fuel
+                        if s.count(LogLocation::Home(1)) >= s.first_home_fuel_limit() =>
+                    {
+                        "home fuel rack full"
+                    }
+                    HelperDuty::Food if !s.first_home_food_room() => "pantry full",
+                    HelperDuty::Field
+                        if !s.calendar.can_sow()
+                            && s.farm.phase == crate::farming::CropPhase::SowOrdered =>
+                    {
+                        "waiting for sowing season"
+                    }
+                    _ => "waiting for an available job or shared supplies",
+                };
+                let _ = write!(text, " ({reason})");
             }
         }
     }
@@ -1675,6 +1776,80 @@ mod tests {
                 && card.contains("Parent: Hegbjarn")
         );
         assert!(card.contains("Wellbeing: pantry empty"));
+    }
+
+    #[test]
+    fn helper_has_real_land_chore_buttons_in_both_views() {
+        use ResidentAction as A;
+        let mut game = app();
+        let mut helper = Worker::default();
+        helper.id = 2;
+        helper.role = crate::simulation::WorkerRole::Coastal;
+        game.world_mut().spawn(helper);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.request_helper();
+            s.coastal_assigned = true;
+            s.people.register(2);
+        }
+        for mode in [CameraMode::Strategy, CameraMode::FirstPerson] {
+            {
+                let mut rig = game.world_mut().resource_mut::<CameraRig>();
+                rig.mode = mode;
+                rig.captured = false;
+            }
+            game.world_mut().resource_mut::<Inspection>().subject = Some(Subject::Resident(2));
+            game.update();
+            let visible = game
+                .world_mut()
+                .query::<(&ResidentAction, &Node)>()
+                .iter(game.world())
+                .filter(|(_, n)| n.display == Display::Flex)
+                .map(|(a, _)| *a)
+                .collect::<Vec<_>>();
+            for a in [
+                A::Woodland,
+                A::Sow,
+                A::Reap,
+                A::Shear,
+                A::BringFood,
+                A::BringFuel,
+                A::Fish,
+                A::SaltFish,
+            ] {
+                assert!(visible.contains(&a));
+            }
+            assert!(!visible.contains(&A::CollectEgg));
+            for (action, duty) in [
+                (A::Woodland, HelperDuty::Woodland),
+                (A::Shear, HelperDuty::Sheep),
+                (A::BringFood, HelperDuty::Food),
+                (A::BringFuel, HelperDuty::Fuel),
+                (A::Sow, HelperDuty::Field),
+                (A::Fish, HelperDuty::Coastal),
+            ] {
+                let button = game
+                    .world_mut()
+                    .query::<(Entity, &ResidentAction)>()
+                    .iter(game.world())
+                    .find(|(_, a)| **a == action)
+                    .unwrap()
+                    .0;
+                game.world_mut().trigger(Activate { entity: button });
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                assert_eq!(s.helper_duty, duty);
+            }
+        }
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .fishery
+                .fresh
+                .as_ref()
+                .unwrap()
+                .ordered
+        );
     }
 
     #[test]
