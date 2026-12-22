@@ -1762,6 +1762,131 @@ mod tests {
     }
 
     #[test]
+    fn five_house_save_grows_to_ten_with_real_families_and_roundtrips() {
+        use crate::{
+            expansion::{Phase, SITES, id_for},
+            simulation::LogLocation as L,
+        };
+        let mut game = app();
+        let old_bytes = if let Ok(path) = std::env::var("TEN_HOME_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(362);
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            for _ in 0..22000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready().is_some_and(|slot| slot < 3) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if s.expansion.families.len() == 3
+                    && s.expansion.families[2].phase == Phase::Settled
+                {
+                    s.stop_woodland();
+                    break;
+                }
+            }
+            bytes(&mut game)
+        };
+        let old = Snapshot::decode(&old_bytes).unwrap();
+        assert_eq!(old.settlement.expansion.families.len(), 3);
+        let original_residents: Vec<_> = old
+            .settlement
+            .expansion
+            .residents()
+            .map(|id| {
+                (
+                    id,
+                    old.settlement.people.get(id).unwrap().clone(),
+                    old.settlement.expansion.skill_of(id),
+                )
+            })
+            .collect();
+        let original_workshops =
+            serde_json::to_value(&old.settlement.expansion).unwrap()["workshops"].clone();
+        let original_settlement = serde_json::to_value(&old.settlement).unwrap();
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        let restored = Snapshot::decode(&bytes(&mut game)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&restored.settlement).unwrap(),
+            original_settlement
+        );
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried_tenth = false;
+        for _ in 0..42000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready().is_some() && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+            if !carried_tenth && s.count(L::ExpansionCargo(10)) > 0 {
+                carried_tenth = true;
+                drop(s);
+                let payload = bytes(&mut game);
+                let saved = Snapshot::decode(&payload).unwrap();
+                saved.restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+                continue;
+            }
+            if s.expansion.families.len() == SITES.len()
+                && s.expansion.families.last().unwrap().phase == Phase::Settled
+            {
+                s.stop_woodland();
+                break;
+            }
+        }
+        let completed = bytes(&mut game);
+        let result = Snapshot::decode(&completed).unwrap();
+        assert!(carried_tenth);
+        assert_eq!(result.settlement.expansion.families.len(), SITES.len());
+        for slot in 0..SITES.len() {
+            assert_eq!(
+                result.settlement.expansion.families[slot].phase,
+                Phase::Settled
+            );
+            assert_eq!(result.settlement.count(L::ExpansionBuilt(id_for(slot))), 2);
+            let ids = result.settlement.expansion.member_ids(slot);
+            assert!(result.settlement.expansion.can_order_supplies(ids[0]));
+            assert!(result.settlement.expansion.can_order_supplies(ids[1]));
+            assert!(!result.settlement.expansion.can_order_supplies(ids[2]));
+        }
+        for (id, person, skill) in original_residents {
+            let actual = result.settlement.people.get(id).unwrap();
+            assert_eq!(actual.name, person.name);
+            assert_eq!(actual.birth_year, person.birth_year);
+            assert_eq!(actual.spouse, person.spouse);
+            assert_eq!(actual.parent, person.parent);
+            assert_eq!(result.settlement.expansion.skill_of(id), skill);
+        }
+        assert_eq!(
+            serde_json::to_value(&result.settlement.expansion).unwrap()["workshops"],
+            original_workshops
+        );
+        result.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), completed);
+        if let Ok(path) = std::env::var("TEN_HOME_FIXTURE") {
+            std::fs::write(path, completed).unwrap();
+        }
+    }
+
+    #[test]
     fn named_weaver_snapshot_keeps_the_same_reserved_and_carried_wool() {
         use crate::{
             expansion::{Phase, Skill, SupplyOrder},

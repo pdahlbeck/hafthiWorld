@@ -23,7 +23,7 @@ pub(crate) struct Finish {
 const fn rgb(r: f32, g: f32, b: f32) -> Color {
     Color::srgb(r, g, b)
 }
-const FINISHES: [Finish; 5] = [
+const FINISHES: [Finish; 10] = [
     Finish {
         wall: rgb(0.68, 0.65, 0.55),
         roof: rgb(0.92, 0.92, 0.90),
@@ -63,6 +63,46 @@ const FINISHES: [Finish; 5] = [
         trim: rgb(0.42, 0.36, 0.28),
         ridge: rgb(0.73, 0.54, 0.29),
         mark: Mark::Herringbone,
+    },
+    Finish {
+        wall: rgb(0.69, 0.61, 0.48),
+        roof: rgb(0.82, 0.73, 0.52),
+        door: rgb(0.42, 0.35, 0.25),
+        trim: rgb(0.51, 0.37, 0.22),
+        ridge: rgb(0.86, 0.76, 0.54),
+        mark: Mark::Diamond,
+    },
+    Finish {
+        wall: rgb(0.59, 0.48, 0.36),
+        roof: rgb(0.77, 0.70, 0.57),
+        door: rgb(0.65, 0.49, 0.28),
+        trim: rgb(0.38, 0.27, 0.18),
+        ridge: rgb(0.77, 0.59, 0.38),
+        mark: Mark::Chevron,
+    },
+    Finish {
+        wall: rgb(0.83, 0.74, 0.57),
+        roof: rgb(0.92, 0.85, 0.70),
+        door: rgb(0.49, 0.34, 0.25),
+        trim: rgb(0.54, 0.40, 0.28),
+        ridge: rgb(0.82, 0.62, 0.36),
+        mark: Mark::Herringbone,
+    },
+    Finish {
+        wall: rgb(0.56, 0.49, 0.42),
+        roof: rgb(0.72, 0.69, 0.56),
+        door: rgb(0.53, 0.41, 0.32),
+        trim: rgb(0.37, 0.30, 0.23),
+        ridge: rgb(0.76, 0.67, 0.48),
+        mark: Mark::Cross,
+    },
+    Finish {
+        wall: rgb(0.78, 0.67, 0.46),
+        roof: rgb(0.90, 0.78, 0.54),
+        door: rgb(0.44, 0.30, 0.20),
+        trim: rgb(0.58, 0.43, 0.26),
+        ridge: rgb(0.84, 0.65, 0.38),
+        mark: Mark::Bars,
     },
 ];
 pub(crate) fn finish(house: usize) -> Finish {
@@ -216,7 +256,10 @@ pub(crate) fn decorate(
                         brace(Vec2::new(0., y + 0.27), Vec2::new(0.35, y));
                     }
                 }
-                Mark::Chevron => unreachable!(),
+                Mark::Chevron => {
+                    brace(Vec2::new(-0.37, 0.50), Vec2::new(0., -0.46));
+                    brace(Vec2::new(0., -0.46), Vec2::new(0.37, 0.50));
+                }
             }
         }
     });
@@ -227,9 +270,11 @@ mod tests {
     use super::*;
     #[test]
     fn each_persistent_house_has_a_distinct_mark_and_its_own_timber_finish() {
-        for id in 1..=5 {
+        for id in 1..=FINISHES.len() {
             for other in 1..id {
-                assert_ne!(finish(id).mark, finish(other).mark);
+                if id <= 5 {
+                    assert_ne!(finish(id).mark, finish(other).mark);
+                }
                 assert_ne!(finish(id).wall, finish(other).wall);
                 assert_ne!(finish(id).roof, finish(other).roof);
             }

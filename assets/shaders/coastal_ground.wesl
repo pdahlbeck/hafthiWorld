@@ -11,6 +11,8 @@ struct MeadowTint { value: vec4<f32>, }
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var path_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(105) var<uniform> path_bounds: vec4<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(106) var<uniform> paths_enabled: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(107) var<uniform> paths_enabled_extra: vec4<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var<uniform> paths_enabled_last: f32;
 
 fn hash2(cell: vec2<f32>) -> vec2<f32> {
     return fract(sin(vec2<f32>(dot(cell,vec2<f32>(127.1,311.7)),dot(cell,vec2<f32>(269.5,183.3))))*43758.5453);
@@ -48,9 +50,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let coverage=clamp(in.color.a+(terrain_noise(world*1.7)-0.5)*0.18,0.0,1.0);
     let wear_uv = (world-path_bounds.xy)*path_bounds.zw;
     let wear = textureSample(path_wear,path_sampler,wear_uv,0);
-    let far_wear = textureSample(path_wear,path_sampler,wear_uv,1).r;
+    let layer1 = textureSample(path_wear,path_sampler,wear_uv,1);
+    let layer2 = textureSample(path_wear,path_sampler,wear_uv,2);
     let branch_wear = wear.gba * paths_enabled.xyz;
-    let imprint = max(max(wear.r, branch_wear.x),max(branch_wear.y,max(branch_wear.z,far_wear*paths_enabled.w)));
+    let extra = vec4<f32>(layer1.gba, layer2.r) * paths_enabled_extra;
+    let previous_imprint = max(max(wear.r, branch_wear.x),max(branch_wear.y,max(branch_wear.z,layer1.r*paths_enabled.w)));
+    let imprint = max(previous_imprint,max(max(extra.x,extra.y),max(max(extra.z,extra.w),layer2.g*paths_enabled_last)));
     let grit = terrain_noise(world*13.0);
     let tamped = terrain_noise(world*2.7)*0.72 + grit*0.28;
     let earth = mix(vec3<f32>(0.122,0.091,0.051),vec3<f32>(0.263,0.196,0.117),tamped);

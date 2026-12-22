@@ -19,9 +19,9 @@ use std::fmt::Write;
 const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
 const PANEL_HEIGHT: f32 = 356.0;
-const HOUSEHOLD_PANEL_HEIGHT: f32 = 432.0;
+const HOUSEHOLD_PANEL_HEIGHT: f32 = 460.0;
 const HOUSEHOLD_LINKS: usize = 6;
-pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 184.0;
+pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 236.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
@@ -1198,6 +1198,11 @@ fn setup(mut commands: Commands) {
                         ("H3", Some(Subject::Expansion(0))),
                         ("H4", Some(Subject::Expansion(1))),
                         ("H5", Some(Subject::Expansion(2))),
+                        ("H6", Some(Subject::Expansion(3))),
+                        ("H7", Some(Subject::Expansion(4))),
+                        ("H8", Some(Subject::Expansion(5))),
+                        ("H9", Some(Subject::Expansion(6))),
+                        ("H10", Some(Subject::Expansion(7))),
                     ] {
                         nav.spawn((
                             Button,

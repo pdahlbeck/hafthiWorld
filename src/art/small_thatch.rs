@@ -10,7 +10,7 @@ struct Profile {
     battens: &'static [f32],
     end_lift: f32,
 }
-const PROFILES: [Profile; 4] = [
+const PROFILES: [Profile; 9] = [
     Profile {
         edge: 0.7,
         depth: 0.21,
@@ -38,6 +38,41 @@ const PROFILES: [Profile; 4] = [
         bow: 3.6,
         battens: &[-2.60, -1.48, -0.51, 0.80, 2.64],
         end_lift: 0.13,
+    },
+    Profile {
+        edge: 5.3,
+        depth: 0.24,
+        bow: 4.1,
+        battens: &[-2.65, -1.62, -0.34, 0.94, 1.90, 2.65],
+        end_lift: 0.16,
+    },
+    Profile {
+        edge: 6.1,
+        depth: 0.27,
+        bow: 5.1,
+        battens: &[-2.68, -1.22, 0.22, 1.58, 2.68],
+        end_lift: 0.11,
+    },
+    Profile {
+        edge: 7.4,
+        depth: 0.20,
+        bow: 6.3,
+        battens: &[-2.65, -1.82, -0.72, 0.50, 1.52, 2.65],
+        end_lift: 0.22,
+    },
+    Profile {
+        edge: 8.6,
+        depth: 0.25,
+        bow: 7.4,
+        battens: &[-2.70, -1.40, -0.15, 1.19, 2.70],
+        end_lift: 0.10,
+    },
+    Profile {
+        edge: 9.7,
+        depth: 0.23,
+        bow: 8.8,
+        battens: &[-2.68, -1.72, -0.82, 0.26, 1.38, 2.68],
+        end_lift: 0.19,
     },
 ];
 
@@ -189,7 +224,7 @@ pub(crate) fn small_thatch(site: usize) -> [Mesh; 3] {
 mod tests {
     use super::*;
     #[test]
-    fn four_distinct_roof_finishes_fit_above_the_existing_walls() {
+    fn nine_distinct_roof_finishes_fit_above_the_existing_walls() {
         let mut shapes = Vec::new();
         for site in 0..PROFILES.len() {
             let [reeds, spars, ties] = small_thatch(site);
