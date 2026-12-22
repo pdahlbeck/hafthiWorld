@@ -252,7 +252,7 @@ impl ResidentAction {
                             crate::expansion::workshops::Trade::Brewery
                         };
                         if s.expansion.order_workshop(id, kind) {
-                            "Specialist ordered. Will finish current work and bring spare timber to the workshop."
+                            "Work ordered. Will finish current work and bring spare timber to the workshop."
                         } else {
                             "No clear workshop plot or the job is already ordered."
                         }
@@ -1768,6 +1768,28 @@ fn sync_buttons(
         } else {
             Color::srgb(0.25, 0.28, 0.23)
         };
+    }
+}
+
+// Drive the actual resident menu in ECS integration tests, including its
+// visible-button gate and the same Activate event as a mouse click.
+#[cfg(test)]
+pub(crate) fn activate_resident_chore(app: &mut App, id: u32, label: &str) -> bool {
+    app.world_mut().resource_mut::<CameraRig>().captured = false;
+    app.world_mut().resource_mut::<Inspection>().subject = Some(Subject::Resident(id));
+    app.update();
+    let button = app
+        .world_mut()
+        .query::<(Entity, &ResidentAction, &Node)>()
+        .iter(app.world())
+        .find(|(_, action, node)| action.label() == label && node.display == Display::Flex)
+        .map(|(entity, _, _)| entity);
+    if let Some(entity) = button {
+        app.world_mut().trigger(Activate { entity });
+        app.update();
+        true
+    } else {
+        false
     }
 }
 

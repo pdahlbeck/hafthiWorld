@@ -67,6 +67,12 @@ pub(super) fn roll(seed: u64, slot: usize) -> [Skill; 2] {
 mod tests {
     use super::*;
     #[test]
+    fn seed_five_has_no_boatbuilder_in_any_of_the_sixteen_offers() {
+        assert_eq!(roll(5, 0)[0], Skill::Brewing);
+        assert!((0..16).all(|slot| !roll(5, slot).contains(&Skill::Boatbuilding)));
+    }
+
+    #[test]
     fn seeded_variation_reaches_all_thirty_specialties_without_duplicate_adults() {
         let mut seen = Vec::new();
         for seed in 0..1024 {

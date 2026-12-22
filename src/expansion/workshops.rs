@@ -1,5 +1,5 @@
-//! Named village crafts. A physical workshop and its first product belong to
-//! the actual settled specialist, regardless of which migrant family arrived.
+//! Named village crafts. Basic boats are a general adult job; a specialist
+//! builds faster. Workshops and their products retain independent material IDs.
 use super::{Expansion, Skill, blocks, door, id_for, member, walk_actor};
 use crate::{
     farming::{GrainLocation as G, SeedLocation},
@@ -13,6 +13,18 @@ use serde::{Deserialize, Serialize};
 
 const TIMBER: usize = 2;
 const BUILD_TIME: f64 = 10.;
+const BASIC_BUILD_TIME: f64 = 16.;
+// Original specialist projects retain their person-ID keys in old saves.
+// A basic hull has its own ledger key so it cannot consume a brewer's
+// workshop slot or collide with the timber already installed there.
+const BASIC_BOAT_BASE: u32 = 1 << 16;
+fn project_key(id: u32, kind: Trade, skill: Option<Skill>) -> u32 {
+    if kind == Trade::Boat && skill != Some(Skill::Boatbuilding) {
+        BASIC_BOAT_BASE + id
+    } else {
+        id
+    }
+}
 const BREW_TIME: f64 = 12.;
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum Trade {
@@ -63,6 +75,16 @@ pub(super) struct Workshop {
     grain: Option<(usize, u64)>,
 }
 impl Workshop {
+    fn actor(&self) -> u32 {
+        self.id.checked_sub(BASIC_BOAT_BASE).unwrap_or(self.id)
+    }
+    fn build_time(&self) -> f64 {
+        if self.id >= BASIC_BOAT_BASE {
+            BASIC_BUILD_TIME
+        } else {
+            BUILD_TIME
+        }
+    }
     pub(super) fn active(&self) -> bool {
         !matches!(self.leg, Leg::Waiting | Leg::AwaitGrain | Leg::Done)
     }
@@ -91,6 +113,7 @@ impl Workshop {
     }
     fn status(&self) -> &'static str {
         match self.leg {
+            Leg::Waiting if self.kind == Trade::Boat => "Queued: boat timber and a free worker",
             Leg::Waiting => "Queued: workshop timber and a free worker",
             Leg::FetchWood => "Walking to fetch workshop timber",
             Leg::CarryWood => "Carrying workshop timber",
@@ -194,8 +217,11 @@ fn find_site(e: &Expansion, id: u32, kind: Trade) -> Option<Vec2> {
 impl Expansion {
     pub(crate) fn can_order_workshop(&self, id: u32, kind: Trade) -> bool {
         self.resident_adult_slot(id).is_some()
-            && self.skill_of(id) == Some(kind.skill())
-            && !self.workshops.iter().any(|j| j.id == id)
+            && (kind == Trade::Boat || self.skill_of(id) == Some(kind.skill()))
+            && !self
+                .workshops
+                .iter()
+                .any(|j| j.actor() == id && j.kind == kind)
     }
     pub(crate) fn order_workshop(&mut self, id: u32, kind: Trade) -> bool {
         if !self.can_order_workshop(id, kind) {
@@ -207,7 +233,7 @@ impl Expansion {
         let (slot, _) = member(id).unwrap();
         let home = door(slot);
         self.workshops.push(Workshop {
-            id,
+            id: project_key(id, kind, self.skill_of(id)),
             kind,
             site,
             leg: Leg::Waiting,
@@ -225,19 +251,36 @@ impl Expansion {
         true
     }
     pub(crate) fn workshop_status(&self, id: u32) -> Option<&'static str> {
-        self.workshops.iter().find(|j| j.id == id).map(|j| {
-            if self.skiff_for_builder(id).is_some_and(|b| b.launched) {
-                "Built boat launched for fishing"
-            } else {
-                j.status()
-            }
-        })
+        self.workshops
+            .iter()
+            .filter(|j| j.actor() == id)
+            .min_by_key(|j| {
+                if j.active() {
+                    0
+                } else if j.leg == Leg::Waiting {
+                    1
+                } else if j.leg != Leg::Done {
+                    2
+                } else {
+                    3
+                }
+            })
+            .map(|j| {
+                if self.skiff_for_builder(j.id).is_some_and(|b| b.launched) {
+                    "Built boat launched for fishing"
+                } else {
+                    j.status()
+                }
+            })
     }
     pub(crate) fn specialist_active(&self, id: u32) -> bool {
-        self.workshops.iter().any(|j| j.id == id && j.active())
+        self.workshops.iter().any(|j| j.actor() == id && j.active())
     }
     pub(super) fn workshop_pose(&self, id: u32) -> Option<Pose> {
-        let j = self.workshops.iter().find(|j| j.id == id && j.active())?;
+        let j = self
+            .workshops
+            .iter()
+            .find(|j| j.actor() == id && j.active())?;
         let (_, offset) = member(id)?;
         Some(Pose {
             position: j.position,
@@ -254,13 +297,13 @@ impl Expansion {
     pub(crate) fn workshop_elapsed(&self, id: u32) -> Option<f32> {
         self.workshops
             .iter()
-            .find(|j| j.id == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+            .find(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
             .map(|j| j.elapsed as f32)
     }
     pub(crate) fn workshop_motion(&self, id: u32) -> bool {
         self.workshops
             .iter()
-            .any(|j| j.id == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+            .any(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
     }
     pub(super) fn workshop_cargo(&self) -> impl Iterator<Item = super::Cargo> + '_ {
         self.workshops
@@ -272,18 +315,18 @@ impl Expansion {
             .workshops
             .iter()
             .find(|j| j.timber_cargo == Some(log))?;
-        let (_, offset) = member(j.id)?;
+        let (_, offset) = member(j.actor())?;
         Some((j.position, j.facing, [1., super::PARTNER_SCALE][offset]))
     }
     pub(super) fn workshop_carries_log(&self, id: u32) -> bool {
         self.workshops
             .iter()
-            .any(|j| j.id == id && j.timber_cargo.is_some())
+            .any(|j| j.actor() == id && j.timber_cargo.is_some())
     }
     pub(super) fn workshop_carrying(&self, id: u32) -> bool {
         self.workshops
             .iter()
-            .any(|j| j.id == id && (j.timber_cargo.is_some() || j.leg == Leg::CarryGrain))
+            .any(|j| j.actor() == id && (j.timber_cargo.is_some() || j.leg == Leg::CarryGrain))
     }
     pub(super) fn workshop_blocks(&self, p: Vec2) -> bool {
         self.workshops
@@ -306,7 +349,10 @@ impl Expansion {
         })
     }
     pub(super) fn grain_pose(&self, id: u32) -> Option<(Vec2, f32)> {
-        let j = self.workshops.iter().find(|j| j.id == id)?;
+        let j = self
+            .workshops
+            .iter()
+            .find(|j| j.actor() == id && j.kind == Trade::Brewery)?;
         match j.leg {
             Leg::CarryGrain => Some((j.position + Vec2::new(0.24, 0.19), 0.88)),
             Leg::Brew => Some((j.workpoint(), 0.18)),
@@ -321,12 +367,13 @@ impl Expansion {
                 Leg::AwaitGrain if local_grain(self, j.id).is_some() => Leg::FetchGrain,
                 _ => continue,
             };
-            let (slot, offset) = member(j.id).expect("known specialist");
+            let (slot, offset) = member(j.actor()).expect("known specialist");
             let f = &self.families[slot];
             if (offset == 0 && !f.free_for_salting())
                 || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))
-                || self.salter_id() == Some(j.id)
-                || self.skiff_active(j.id)
+                || self.salter_id() == Some(j.actor())
+                || self.skiff_active(j.actor())
+                || self.specialist_active(j.actor())
             {
                 continue;
             }
@@ -345,7 +392,7 @@ impl Expansion {
     pub(super) fn advance_workshops(&mut self, s: &mut Settlement, dt: f64) {
         for i in 0..self.workshops.len() {
             let mut j = self.workshops[i].clone();
-            let (slot, _) = member(j.id).unwrap();
+            let (slot, _) = member(j.actor()).unwrap();
             let home = id_for(slot);
             match j.leg {
                 Leg::Waiting | Leg::AwaitGrain | Leg::Done => continue,
@@ -376,10 +423,10 @@ impl Expansion {
                 }
                 Leg::Assemble => {
                     j.elapsed += dt;
-                    if j.elapsed >= BUILD_TIME {
+                    if j.elapsed >= j.build_time() {
                         j.built = true;
                         s.people.record(
-                            j.id,
+                            j.actor(),
                             s.calendar.date(),
                             if j.kind == Trade::Boat {
                                 DeedKind::BuiltBoat
@@ -437,15 +484,19 @@ impl Expansion {
     }
     pub(crate) fn valid_workshops(&self, s: &Settlement) -> bool {
         self.workshops.iter().enumerate().all(|(i, j)| {
-            let Some((slot, offset)) = self.resident_adult_slot(j.id) else {
+            let Some((slot, offset)) = self.resident_adult_slot(j.actor()) else {
                 return false;
             };
             let f = &self.families[slot];
             let home = id_for(slot);
-            self.skill_of(j.id) == Some(j.kind.skill())
-                && !self.workshops[..i]
-                    .iter()
-                    .any(|k| k.id == j.id || k.site.distance(j.site) < 4.)
+            (j.kind == Trade::Boat || self.skill_of(j.actor()) == Some(j.kind.skill()))
+                && j.id == project_key(j.actor(), j.kind, self.skill_of(j.actor()))
+                && !self.workshops[..i].iter().any(|k| {
+                    k.id == j.id
+                        || (k.actor() == j.actor()
+                            && (k.kind == j.kind || (k.active() && j.active())))
+                        || k.site.distance(j.site) < 4.
+                })
                 && crate::world::walkable(j.site)
                 && crate::world::walkable(j.workpoint())
                 && crate::world::walkable(j.position)
@@ -456,14 +507,20 @@ impl Expansion {
                 && s.count(L::WorkshopBuilt(j.id)) == j.wood
                 && (!j.built || j.wood == TIMBER)
                 && (j.leg != Leg::Assemble
-                    || (j.wood == TIMBER && !j.built && (0.0..BUILD_TIME).contains(&j.elapsed)))
+                    || (j.wood == TIMBER && !j.built && (0.0..j.build_time()).contains(&j.elapsed)))
                 && (j.leg != Leg::Brew
                     || (j.built && !j.beer && (0.0..BREW_TIME).contains(&j.elapsed)))
                 && (matches!(j.leg, Leg::Assemble | Leg::Brew) || j.elapsed == 0.)
                 && (j.timber_cargo.is_some() == (j.leg == Leg::CarryWood))
                 && j.timber_cargo
                     .is_none_or(|log| s.logs.get(log) == Some(&L::Carried))
-                && (j.kind == Trade::Brewery || (!j.beer && j.grain.is_none()))
+                && (j.kind == Trade::Brewery
+                    || (!j.beer
+                        && j.grain.is_none()
+                        && !matches!(
+                            j.leg,
+                            Leg::AwaitGrain | Leg::FetchGrain | Leg::CarryGrain | Leg::Brew
+                        )))
                 && (!j.beer || (j.built && j.grain.is_some()))
                 && (j.leg != Leg::Done || (j.built && (j.kind == Trade::Boat || j.beer)))
                 && (j.leg != Leg::AwaitGrain || (j.kind == Trade::Brewery && j.built && !j.beer))
@@ -484,7 +541,7 @@ impl Expansion {
                 })
                 && (!matches!(j.leg, Leg::CarryGrain | Leg::Brew) || j.grain.is_some())
                 && (!j.active()
-                    || (self.salter_id() != Some(j.id)
+                    || (self.salter_id() != Some(j.actor())
                         && if offset == 0 {
                             f.free_for_salting()
                         } else {
@@ -510,7 +567,7 @@ impl Expansion {
                         G::Brewed(home) => {
                             home == id_for(slot)
                                 && self.workshops.iter().any(|j| {
-                                    member(j.id).is_some_and(|(s, _)| s == slot)
+                                    member(j.actor()).is_some_and(|(s, _)| s == slot)
                                         && j.beer
                                         && j.grain == Some((index, field.farm.harvests))
                                 })
@@ -785,11 +842,22 @@ fn sync(
 ) {
     for (v, mut t, mut visible) in &mut q {
         let id = s.expansion.member_ids(v.slot)[v.offset];
-        let Some(j) = s.expansion.workshops.iter().find(|j| j.id == id) else {
+        let kind = match v.part {
+            Part::Foundation | Part::Post | Part::Wall | Part::Roof | Part::Vat | Part::Ale => {
+                Trade::Brewery
+            }
+            _ => Trade::Boat,
+        };
+        let Some(j) = s
+            .expansion
+            .workshops
+            .iter()
+            .find(|j| j.actor() == id && j.kind == kind)
+        else {
             *visible = Visibility::Hidden;
             continue;
         };
-        let boat = s.expansion.skiff_for_builder(id);
+        let boat = s.expansion.skiff_for_builder(j.id);
         let moving = boat.is_some_and(|b| b.moving_hull());
         let launched = boat.is_some_and(|b| b.launched);
         let fishing = boat.is_some_and(|b| b.leg == super::skiffs::Leg::Fishing);
