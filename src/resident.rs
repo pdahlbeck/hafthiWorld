@@ -495,6 +495,45 @@ fn contact_ik(
 ) {
     for character in &characters {
         if let Some(id) = character.yard {
+            if settlement.expansion.skiff_afloat(id) {
+                if let Some(actor) = current_world(character.actor, &transforms, &parents) {
+                    let rotation = actor.to_scale_rotation_translation().1;
+                    for (i, chain) in character.legs.iter().enumerate() {
+                        let side = if i == 0 { 1. } else { -1. };
+                        if let (Some(chain), Some(foot)) =
+                            (chain, settlement.expansion.skiff_foot(id, side, clock.0))
+                        {
+                            solve_chain(
+                                *chain,
+                                foot,
+                                foot + rotation * Vec3::new(side * 0.10, 0.45, 0.52),
+                                1.,
+                                &mut transforms,
+                                &parents,
+                            );
+                        }
+                    }
+                    for (i, chain) in character.arms.iter().enumerate() {
+                        if !settlement.expansion.skiff_rowing(id) && i == 0 {
+                            continue;
+                        }
+                        let side = if i == 0 { 1. } else { -1. };
+                        if let (Some(chain), Some(grip)) =
+                            (chain, settlement.expansion.skiff_grip(id, side, clock.0))
+                        {
+                            solve_chain(
+                                *chain,
+                                grip,
+                                grip + rotation * Vec3::new(side * 0.25, -0.25, -0.3),
+                                1.,
+                                &mut transforms,
+                                &parents,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             if crate::expansion::carries_log(&settlement.expansion, id)
                 && let Some(chain) = character.arms[0]
                 && let Some(actor) = current_world(character.actor, &transforms, &parents)

@@ -44,9 +44,10 @@ enum ResidentAction {
     GatherCraft,
     BuildBoat,
     BuildBrewery,
+    FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 18] = [
+    const ALL: [Self; 19] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -65,6 +66,7 @@ impl ResidentAction {
         Self::GatherCraft,
         Self::BuildBoat,
         Self::BuildBrewery,
+        Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -86,6 +88,7 @@ impl ResidentAction {
             Self::GatherCraft => "Gather craft wool",
             Self::BuildBoat => "Build boat",
             Self::BuildBrewery => "Build brew house & brew",
+            Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
 
@@ -98,6 +101,9 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::FishBuiltBoat {
+            return s.expansion.can_order_skiff(id);
         }
         if self == Self::BuildBoat || self == Self::BuildBrewery {
             return s.expansion.can_order_workshop(
@@ -144,6 +150,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if self != Self::FishBuiltBoat {
+            s.expansion.pause_skiff(id);
         }
         let duty = match self {
             Self::Woodland => Some(HelperDuty::Woodland),
@@ -235,6 +244,7 @@ impl ResidentAction {
                     Self::SowOwnField => {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
                     }
+                    Self::FishBuiltBoat => s.expansion.order_skiff(id),
                     Self::BuildBoat | Self::BuildBrewery => {
                         let kind = if self == Self::BuildBoat {
                             crate::expansion::workshops::Trade::Boat
@@ -600,7 +610,14 @@ fn pick_subject<'a>(
             if let Some(distance) = ray_box(
                 origin,
                 direction,
-                Vec3::new(p.x, crate::landscape::height(p) + half, p.y),
+                Vec3::new(
+                    p.x,
+                    s.expansion
+                        .skiff_floor(id, 0.)
+                        .unwrap_or_else(|| crate::landscape::height(p))
+                        + half,
+                    p.y,
+                ),
                 Vec3::new(0.35, half, 0.35),
             ) {
                 hits.push((Subject::Resident(id), distance));
@@ -918,8 +935,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 let fish = s.fishery.count(crate::fishing::FishLocation::Home(home_id));
                 let wood = s.count(LogLocation::Home(home_id));
                 details.push_str(&format!(
-                    "\n\nPantry: {grain} grain / {fish} salted fish\nFood eaten: {} | missed: {}\nFirewood: {wood} | burned: {}\n{}",
-                    home.food_used, home.missed_rations, home.hearth.burned,
+                    "\n\nPantry: {grain} grain / {fish} salted fish / {} fresh\nFood eaten: {} | missed: {}\nFirewood: {wood} | burned: {}\n{}",
+                    s.expansion.skiff_food(home_id), home.food_used, home.missed_rations, home.hearth.burned,
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
@@ -1502,6 +1519,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if s.expansion.pending_salting() == Some(id) {
         text.push_str("\nQueued: preserve one batch");
+    }
+    if let Some(status) = s.expansion.skiff_status(id) {
+        if !s.expansion.skiff_active(id) {
+            let _ = write!(text, "\n{status}");
+        }
     }
     if let Some(p) = s.people.get(id) {
         if let Some(deed) = p.deeds.last() {

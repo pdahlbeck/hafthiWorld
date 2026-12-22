@@ -499,6 +499,7 @@ fn timber_arm() -> (Quat, Quat) {
 
 fn sync(
     s: Res<crate::simulation::Settlement>,
+    clock: Res<crate::simulation::SimulationClock>,
     mut parts: Query<(&MemberVisual, &mut Transform, &mut Visibility)>,
 ) {
     for (part, mut tr, mut visible) in &mut parts {
@@ -510,9 +511,15 @@ fn sync(
                 };
                 *visible = Visibility::Inherited;
                 let p = pose.position;
-                *tr = Transform::from_xyz(p.x, crate::landscape::height(p), p.y)
-                    .with_rotation(Quat::from_rotation_y(pose.yaw))
-                    .with_scale(Vec3::splat(pose.scale));
+                *tr = Transform::from_xyz(
+                    p.x,
+                    s.expansion
+                        .skiff_floor(id, clock.0)
+                        .unwrap_or_else(|| crate::landscape::height(p)),
+                    p.y,
+                )
+                .with_rotation(Quat::from_rotation_y(pose.yaw))
+                .with_scale(Vec3::splat(pose.scale));
             }
             MemberVisual::SwaddledChild => {
                 if let Some(at) = carried_child(&s) {
@@ -576,7 +583,17 @@ fn sync(
                             }))
                             || crate::expansion::is_carrying(&s.expansion, id));
                     let cradling = id == HOME_TWO_PARTNER && arm && carried_child(&s).is_some();
-                    let pitch = if cradling {
+                    let pitch = if s.expansion.skiff_afloat(id) {
+                        if arm {
+                            if s.expansion.skiff_rowing(id) {
+                                -1.05 + (clock.0 as f32 * 5.2).sin() * 0.32
+                            } else {
+                                -0.88
+                            }
+                        } else {
+                            -1.25
+                        }
+                    } else if cradling {
                         -0.95
                     } else if hauling {
                         -0.75

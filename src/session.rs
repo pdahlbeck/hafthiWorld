@@ -103,6 +103,7 @@ impl Snapshot {
             || !crate::expansion::valid_supplies(s)
             || !s.expansion.valid_salter(s)
             || !s.expansion.valid_workshops(s)
+            || !s.expansion.valid_skiffs()
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1758,6 +1759,220 @@ mod tests {
                 result.encode().unwrap(),
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn built_boat_launches_for_a_different_adult_and_feeds_their_home() {
+        use crate::{
+            expansion::{Phase, workshops::Trade},
+            fishing::{CoastalTask as C, FishLocation as F},
+            simulation::Task,
+        };
+        let mut game = app();
+        let original = if let Ok(path) = std::env::var("SKIFF_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(362);
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            for _ in 0..22000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready().is_some_and(|slot| slot < 3) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if s.expansion.families.len() == 3
+                    && s.expansion.families[2].phase == Phase::Settled
+                    && s.stored() >= 4
+                {
+                    s.stop_woodland();
+                    break;
+                }
+            }
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                assert!(s.expansion.order_workshop(17, Trade::Boat));
+            }
+            for _ in 0..17000 {
+                game.update();
+                if game
+                    .world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .workshop_status(17)
+                    == Some("Boat complete on its trestles")
+                {
+                    break;
+                }
+            }
+            bytes(&mut game)
+        };
+        let old = Snapshot::decode(&original).unwrap();
+        assert_eq!(
+            old.settlement.expansion.workshop_status(17),
+            Some("Boat complete on its trestles")
+        );
+        assert!(
+            serde_json::to_value(&old.settlement.expansion)
+                .unwrap()
+                .get("skiffs")
+                .is_none()
+        );
+        let installed = old
+            .settlement
+            .count(crate::simulation::LogLocation::WorkshopBuilt(17));
+        let old_settlement = serde_json::to_value(&old.settlement).unwrap();
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(
+            serde_json::to_value(game.world().resource::<Settlement>()).unwrap(),
+            old_settlement
+        );
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            assert!(s.request_helper());
+            s.fishery.order_household_fishing();
+            assert!(!s.expansion.can_order_skiff(11));
+            // Inga, not the boatbuilder, uses the actual built hull.
+            assert!(s.expansion.order_skiff(10).contains("launch"));
+            assert!(s.expansion.order_skiff(9).contains("No free boat"));
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut simultaneous = None;
+        let mut aboard = None;
+        let mut caught_twice = false;
+        let mut delivered = None;
+        for _ in 0..26000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let j = serde_json::to_value(&s.expansion).unwrap();
+            let b = &j["skiffs"][0];
+            assert_eq!(b["builder"], 17);
+            assert_eq!(b["operator"], 10);
+            assert!(s.expansion.valid_skiffs(), "{b:?}");
+            let boat = s.expansion.skiff_afloat(10);
+            let mut workers = game.world_mut().query::<&Worker>();
+            if simultaneous.is_none()
+                && boat
+                && b["boat"][1].as_f64().unwrap() > 12.0
+                && workers.iter(game.world()).any(|w| {
+                    w.id == 2
+                        && w.position.y > 11.0
+                        && matches!(
+                            w.task,
+                            Task::Coastal(C::RowOut | C::FishingAfloat | C::RowBack)
+                        )
+                })
+            {
+                let payload = bytes(&mut game);
+                let snap = Snapshot::decode(&payload).unwrap();
+                snap.restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+                simultaneous = Some(payload);
+            }
+            if aboard.is_none() && b["catch"] == "Aboard" {
+                let payload = bytes(&mut game);
+                let snap = Snapshot::decode(&payload).unwrap();
+                snap.restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+                aboard = Some(payload);
+            }
+            if delivered.is_none() && b["catch"] == serde_json::json!({"Home":3}) {
+                assert_eq!(
+                    game.world()
+                        .resource::<Settlement>()
+                        .expansion
+                        .skiff_food(3),
+                    1
+                );
+                delivered = Some(bytes(&mut game));
+            }
+            if b["caught"].as_u64().unwrap() >= 2 {
+                caught_twice = true;
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                assert!(s.expansion.order_skiff(10).contains("paused"));
+                break;
+            }
+        }
+        assert!(
+            simultaneous.is_some() && caught_twice && aboard.is_some() && delivered.is_some(),
+            "two independent boats, repeated real meals"
+        );
+        // Pause must not strand the second fish. No third trip starts.
+        for _ in 0..10000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if !s.expansion.skiff_active(10) && s.expansion.skiff_food(3) == 0 {
+                break;
+            }
+        }
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        let j = serde_json::to_value(&snap.settlement.expansion).unwrap();
+        let b = &j["skiffs"][0];
+        assert_eq!(b["caught"], 2);
+        assert_eq!(b["eaten"], 2);
+        assert_eq!(b["leg"], "Idle");
+        assert_eq!(snap.settlement.fishery.fish, [F::RawStored; 4]);
+        assert_eq!(snap.settlement.fishery.fresh_pantry(), 1);
+        assert_eq!(
+            snap.settlement
+                .count(crate::simulation::LogLocation::WorkshopBuilt(17)),
+            installed
+        );
+        assert!(
+            crate::expansion::stores(&snap.settlement.expansion, 3)
+                .unwrap()
+                .fish_used
+                >= 2
+        );
+        assert!(
+            snap.settlement
+                .fishery
+                .fish
+                .iter()
+                .all(|f| !matches!(f, F::Home(3) | F::Eaten(3)))
+        );
+        // The original hull's lifetime catch cannot be duplicated by assigning
+        // a new adult after its named skipper has paused.
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            assert!(s.expansion.order_skiff(9).contains("available boat"));
+        }
+        let j = serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap();
+        assert_eq!(j["skiffs"].as_array().unwrap().len(), 1);
+        assert_eq!(j["skiffs"][0]["builder"], 17);
+        assert_eq!(j["skiffs"][0]["operator"], 9);
+        let mut bad: serde_json::Value = serde_json::to_value(&snap.settlement).unwrap();
+        let boat = bad["expansion"]["skiffs"][0].clone();
+        bad["expansion"]["skiffs"]
+            .as_array_mut()
+            .unwrap()
+            .push(boat);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_skiffs());
+        if let Ok(path) = std::env::var("SKIFF_FIXTURE_DIR") {
+            let folder = std::path::Path::new(&path);
+            std::fs::write(folder.join("old.json"), original).unwrap();
+            std::fs::write(folder.join("aboard.json"), aboard.unwrap()).unwrap();
+            std::fs::write(folder.join("two-afloat.json"), simultaneous.unwrap()).unwrap();
+            std::fs::write(folder.join("delivered.json"), delivered.unwrap()).unwrap();
+            std::fs::write(folder.join("final.json"), final_bytes).unwrap();
         }
     }
 
