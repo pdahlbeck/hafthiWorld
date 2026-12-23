@@ -955,3 +955,17 @@ The brewer automatically returns when at least two own local grain sacks and com
 
 ### More named woodland outings
 In a settled migrant household, select either adult and choose **Go hunting / pause** in the resident bar. This starts repeat outings for that person, regardless of specialty, with the original fictional time-and-catch model. The Hunting specialty shortens recovery between outings. They wait for winter to end, a free worker and space for their own catch. Other adults may go out concurrently to separate destinations. A successful outing creates one physical wrapped food bundle, which the named worker carries to their own pantry and the household eats on its usual ration clock; unsuccessful trips create nothing. Click the same action again or select another chore to stop future outings without dropping an underway load. The original Sven's one-outing menu and routine remain unchanged. No new animal species, realistic hunting method or combat mechanics are implied.
+
+### Named woodland work
+
+Select any settled migrant adult and choose **Cut timber / pause**. The first
+available named woodcutter travels to a reachable mature tree, visibly works
+at the trunk, then carries both actual cut logs to the shared stockpile one
+at a time. Woodcutting specialists cut faster. The separate tree reservation
+coexists with the original founder/helper's woodland order and respects the
+same timber-space and live-log limits; the second log is reserved for its
+cutter until delivery. More than one migrant may be queued, but one migrant
+woodland batch is active at a time. A standing order continues until no room
+or reachable trees remain. Pause or choose another chore to finish the
+current batch and return before changing work. Tree, actor, route and log
+identities persist across saves and both camera modes.

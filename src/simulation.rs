@@ -904,7 +904,7 @@ impl Worker {
     }
     fn choose_woodland_task(&mut self, settlement: &mut Settlement) -> bool {
         for (log, &location) in settlement.logs.iter().enumerate() {
-            if location != LogLocation::Ground {
+            if location != LogLocation::Ground || settlement.expansion.forester_claims(log) {
                 continue;
             }
             let route = if settlement.woodland_log(log) {

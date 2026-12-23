@@ -105,7 +105,12 @@ impl Settlement {
             .filter(|(i, t)| t.ordered && !t.felled && self.forestry.plots[*i].generation > 0)
             .count()
             * LOGS_PER_TREE
-            + self.forestry.woodland.target.map_or(0, |_| LOGS_PER_TREE);
+            + self.forestry.woodland.target.map_or(0, |_| LOGS_PER_TREE)
+            + self
+                .forestry
+                .woodland
+                .named_target
+                .map_or(0, |_| LOGS_PER_TREE);
         let live = self
             .logs
             .iter()
@@ -126,7 +131,8 @@ impl Settlement {
     }
     pub fn timber_space(&self) -> usize {
         let pending_plots = self.trees.iter().filter(|t| t.ordered && !t.felled).count();
-        let pending_woods = usize::from(self.forestry.woodland.target.is_some());
+        let pending_woods = usize::from(self.forestry.woodland.target.is_some())
+            + usize::from(self.forestry.woodland.named_target.is_some());
         // Carried building/fuel timber temporarily reserves its old place as well.
         let in_flow = self.count(LogLocation::Ground)
             + self.count(LogLocation::Carried)
@@ -174,6 +180,21 @@ impl Settlement {
                 self.forestry.slots.push(0);
             }
         }
+    }
+    pub(crate) fn fell_named_woodland(&mut self, tree: usize) -> Option<usize> {
+        let stand = &mut self.forestry.woodland;
+        if stand.named_target != Some(tree) {
+            return None;
+        }
+        stand.named_target = None;
+        stand.fell(tree - FIRST_TREE);
+        let first = self.logs.len();
+        for _ in 0..LOGS_PER_TREE {
+            self.logs.push(LogLocation::Ground);
+            self.forestry.origins.push(tree);
+            self.forestry.slots.push(0);
+        }
+        Some(first)
     }
     pub fn woodland_approach(&self, log: usize) -> Vec2 {
         crate::woodland::approach(self.forestry.origins[log] - FIRST_TREE)

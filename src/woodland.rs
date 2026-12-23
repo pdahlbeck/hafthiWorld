@@ -36,6 +36,8 @@ impl Order {
 pub struct Woodland {
     pub order: Order,
     pub target: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named_target: Option<usize>,
     /// Missing entries are full-grown. A new cut starts at zero.
     cuts: BTreeMap<usize, f64>,
     /// Spread one assignment across the woods even if its first trees regrow.
@@ -47,6 +49,7 @@ impl Woodland {
     pub fn is_default(&self) -> bool {
         self.order == Order::Off
             && self.target.is_none()
+            && self.named_target.is_none()
             && self.cuts.is_empty()
             && self.worked.is_empty()
     }
@@ -78,15 +81,39 @@ impl Woodland {
                 && !self.cuts.contains_key(&index)
                 && !self.worked.contains(&index)
                 && matches!(self.order, Order::Gather | Order::Off)
+        }) && self.named_target.is_none_or(|id| {
+            id.checked_sub(FIRST_TREE)
+                .is_some_and(|i| i < TREE_COUNT && !self.cuts.contains_key(&i))
+                && self.target != Some(id)
         }) && self.worked.iter().all(|&index| index < TREE_COUNT)
             && self.cuts.iter().all(|(&index, &growth)| {
                 index < TREE_COUNT && (0.0..GROW_SECONDS).contains(&growth)
             })
     }
 
+    pub fn named_candidates(&self, start: Vec2) -> Vec<usize> {
+        let mut ids: Vec<_> = (0..TREE_COUNT)
+            .filter(|i| {
+                !self.cuts.contains_key(i)
+                    && self.target != Some(FIRST_TREE + i)
+                    && self.named_target != Some(FIRST_TREE + i)
+            })
+            .collect();
+        ids.sort_by(|&a, &b| {
+            approach(a)
+                .distance_squared(start)
+                .total_cmp(&approach(b).distance_squared(start))
+                .then_with(|| a.cmp(&b))
+        });
+        ids.into_iter().map(|i| i + FIRST_TREE).collect()
+    }
     pub fn nearest(&self, start: Vec2) -> Option<(usize, Route)> {
         let mut candidates: Vec<_> = (0..TREE_COUNT)
-            .filter(|i| !self.cuts.contains_key(i) && !self.worked.contains(i))
+            .filter(|i| {
+                !self.cuts.contains_key(i)
+                    && !self.worked.contains(i)
+                    && self.named_target != Some(FIRST_TREE + i)
+            })
             .map(|i| (i, tree(i as u32).0))
             .collect();
         candidates.sort_by(|(ai, a), (bi, b)| {
@@ -208,6 +235,34 @@ fn bridge(p: Vec2, open: &impl Fn(Vec2) -> bool) -> Option<Cell> {
 mod tests {
     use super::*;
     use crate::simulation::{LogLocation, Settlement, TOTAL_LOGS, Task, Worker};
+
+    #[test]
+    fn named_and_original_reservations_cannot_claim_the_same_tree_or_space() {
+        let mut s = Settlement::default();
+        let tree = s.forestry.woodland.named_candidates(STOCKPILE)[0];
+        s.forestry.woodland.named_target = Some(tree);
+        assert!(s.forestry.woodland.valid());
+        assert_eq!(s.timber_space(), TIMBER_CAPACITY - 2);
+        s.toggle_woodland();
+        let mut worker = Worker::default();
+        worker.advance(0.25, &mut s);
+        assert!(s.forestry.woodland.target.is_some());
+        assert_ne!(s.forestry.woodland.target, Some(tree));
+        assert_eq!(s.timber_space(), TIMBER_CAPACITY - 4);
+        assert!(s.forestry.woodland.valid());
+        let original = s.forestry.woodland.target.unwrap();
+        assert!(
+            !s.forestry
+                .woodland
+                .named_candidates(STOCKPILE)
+                .contains(&original)
+        );
+        let first = s.fell_named_woodland(tree).unwrap();
+        assert_eq!(&s.logs[first..], &[LogLocation::Ground; 2]);
+        assert_eq!(s.timber_space(), TIMBER_CAPACITY - 4);
+        assert!(s.fell_named_woodland(tree).is_none());
+        assert!(s.forestry.woodland.valid());
+    }
 
     #[test]
     fn one_order_harvests_the_nearest_visible_trees_and_fills_real_slots() {

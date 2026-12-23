@@ -374,6 +374,7 @@ impl Expansion {
                 || self.salter_id() == Some(j.actor())
                 || self.skiff_active(j.actor())
                 || self.hunt_active(j.actor())
+                || self.forestry_active(j.actor())
                 || self.specialist_active(j.actor())
             {
                 continue;
