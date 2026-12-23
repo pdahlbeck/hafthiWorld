@@ -93,6 +93,19 @@ impl Household {
         hunt: Option<&mut crate::hunting::Hunt>,
         fresh: Option<&mut crate::fishing::FreshCatch>,
     ) {
+        self.advance_food_with_hunts(seconds, grain, fish, poultry, dairy, hunt, fresh, &mut []);
+    }
+    pub(crate) fn advance_food_with_hunts(
+        &mut self,
+        seconds: f64,
+        grain: &mut [GrainLocation],
+        fish: &mut [crate::fishing::FishLocation],
+        poultry: Option<&mut crate::poultry::Poultry>,
+        dairy: Option<&mut crate::dairy::Dairy>,
+        hunt: Option<&mut crate::hunting::Hunt>,
+        fresh: Option<&mut crate::fishing::FreshCatch>,
+        named: &mut [&mut crate::hunting::Hunt],
+    ) {
         if !seconds.is_finite() || seconds <= 0.0 {
             return;
         }
@@ -103,6 +116,7 @@ impl Household {
                 && !dairy.as_ref().is_some_and(|p| p.pantry() > 0)
                 && !hunt.as_ref().is_some_and(|h| h.pantry() > 0)
                 && !fresh.as_ref().is_some_and(|f| f.pantry() > 0)
+                && !named.iter().any(|h| h.pantry() > 0)
             {
                 return;
             }
@@ -137,6 +151,11 @@ impl Household {
         }
         if let Some(hunt) = hunt {
             let game = hunt.eat(due - used);
+            used += game;
+            self.game_used = self.game_used.saturating_add(game);
+        }
+        for h in named {
+            let game = h.eat(due - used);
             used += game;
             self.game_used = self.game_used.saturating_add(game);
         }
@@ -224,6 +243,39 @@ mod tests {
         livestock::{WOOL_UNITS, WoolLocation},
         simulation::{BUILD_COST, LogLocation, SimulationPlugin, TOTAL_LOGS, Task, Worker},
     };
+    #[test]
+    fn two_real_game_parcels_share_one_household_ration_clock() {
+        let mut a = crate::hunting::Hunt::default();
+        let mut b = crate::hunting::Hunt::default();
+        a.advance(200., true, true, |_| false);
+        b.advance(200., true, true, |_| false);
+        assert_eq!((a.pantry(), b.pantry()), (1, 1));
+        let mut home = Household::for_id(3);
+        home.advance_food_with_hunts(
+            RATION_SECONDS,
+            &mut [],
+            &mut [],
+            None,
+            None,
+            None,
+            None,
+            &mut [&mut a, &mut b],
+        );
+        assert_eq!((a.pantry(), b.pantry()), (0, 1));
+        assert_eq!((home.food_used, home.game_used, home.fish_used), (1, 1, 0));
+        home.advance_food_with_hunts(
+            RATION_SECONDS,
+            &mut [],
+            &mut [],
+            None,
+            None,
+            None,
+            None,
+            &mut [&mut a, &mut b],
+        );
+        assert_eq!((a.pantry(), b.pantry()), (0, 0));
+        assert_eq!((home.food_used, home.game_used, home.fish_used), (2, 2, 0));
+    }
     fn balance(s: &Settlement, w: &Worker) {
         assert_eq!(
             s.farm.count(GrainLocation::Carried),

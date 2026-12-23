@@ -366,6 +366,7 @@ impl Expansion {
             let (slot, offset) = member(id).unwrap();
             let f = &self.families[slot];
             if self.specialist_active(id)
+                || self.hunt_active(id)
                 || self.salter_id() == Some(id)
                 || (offset == 0 && !f.free_for_salting())
                 || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))
@@ -601,6 +602,7 @@ pub(super) fn eat_home(
     grain: &mut [crate::farming::GrainLocation],
     fish: &mut [FishLocation],
     skiffs: &mut [Skiff],
+    hunters: &mut [super::hunters::Hunter],
 ) {
     let mut physical = fish.to_vec();
     let mut ids = Vec::new();
@@ -610,7 +612,12 @@ pub(super) fn eat_home(
             physical.push(FishLocation::Home(home.id));
         }
     }
-    home.advance_food(dt, grain, &mut physical);
+    let mut game: Vec<_> = hunters
+        .iter_mut()
+        .filter(|h| h.household() == home.id)
+        .map(|h| &mut h.hunt)
+        .collect();
+    home.advance_food_with_hunts(dt, grain, &mut physical, None, None, None, None, &mut game);
     let shared = fish.len();
     fish.copy_from_slice(&physical[..shared]);
     for (index, i) in ids.into_iter().enumerate() {

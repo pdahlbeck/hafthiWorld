@@ -1,5 +1,6 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
 pub(crate) mod fields;
+mod hunters;
 pub(crate) mod salting;
 mod skiffs;
 mod skills;
@@ -146,6 +147,8 @@ pub struct Expansion {
     workshops: Vec<workshops::Workshop>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     skiffs: Vec<skiffs::Skiff>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hunters: Vec<hunters::Hunter>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -294,7 +297,8 @@ impl Expansion {
             .field
             .as_ref()
             .map_or(0, |field| field.food(id_for(slot)))
-            + self.skiff_food(id_for(slot));
+            + self.skiff_food(id_for(slot))
+            + self.hunt_food(id_for(slot));
         let field_work = family
             .field
             .as_ref()
@@ -387,9 +391,12 @@ impl Expansion {
         }
         self.claim_workshops(s);
         self.claim_skiffs();
+        self.claim_hunts(s, seconds);
         let active: Vec<u32> = self
             .residents()
-            .filter(|&id| self.specialist_active(id) || self.skiff_active(id))
+            .filter(|&id| {
+                self.specialist_active(id) || self.skiff_active(id) || self.hunt_active(id)
+            })
             .collect();
         let workshop_sites = self.workshops.clone();
         let blocked: [bool; SITES.len()] = std::array::from_fn(|slot| {
@@ -417,6 +424,7 @@ impl Expansion {
                     && !active.contains(&self.member_ids(*slot)[0])
                     && crate::homestead::delivered_food(s, id_for(*slot))
                         + self.skiff_food(id_for(*slot))
+                        + self.hunt_food(id_for(*slot))
                         == 0
                     && f.field
                         .as_ref()
@@ -429,8 +437,8 @@ impl Expansion {
                 )
             })
             .map(|(slot, _)| slot);
-        let skiff_food: Vec<_> = (0..self.families.len())
-            .map(|slot| self.skiff_food(id_for(slot)))
+        let external_food: Vec<_> = (0..self.families.len())
+            .map(|slot| self.skiff_food(id_for(slot)) + self.hunt_food(id_for(slot)))
             .collect();
         let mut left = None;
         let salter = self.salter_id();
@@ -511,8 +519,8 @@ impl Expansion {
                     if f.field.is_none() && s.household_routine && s.calendar.can_sow() {
                         f.field = Some(Default::default());
                     }
-                    let own_food =
-                        f.field.as_ref().map_or(0, |field| field.food(home_id)) + skiff_food[slot];
+                    let own_food = f.field.as_ref().map_or(0, |field| field.food(home_id))
+                        + external_food[slot];
                     let field_on_job = if let Some(mut field) = f.field.take() {
                         let working = supplies.idle()
                             && (field.activity().is_some()
@@ -549,6 +557,7 @@ impl Expansion {
         self.advance_salter(s, seconds);
         self.advance_workshops(s, seconds);
         self.advance_skiffs(s, seconds);
+        self.advance_hunts(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -861,6 +870,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.hunt_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.skiff_pose(id) {
         return Some(pose);

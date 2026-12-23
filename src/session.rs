@@ -104,6 +104,7 @@ impl Snapshot {
             || !s.expansion.valid_salter(s)
             || !s.expansion.valid_workshops(s)
             || !s.expansion.valid_skiffs()
+            || !s.expansion.valid_hunts()
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1759,6 +1760,271 @@ mod tests {
                 result.encode().unwrap(),
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn old_village_orders_two_named_hunters_and_keeps_real_catches_across_views() {
+        use crate::{
+            expansion::{Phase, Skill},
+            inspection::activate_resident_chore,
+            people::DeedKind,
+        };
+        let mut game = App::new();
+        game.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins((
+                SimulationPlugin,
+                crate::orders::OrdersPlugin,
+                crate::inspection::InspectionPlugin,
+            ));
+        game.world_mut().spawn((Window::default(), PrimaryWindow));
+        game.update();
+        let original = if let Ok(path) = std::env::var("NAMED_HUNT_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(5);
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            let mut ready = false;
+            for _ in 0..22000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready().is_some_and(|slot| slot < 3) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if s.expansion.families.len() == 3
+                    && s.expansion.families[2].phase == Phase::Settled
+                    && s.stored() >= 4
+                {
+                    s.stop_woodland();
+                    s.household_routine = false;
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(ready);
+            bytes(&mut game)
+        };
+        let old = Snapshot::decode(&original).unwrap();
+        assert_eq!(old.settlement.expansion.skill_of(9), Some(Skill::Brewing));
+        assert_eq!(old.settlement.expansion.skill_of(12), Some(Skill::Hunting));
+        assert!(!old.settlement.household_routine);
+        assert!(
+            serde_json::to_value(&old.settlement.expansion)
+                .unwrap()
+                .get("hunters")
+                .is_none()
+        );
+        let food_before = old.settlement.fishery.fish;
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), original);
+        assert!(!activate_resident_chore(
+            &mut game,
+            11,
+            "Go hunting / pause"
+        ));
+        assert!(activate_resident_chore(&mut game, 9, "Go hunting / pause"));
+        assert!(activate_resident_chore(&mut game, 12, "Go hunting / pause"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carrying = None;
+        let mut both_out = None;
+        let mut delivered = [false; 2];
+        let mut switched = false;
+        let mut paused = false;
+        for _ in 0..26000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(
+                s.expansion.valid_hunts(),
+                "{:?}",
+                serde_json::to_value(&s.expansion).unwrap()["hunters"]
+            );
+            let j = serde_json::to_value(&s.expansion).unwrap()["hunters"].clone();
+            let a = &j[0]["hunt"];
+            let b = &j[1]["hunt"];
+            assert_eq!(j[0]["id"], 9);
+            assert_eq!(j[1]["id"], 12);
+            if both_out.is_none() && s.expansion.hunt_active(9) && s.expansion.hunt_active(12) {
+                assert_ne!(j[0]["site"], j[1]["site"]);
+                both_out = Some(bytes(&mut game));
+            }
+            if carrying.is_none()
+                && a["catch"].get("Carried").is_some()
+                && b["catch"].get("Carried").is_some()
+            {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                carrying = Some(payload);
+                // A new job stops future hunting, but precisely the current
+                // physical parcel must finish going home first.
+                assert!(activate_resident_chore(&mut game, 9, "Bring firewood"));
+                assert!(activate_resident_chore(&mut game, 12, "Go hunting / pause"));
+                let after = serde_json::to_value(&game.world().resource::<Settlement>().expansion)
+                    .unwrap()["hunters"]
+                    .clone();
+                assert_eq!(after[0]["hunt"]["catch"], a["catch"]);
+                assert_eq!(after[1]["hunt"]["catch"], b["catch"]);
+                assert_eq!(after[0]["ordered"], false);
+                assert_eq!(after[1]["ordered"], false);
+                switched = true;
+                paused = true;
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            delivered[0] |= a["catch"].get("Pantry").is_some();
+            delivered[1] |= b["catch"].get("Pantry").is_some();
+            let s = game.world().resource::<Settlement>();
+            if switched
+                && paused
+                && !s.expansion.hunt_active(9)
+                && !s.expansion.hunt_active(12)
+                && [3, 4].into_iter().all(|home| {
+                    crate::expansion::stores(&s.expansion, home).is_some_and(|h| h.game_used == 1)
+                })
+            {
+                break;
+            }
+        }
+        assert!(
+            both_out.is_some()
+                && carrying.is_some()
+                && delivered == [true, true]
+                && switched
+                && paused,
+            "two distinct deliveries"
+        );
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        let s = &snap.settlement;
+        for (i, id) in [9, 12].into_iter().enumerate() {
+            let home = i as u32 + 3;
+            assert_eq!(
+                crate::expansion::stores(&s.expansion, home)
+                    .unwrap()
+                    .game_used,
+                1
+            );
+            assert_eq!(s.expansion.hunt_food(home), 0);
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::BroughtGameHome)
+                    .count(),
+                1
+            );
+        }
+        let j = serde_json::to_value(&s.expansion).unwrap()["hunters"].clone();
+        assert!(
+            j.as_array()
+                .unwrap()
+                .iter()
+                .all(|h| h["hunt"]["attempts"] == 1
+                    && h["hunt"]["delivered"] == 1
+                    && h["hunt"]["phase"] == "AtHome"
+                    && h["ordered"] == false)
+        );
+        // Named game is not fish, even if the old original fishery is working.
+        assert_eq!(s.fishery.fish, food_before);
+        assert_eq!(s.expansion.skill_of(9), Some(Skill::Brewing));
+        assert_eq!(s.expansion.skill_of(12), Some(Skill::Hunting));
+        let mut bad = serde_json::to_value(s).unwrap();
+        bad["expansion"]["hunters"][1]["id"] = serde_json::json!(9);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_hunts());
+        // A standing order resumes on its own after rest and a meal. The
+        // next fictional attempt fails and must create no new parcel/deed;
+        // the next success is delivered once, without an extra order.
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 12, "Go hunting / pause"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut saw_empty_return = false;
+        let mut stopped_second = false;
+        for _ in 0..26000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let j = serde_json::to_value(&s.expansion).unwrap()["hunters"][1].clone();
+            let h = &j["hunt"];
+            assert!(s.expansion.valid_hunts());
+            if h["attempts"] == 2 && h["phase"] == "Returning" {
+                assert_eq!(h["catch"], "None");
+                assert_eq!(h["delivered"], 1);
+                saw_empty_return = true;
+            }
+            if !stopped_second && h["attempts"] == 3 && h["catch"].get("Carried").is_some() {
+                game.world_mut().resource_mut::<Session>().paused = true;
+                assert!(activate_resident_chore(&mut game, 12, "Go hunting / pause"));
+                game.world_mut().resource_mut::<Session>().paused = false;
+                stopped_second = true;
+            }
+            let s = game.world().resource::<Settlement>();
+            if stopped_second
+                && !s.expansion.hunt_active(12)
+                && crate::expansion::stores(&s.expansion, 4).unwrap().game_used == 2
+            {
+                break;
+            }
+        }
+        let repeated = bytes(&mut game);
+        let snap = Snapshot::decode(&repeated).unwrap();
+        let h =
+            serde_json::to_value(&snap.settlement.expansion).unwrap()["hunters"][1]["hunt"].clone();
+        assert!(saw_empty_return && stopped_second);
+        assert_eq!(h["attempts"], 3);
+        assert_eq!(h["delivered"], 2);
+        assert_eq!(
+            snap.settlement
+                .people
+                .get(12)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BroughtGameHome)
+                .count(),
+            2
+        );
+        assert_eq!(
+            crate::expansion::stores(&snap.settlement.expansion, 4)
+                .unwrap()
+                .game_used,
+            2
+        );
+        if let Ok(path) = std::env::var("NAMED_HUNT_FIXTURE_DIR") {
+            let folder = std::path::Path::new(&path);
+            for (file, payload) in [
+                ("old.json", original),
+                ("queued.json", queued),
+                ("both-out.json", both_out.unwrap()),
+                ("carrying.json", carrying.unwrap()),
+                ("final.json", final_bytes),
+                ("repeated.json", repeated),
+            ] {
+                std::fs::write(folder.join(file), payload).unwrap();
+            }
         }
     }
 

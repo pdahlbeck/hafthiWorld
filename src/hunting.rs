@@ -148,10 +148,66 @@ impl Hunt {
 
     pub fn advance(
         &mut self,
-        mut seconds: f64,
+        seconds: f64,
         routine: bool,
         in_season: bool,
         blocked: impl Fn(Vec2) -> bool,
+    ) {
+        self.advance_at(seconds, routine, in_season, HOME, SHELF, &blocked);
+    }
+
+    pub(crate) fn for_resident(at: Vec2) -> Self {
+        Self {
+            position: at,
+            wait: 0.,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn ready(&mut self, dt: f64) -> bool {
+        if self.phase != Phase::AtHome {
+            return false;
+        }
+        self.wait = (self.wait - dt).max(0.);
+        self.wait == 0. && self.catch == Catch::None
+    }
+
+    pub(crate) fn defer_named(&mut self) {
+        self.wait = REST;
+    }
+
+    pub(crate) fn start_named(
+        &mut self,
+        at: Vec2,
+        site: Vec2,
+        blocked: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        if self.phase != Phase::AtHome || self.catch != Catch::None || self.wait != 0. {
+            return false;
+        }
+        self.position = at;
+        self.begin_walk(site, Phase::Outbound, blocked)
+    }
+
+    pub(crate) fn advance_named(
+        &mut self,
+        seconds: f64,
+        home: Vec2,
+        pantry: Vec2,
+        blocked: &impl Fn(Vec2) -> bool,
+    ) {
+        // A named job is claimed by the expansion scheduler, not here.
+        self.advance_at(seconds, false, false, home, pantry, blocked);
+    }
+
+    fn advance_at(
+        &mut self,
+        mut seconds: f64,
+        routine: bool,
+        in_season: bool,
+        home: Vec2,
+        shelf: Vec2,
+        blocked: &impl Fn(Vec2) -> bool,
     ) {
         if seconds <= 0.0 || !seconds.is_finite() {
             return;
@@ -170,7 +226,7 @@ impl Hunt {
                     }
                     // Select a reachable fictional activity destination; hold off otherwise.
                     self.site = self.attempts as usize % SITES.len();
-                    if !self.begin_walk(SITES[self.site], Phase::Outbound, &blocked) {
+                    if !self.begin_walk(SITES[self.site], Phase::Outbound, blocked) {
                         self.wait = REST;
                         break;
                     }
@@ -198,8 +254,8 @@ impl Hunt {
                 }
                 Phase::Looking => {
                     let found = self.attempts % 3 != 1 && self.caught < u64::MAX;
-                    let dest = if found { SHELF } else { HOME };
-                    if !self.begin_walk(dest, Phase::Returning, &blocked) {
+                    let dest = if found { shelf } else { home };
+                    if !self.begin_walk(dest, Phase::Returning, blocked) {
                         self.wait = SEARCH;
                         break;
                     }
@@ -210,7 +266,7 @@ impl Hunt {
                     }
                 }
                 Phase::PuttingAway => {
-                    if !self.begin_walk(HOME, Phase::BackToYard, &blocked) {
+                    if !self.begin_walk(home, Phase::BackToYard, blocked) {
                         self.wait = 1.35;
                         break;
                     }
