@@ -75,7 +75,7 @@ pub(super) struct Workshop {
     grain: Option<(usize, u64)>,
 }
 impl Workshop {
-    fn actor(&self) -> u32 {
+    pub(super) fn actor(&self) -> u32 {
         self.id.checked_sub(BASIC_BOAT_BASE).unwrap_or(self.id)
     }
     fn build_time(&self) -> f64 {
@@ -136,7 +136,7 @@ impl Workshop {
         self.wood > 0
     }
 }
-fn spare_timber(s: &Settlement) -> bool {
+pub(super) fn spare_timber(s: &Settlement) -> bool {
     s.stored() > s.timber_build_need() + s.timber_winter_need()
 }
 fn local_grain(e: &Expansion, id: u32) -> Option<(usize, u64)> {
@@ -151,7 +151,7 @@ fn local_grain(e: &Expansion, id: u32) -> Option<(usize, u64)> {
     Some((i, f.farm.harvests))
 }
 
-fn site_clear(e: &Expansion, site: Vec2) -> bool {
+pub(super) fn site_clear(e: &Expansion, site: Vec2) -> bool {
     // All future family plots and fields retain their room. Keep the two
     // existing landings, shared store, paths and other workshop sites clear.
     !super::SITES
@@ -170,6 +170,9 @@ fn site_clear(e: &Expansion, site: Vec2) -> bool {
         .iter()
         .any(|q| q.distance(site) < 3.0)
         && !e.workshops.iter().any(|j| j.site.distance(site) < 4.0)
+        && e.smithy
+            .as_ref()
+            .is_none_or(|j| j.site.distance(site) >= 4.)
         && (-2..=2).all(|x| {
             (-3..=3).all(|z| {
                 let p = site + Vec2::new(x as f32 * 0.55, z as f32 * 0.55);
@@ -274,7 +277,7 @@ impl Expansion {
             })
     }
     pub(crate) fn specialist_active(&self, id: u32) -> bool {
-        self.workshops.iter().any(|j| j.actor() == id && j.active())
+        self.smithy_active(id) || self.workshops.iter().any(|j| j.actor() == id && j.active())
     }
     pub(super) fn workshop_pose(&self, id: u32) -> Option<Pose> {
         let j = self
@@ -295,15 +298,19 @@ impl Expansion {
         })
     }
     pub(crate) fn workshop_elapsed(&self, id: u32) -> Option<f32> {
-        self.workshops
-            .iter()
-            .find(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
-            .map(|j| j.elapsed as f32)
+        self.smithy_motion(id).or_else(|| {
+            self.workshops
+                .iter()
+                .find(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+                .map(|j| j.elapsed as f32)
+        })
     }
     pub(crate) fn workshop_motion(&self, id: u32) -> bool {
-        self.workshops
-            .iter()
-            .any(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+        self.smithy_motion(id).is_some()
+            || self
+                .workshops
+                .iter()
+                .any(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
     }
     pub(super) fn workshop_cargo(&self) -> impl Iterator<Item = super::Cargo> + '_ {
         self.workshops
@@ -550,7 +557,10 @@ impl Expansion {
                             f.supplies.as_ref().is_none_or(|p| !p.partner_away())
                         }))
         }) && s.logs.iter().all(|l| match *l {
-            L::WorkshopBuilt(id) => self.workshops.iter().any(|j| j.id == id),
+            L::WorkshopBuilt(id) => {
+                (id == super::smithy::KEY && self.smithy.is_some())
+                    || self.workshops.iter().any(|j| j.id == id)
+            }
             _ => true,
         }) && self.families.iter().enumerate().all(|(slot, f)| {
             f.field.as_ref().is_none_or(|field| {

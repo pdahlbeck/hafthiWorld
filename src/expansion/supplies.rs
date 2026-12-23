@@ -507,6 +507,7 @@ pub(crate) fn cargo(expansion: &Expansion) -> impl Iterator<Item = Cargo> + '_ {
         .filter_map(|f| f.supplies.as_ref()?.cargo())
         .chain(expansion.workshop_cargo())
         .chain(expansion.forester_cargo())
+        .chain(expansion.smithy_cargo())
 }
 
 pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {
@@ -592,7 +593,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.hunt_carrying(id)
+    expansion.smithy_carrying(id)
+        || expansion.hunt_carrying(id)
         || expansion.skiff_carrying(id)
         || expansion.workshop_carrying(id)
         || super::member(id).is_some_and(|(slot, offset)| {

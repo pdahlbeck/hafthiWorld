@@ -969,3 +969,23 @@ woodland batch is active at a time. A standing order continues until no room
 or reachable trees remain. Pause or choose another chore to finish the
 current batch and return before changing work. Tree, actor, route and log
 identities persist across saves and both camera modes.
+
+### One shared smithy
+
+When the third farmstead is completed and inhabited, select a settled adult
+in the newer households and choose **Build shared smithy**. One shared
+workplace is allowed; the builder brings two spare physical logs, assembles
+the visible shelter and returns home. Then select either the builder or
+another settled migrant adult and choose **Work shared smithy**. The first
+abstract metal import is exchanged at the shore booth for one actual spare
+timber unit. It has a separate material ledger and does not use or replace
+any of the old four wool payments, two salt offers or fish. The named worker
+carries that imported parcel to the smithy, completes a timed fictional job
+and carries one physical tool tray to the shared store. Iron smithing
+specialists complete the work faster; the random roll is not an access gate.
+Children and visiting families cannot take these adult jobs. The first tray
+is stored for future use; further production and tool consumption are later
+stages. This original workshop is inspired by the documented, slightly
+later [Klints workshop](https://www.gotland-fieldschool.com/fieldschool/excavation2027/)'s compact shelter and working surface, not an exact
+reconstruction or a real-world metalworking process; the trade price and
+work times are game abstractions.
