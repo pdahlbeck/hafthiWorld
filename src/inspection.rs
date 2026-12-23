@@ -39,6 +39,7 @@ enum ResidentAction {
     MilkCow,
     Hunt,
     HuntLocal,
+    WoodlandLocal,
     PreserveFish,
     SowOwnField,
     ReapOwnField,
@@ -48,7 +49,7 @@ enum ResidentAction {
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 20] = [
+    const ALL: [Self; 21] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -62,6 +63,7 @@ impl ResidentAction {
         Self::MilkCow,
         Self::Hunt,
         Self::HuntLocal,
+        Self::WoodlandLocal,
         Self::PreserveFish,
         Self::SowOwnField,
         Self::ReapOwnField,
@@ -85,6 +87,7 @@ impl ResidentAction {
             Self::MilkCow => "Milk a cow",
             Self::Hunt => "Go hunting",
             Self::HuntLocal => "Go hunting / pause",
+            Self::WoodlandLocal => "Cut timber / pause",
             Self::PreserveFish => "Preserve one batch",
             Self::SowOwnField => "Sow own field",
             Self::ReapOwnField => "Harvest own field",
@@ -104,6 +107,9 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::WoodlandLocal {
+            return s.expansion.can_order_forestry(id);
         }
         if self == Self::HuntLocal {
             return s.expansion.can_order_hunt(id);
@@ -156,6 +162,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if self != Self::WoodlandLocal {
+            s.expansion.pause_forestry(id);
         }
         if self != Self::HuntLocal {
             s.expansion.pause_hunt(id);
@@ -238,6 +247,7 @@ impl ResidentAction {
                     }
                     Self::MilkCow => "Eilikn already has a milking trip queued.",
                     Self::HuntLocal => s.expansion.order_hunt(id),
+                    Self::WoodlandLocal => s.expansion.order_forestry(id),
                     Self::Hunt if s.hunt.as_mut().is_some_and(|h| h.order_trip()) => {
                         "Hunt queued for Sven; waits for hunting season and an empty game shelf."
                     }
@@ -1535,6 +1545,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         .hunt_status(id, s.calendar.season() == crate::calendar::Season::Winter)
     {
         if !s.expansion.hunt_active(id) {
+            let _ = write!(text, "\n{status}");
+        }
+    }
+    if let Some(status) = s.expansion.forestry_status(id) {
+        if !s.expansion.forestry_active(id) {
             let _ = write!(text, "\n{status}");
         }
     }

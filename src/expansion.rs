@@ -1,5 +1,6 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
 pub(crate) mod fields;
+mod foresters;
 mod hunters;
 pub(crate) mod salting;
 mod skiffs;
@@ -149,6 +150,8 @@ pub struct Expansion {
     skiffs: Vec<skiffs::Skiff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hunters: Vec<hunters::Hunter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    foresters: Vec<foresters::Forester>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -392,10 +395,14 @@ impl Expansion {
         self.claim_workshops(s);
         self.claim_skiffs();
         self.claim_hunts(s, seconds);
+        self.claim_foresters(s);
         let active: Vec<u32> = self
             .residents()
             .filter(|&id| {
-                self.specialist_active(id) || self.skiff_active(id) || self.hunt_active(id)
+                self.specialist_active(id)
+                    || self.skiff_active(id)
+                    || self.hunt_active(id)
+                    || self.forestry_active(id)
             })
             .collect();
         let workshop_sites = self.workshops.clone();
@@ -558,6 +565,7 @@ impl Expansion {
         self.advance_workshops(s, seconds);
         self.advance_skiffs(s, seconds);
         self.advance_hunts(s, seconds);
+        self.advance_foresters(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -809,6 +817,7 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 
 pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
     expansion.workshop_carries_log(id)
+        || expansion.forester_carries_log(id)
         || member(id).is_some_and(|(slot, offset)| {
             expansion.member_ids(slot)[offset] == id
                 && expansion.families.get(slot).is_some_and(|f| {
@@ -824,6 +833,9 @@ pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
 const PARTNER_SCALE: f32 = 0.72;
 
 pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32, f32)> {
+    if let Some(pose) = expansion.forester_carrier(log) {
+        return Some(pose);
+    }
     if let Some(pose) = expansion.workshop_timber_carrier(log) {
         return Some(pose);
     }
@@ -870,6 +882,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.forester_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.hunt_pose(id) {
         return Some(pose);

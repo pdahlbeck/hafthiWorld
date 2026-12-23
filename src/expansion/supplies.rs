@@ -506,6 +506,7 @@ pub(crate) fn cargo(expansion: &Expansion) -> impl Iterator<Item = Cargo> + '_ {
         .iter()
         .filter_map(|f| f.supplies.as_ref()?.cargo())
         .chain(expansion.workshop_cargo())
+        .chain(expansion.forester_cargo())
 }
 
 pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {

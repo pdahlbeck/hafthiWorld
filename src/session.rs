@@ -105,6 +105,7 @@ impl Snapshot {
             || !s.expansion.valid_workshops(s)
             || !s.expansion.valid_skiffs()
             || !s.expansion.valid_hunts()
+            || !s.expansion.valid_foresters(s)
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1760,6 +1761,200 @@ mod tests {
                 result.encode().unwrap(),
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn old_village_names_woodcutter_and_finishes_cut_timber_before_switch() {
+        use crate::{
+            expansion::Phase, inspection::activate_resident_chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let mut game = App::new();
+        game.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins((
+                SimulationPlugin,
+                crate::orders::OrdersPlugin,
+                crate::inspection::InspectionPlugin,
+            ));
+        game.world_mut().spawn((Window::default(), PrimaryWindow));
+        game.update();
+        let original = if let Ok(path) = std::env::var("NAMED_FORESTRY_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(5);
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            let mut ready = false;
+            for _ in 0..22000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready().is_some_and(|slot| slot < 3) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 6 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if s.expansion.families.len() == 3
+                    && s.expansion.families[2].phase == Phase::Settled
+                    && s.stored() >= 4
+                {
+                    s.stop_woodland();
+                    s.household_routine = false;
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(ready);
+            bytes(&mut game)
+        };
+        let old = Snapshot::decode(&original).unwrap();
+        assert!(!old.settlement.household_routine);
+        assert!(
+            serde_json::to_value(&old.settlement.expansion)
+                .unwrap()
+                .get("foresters")
+                .is_none()
+        );
+        let before = old.settlement.logs.len();
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), original);
+        assert!(!activate_resident_chore(
+            &mut game,
+            11,
+            "Cut timber / pause"
+        ));
+        assert!(activate_resident_chore(&mut game, 10, "Cut timber / pause"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut tree = None;
+        let mut first = None;
+        let mut carrying = None;
+        let mut felling = None;
+        for _ in 0..30000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(
+                s.expansion.valid_foresters(s),
+                "{:?}",
+                serde_json::to_value(&s.expansion).unwrap()["foresters"]
+            );
+            assert!(s.stored() <= crate::woodland::TIMBER_CAPACITY);
+            if let Some(target) = s.forestry.woodland.named_target {
+                tree = Some(target);
+                assert_ne!(s.forestry.woodland.target, Some(target));
+            }
+            if felling.is_none() && s.expansion.forestry_felling(10) {
+                felling = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let j = serde_json::to_value(&s.expansion).unwrap()["foresters"][0].clone();
+            if carrying.is_none() && j["trip"]["leg"] == "First" {
+                let log = j["trip"]["first"].as_u64().unwrap() as usize;
+                assert!(log >= before);
+                assert_eq!(s.forestry.origins[log], tree.unwrap());
+                assert_eq!(s.logs[log], L::Carried);
+                assert_eq!(s.logs[log + 1], L::Ground);
+                assert!(s.expansion.forester_claims(log + 1));
+                first = Some(log);
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                carrying = Some(payload);
+                assert!(activate_resident_chore(&mut game, 10, "Bring firewood"));
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            let s = game.world().resource::<Settlement>();
+            if carrying.is_some() && !s.expansion.forestry_active(10) {
+                break;
+            }
+        }
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        let s = &snap.settlement;
+        let first = first.expect("named resident cut real timber");
+        assert!(felling.is_some() && carrying.is_some());
+        assert_eq!(&s.logs[first..first + 2], &[L::Stored, L::Stored]);
+        assert_eq!(&s.forestry.origins[first..first + 2], &[tree.unwrap(); 2]);
+        assert_eq!(
+            s.people
+                .get(10)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::GatheredTimber)
+                .count(),
+            1
+        );
+        assert!(!s.expansion.forestry_active(10));
+        assert!(s.forestry.woodland.named_target.is_none());
+        // Now a different adult repeats the work without a new order every tree.
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 12, "Cut timber / pause"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..40000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_foresters(s));
+            assert!(s.stored() <= crate::woodland::TIMBER_CAPACITY);
+            if s.expansion
+                .forestry_status(12)
+                .is_some_and(|t| t.contains("no space"))
+                && !s.expansion.forestry_active(12)
+            {
+                break;
+            }
+        }
+        let repeated = bytes(&mut game);
+        let snap = Snapshot::decode(&repeated).unwrap();
+        let s = &snap.settlement;
+        assert!(
+            s.people
+                .get(12)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::GatheredTimber)
+                .count()
+                >= 2
+        );
+        assert!(!s.expansion.forestry_active(12));
+        assert!(
+            s.expansion
+                .forestry_status(12)
+                .unwrap()
+                .contains("no space")
+        );
+        assert!(s.timber_space() < crate::simulation::LOGS_PER_TREE || !s.harvest_room());
+        if let Ok(path) = std::env::var("NAMED_FORESTRY_FIXTURE_DIR") {
+            for (file, payload) in [
+                ("old.json", original),
+                ("queued.json", queued),
+                ("felling.json", felling.unwrap()),
+                ("carrying.json", carrying.unwrap()),
+                ("final.json", final_bytes),
+                ("repeated.json", repeated),
+            ] {
+                std::fs::write(std::path::Path::new(&path).join(file), payload).unwrap();
+            }
         }
     }
 

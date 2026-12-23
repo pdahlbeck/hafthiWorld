@@ -144,6 +144,7 @@ impl Expansion {
             let f = &self.families[slot];
             if self.specialist_active(id)
                 || self.skiff_active(id)
+                || self.forestry_active(id)
                 || self.salter_id() == Some(id)
                 || (offset == 0 && !f.free_for_salting())
                 || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))

@@ -225,6 +225,7 @@ struct Scene<'w, 's> {
     players: Query<'w, 's, &'static mut AnimationPlayer>,
     skins: Query<'w, 's, Entity, With<bevy::mesh::skinning::SkinnedMesh>>,
     axes: Query<'w, 's, Entity, With<AxeVisual>>,
+    yard_tools: Query<'w, 's, (Entity, &'static crate::settlers::WoodlandTool)>,
 }
 type ReadyRoots<'w, 's> =
     Query<'w, 's, (Entity, &'static ChildOf), (With<ModelReady>, Without<Activated>)>;
@@ -301,6 +302,15 @@ fn activate_models(
                     .insert((ChildOf(*grip), Transform::default()));
             }
         }
+        if let (Some(id), Some(grip)) = (yard, names.get("AxeGrip")) {
+            for (tool, marker) in &scene.yard_tools {
+                if marker.0 == id {
+                    commands
+                        .entity(tool)
+                        .insert((ChildOf(*grip), Transform::default()));
+                }
+            }
+        }
         commands.entity(actor).remove::<Mesh3d>();
         if let Ok(old) = scene.children.get(actor) {
             for child in old.iter().filter(|e| *e != root) {
@@ -368,6 +378,8 @@ fn drive_graph(
         {
             let clip = if pose.stride.abs() > 0.0001 {
                 Clip::Walk
+            } else if settlement.expansion.forestry_felling(id) {
+                Clip::Work
             } else if settlement.expansion.salting_motion(id).is_some()
                 || settlement.expansion.workshop_motion(id)
             {

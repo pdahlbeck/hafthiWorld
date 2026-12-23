@@ -162,10 +162,14 @@ impl Plugin for SettlerPlugin {
     }
 }
 #[derive(Component)]
+pub(crate) struct WoodlandTool(pub u32);
+
+#[derive(Component)]
 enum MemberVisual {
     Body(u32),
     Limb { id: u32, side: f32, arm: bool },
     Forearm(u32),
+    WoodlandTool(u32),
     CatchBundle,
     NamedCatch(usize, usize),
     GameShelf,
@@ -237,6 +241,8 @@ fn setup(
     let dark = materials.add(Color::srgb(0.17, 0.135, 0.105));
     let eyes = materials.add(Color::srgb(0.11, 0.067, 0.048));
     let linen = materials.add(Color::srgb(0.64, 0.58, 0.45));
+    let tool_wood = materials.add(Color::srgb(0.39, 0.24, 0.12));
+    let tool_iron = materials.add(Color::srgb(0.32, 0.32, 0.31));
     let tunic = meshes.add(crate::art::tunic());
     let weave = server.load("embedded://hafthi_world/materials/wool-color.png");
     let cloth = [
@@ -397,6 +403,27 @@ fn setup(
                                     Transform::from_xyz(0., -0.23, 0.)
                                         .with_scale(Vec3::new(0.041, 0.065, 0.040)),
                                 ));
+                                if crate::expansion::member(id).is_some_and(|(_, role)| role < 2) {
+                                    c.spawn((
+                                        WoodlandTool(id),
+                                        MemberVisual::WoodlandTool(id),
+                                        Transform::from_xyz(0., -0.23, 0.03),
+                                        Visibility::Hidden,
+                                    ))
+                                    .with_children(|tool| {
+                                        tool.spawn((
+                                            Mesh3d(cube.clone()),
+                                            MeshMaterial3d(tool_wood.clone()),
+                                            Transform::from_scale(Vec3::new(0.035, 0.45, 0.035)),
+                                        ));
+                                        tool.spawn((
+                                            Mesh3d(cube.clone()),
+                                            MeshMaterial3d(tool_iron.clone()),
+                                            Transform::from_xyz(0.07, 0.20, 0.)
+                                                .with_scale(Vec3::new(0.19, 0.12, 0.06)),
+                                        ));
+                                    });
+                                }
                             });
                         } else {
                             limb.spawn((
@@ -575,6 +602,13 @@ fn sync(
                     }
                 }
             }
+            MemberVisual::WoodlandTool(id) => {
+                *visible = if s.expansion.forestry_felling(id) {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+            }
             MemberVisual::Forearm(id) => {
                 tr.rotation = if crate::expansion::carries_log(&s.expansion, id) {
                     timber_arm().1
@@ -608,6 +642,8 @@ fn sync(
                         } else {
                             -1.25
                         }
+                    } else if arm && s.expansion.forestry_felling(id) {
+                        -1.1 + (clock.0 as f32 * 5.5).sin() * 0.8
                     } else if cradling {
                         -0.95
                     } else if hauling {
