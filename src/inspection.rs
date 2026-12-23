@@ -38,6 +38,7 @@ enum ResidentAction {
     FeedHens,
     MilkCow,
     Hunt,
+    HuntLocal,
     PreserveFish,
     SowOwnField,
     ReapOwnField,
@@ -47,7 +48,7 @@ enum ResidentAction {
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 19] = [
+    const ALL: [Self; 20] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -60,6 +61,7 @@ impl ResidentAction {
         Self::FeedHens,
         Self::MilkCow,
         Self::Hunt,
+        Self::HuntLocal,
         Self::PreserveFish,
         Self::SowOwnField,
         Self::ReapOwnField,
@@ -82,6 +84,7 @@ impl ResidentAction {
             Self::FeedHens => "Feed hens",
             Self::MilkCow => "Milk a cow",
             Self::Hunt => "Go hunting",
+            Self::HuntLocal => "Go hunting / pause",
             Self::PreserveFish => "Preserve one batch",
             Self::SowOwnField => "Sow own field",
             Self::ReapOwnField => "Harvest own field",
@@ -101,6 +104,9 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::HuntLocal {
+            return s.expansion.can_order_hunt(id);
         }
         if self == Self::FishBuiltBoat {
             return s.expansion.can_order_skiff(id);
@@ -150,6 +156,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if self != Self::HuntLocal {
+            s.expansion.pause_hunt(id);
         }
         if self != Self::FishBuiltBoat {
             s.expansion.pause_skiff(id);
@@ -228,6 +237,7 @@ impl ResidentAction {
                         "Milking queued for Eilikn; waits for a ready cow and pantry room."
                     }
                     Self::MilkCow => "Eilikn already has a milking trip queued.",
+                    Self::HuntLocal => s.expansion.order_hunt(id),
                     Self::Hunt if s.hunt.as_mut().is_some_and(|h| h.order_trip()) => {
                         "Hunt queued for Sven; waits for hunting season and an empty game shelf."
                     }
@@ -935,8 +945,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 let fish = s.fishery.count(crate::fishing::FishLocation::Home(home_id));
                 let wood = s.count(LogLocation::Home(home_id));
                 details.push_str(&format!(
-                    "\n\nPantry: {grain} grain / {fish} salted fish / {} fresh\nFood eaten: {} | missed: {}\nFirewood: {wood} | burned: {}\n{}",
-                    s.expansion.skiff_food(home_id), home.food_used, home.missed_rations, home.hearth.burned,
+                    "\n\nPantry: {grain} grain / {fish} salted fish / {} fresh / {} game\nFood eaten: {} | missed: {}\nFirewood: {wood} | burned: {}\n{}",
+                    s.expansion.skiff_food(home_id), s.expansion.hunt_food(home_id), home.food_used, home.missed_rations, home.hearth.burned,
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
@@ -1519,6 +1529,14 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if s.expansion.pending_salting() == Some(id) {
         text.push_str("\nQueued: preserve one batch");
+    }
+    if let Some(status) = s
+        .expansion
+        .hunt_status(id, s.calendar.season() == crate::calendar::Season::Winter)
+    {
+        if !s.expansion.hunt_active(id) {
+            let _ = write!(text, "\n{status}");
+        }
     }
     if let Some(status) = s.expansion.skiff_status(id) {
         if !s.expansion.skiff_active(id) {

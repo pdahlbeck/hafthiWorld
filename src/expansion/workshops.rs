@@ -373,6 +373,7 @@ impl Expansion {
                 || (offset == 1 && f.supplies.as_ref().is_some_and(|p| p.partner_away()))
                 || self.salter_id() == Some(j.actor())
                 || self.skiff_active(j.actor())
+                || self.hunt_active(j.actor())
                 || self.specialist_active(j.actor())
             {
                 continue;

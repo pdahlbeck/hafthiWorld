@@ -453,8 +453,7 @@ impl Supplies {
             && !home.hearth.ordered
             && home.eggs_used == 0
             && home.milk_used == 0
-            && home.game_used == 0
-            && home.fish_used <= home.food_used
+            && home.fish_used.saturating_add(home.game_used) <= home.food_used
             && (0.0..=crate::household::RATION_SECONDS).contains(&home.next_use())
             && (0.0..=crate::hearth::FUEL_SECONDS).contains(&home.hearth.next_use())
             && (0.0..HANDLING).contains(&self.handling)
@@ -482,6 +481,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut both,
                     &mut s.fishery.fish,
                     &mut s.expansion.skiffs,
+                    &mut s.expansion.hunters,
                 );
                 field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
                 s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
@@ -492,6 +492,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.farm.grain,
                     &mut s.fishery.fish,
                     &mut s.expansion.skiffs,
+                    &mut s.expansion.hunters,
                 );
             }
             home.hearth.advance(winter, home.id, &mut s.logs);
@@ -590,7 +591,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.skiff_carrying(id)
+    expansion.hunt_carrying(id)
+        || expansion.skiff_carrying(id)
         || expansion.workshop_carrying(id)
         || super::member(id).is_some_and(|(slot, offset)| {
             expansion.member_ids(slot)[offset] == id

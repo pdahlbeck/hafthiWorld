@@ -167,6 +167,7 @@ enum MemberVisual {
     Limb { id: u32, side: f32, arm: bool },
     Forearm(u32),
     CatchBundle,
+    NamedCatch(usize, usize),
     GameShelf,
     SwaddledChild,
 }
@@ -473,25 +474,30 @@ fn setup(
         });
     let linen = materials.add(Color::srgb(0.64, 0.53, 0.35));
     let strap = materials.add(Color::srgb(0.41, 0.26, 0.17));
-    commands
-        .spawn((
-            MemberVisual::CatchBundle,
-            Name::new("One physical game bundle"),
-            Transform::default(),
-            Visibility::Hidden,
-        ))
-        .with_children(|c| {
-            c.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(linen),
-                Transform::from_scale(Vec3::new(0.33, 0.22, 0.23)),
-            ));
-            c.spawn((
-                Mesh3d(cube),
-                MeshMaterial3d(strap),
-                Transform::from_scale(Vec3::new(0.042, 0.228, 0.239)),
-            ));
-        });
+    for visual in std::iter::once(MemberVisual::CatchBundle).chain(
+        (0..crate::expansion::SITES.len())
+            .flat_map(|slot| (0..2).map(move |offset| MemberVisual::NamedCatch(slot, offset))),
+    ) {
+        commands
+            .spawn((
+                visual,
+                Name::new("One physical game bundle"),
+                Transform::default(),
+                Visibility::Hidden,
+            ))
+            .with_children(|c| {
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(linen.clone()),
+                    Transform::from_scale(Vec3::new(0.33, 0.22, 0.23)),
+                ));
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(strap.clone()),
+                    Transform::from_scale(Vec3::new(0.042, 0.228, 0.239)),
+                ));
+            });
+    }
 }
 fn timber_arm() -> (Quat, Quat) {
     crate::motion::bent_log_arm(Vec3::new(0.254, 1.20, 0.), 0.24, 0.23)
@@ -535,6 +541,15 @@ fn sync(
                 } else {
                     Visibility::Hidden
                 };
+            }
+            MemberVisual::NamedCatch(slot, offset) => {
+                let id = s.expansion.member_ids(slot)[offset];
+                if let Some(t) = s.expansion.game_bundle(id) {
+                    *tr = t;
+                    *visible = Visibility::Inherited;
+                } else {
+                    *visible = Visibility::Hidden;
+                }
             }
             MemberVisual::CatchBundle => {
                 let Some(hunt) = &s.hunt else {

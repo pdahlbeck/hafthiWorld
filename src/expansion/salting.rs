@@ -214,6 +214,7 @@ impl Expansion {
 fn start(s: &mut Settlement, id: u32, named: bool) -> bool {
     if !s.expansion.can_order_preserving(id)
         || s.expansion.skiff_active(id)
+        || s.expansion.hunt_active(id)
         || s.expansion.specialist_active(id)
     {
         return false;
