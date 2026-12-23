@@ -5,8 +5,10 @@ mod hunters;
 pub(crate) mod salting;
 mod skiffs;
 mod skills;
+mod smithy;
 mod supplies;
 pub(crate) mod workshops;
+pub(crate) use smithy::install as install_smithy;
 pub(crate) use supplies::SupplyOrder;
 
 pub(crate) use skills::Skill;
@@ -152,6 +154,8 @@ pub struct Expansion {
     hunters: Vec<hunters::Hunter>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     foresters: Vec<foresters::Forester>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    smithy: Option<smithy::Smithy>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -392,6 +396,7 @@ impl Expansion {
                 self.arrive(&mut s.people, s.calendar.year);
             }
         }
+        self.claim_smithy(s);
         self.claim_workshops(s);
         self.claim_skiffs();
         self.claim_hunts(s, seconds);
@@ -406,6 +411,7 @@ impl Expansion {
             })
             .collect();
         let workshop_sites = self.workshops.clone();
+        let smithy = self.smithy.clone();
         let blocked: [bool; SITES.len()] = std::array::from_fn(|slot| {
             self.families.get(slot).is_some_and(|f| !f.phase.visiting())
         });
@@ -414,6 +420,7 @@ impl Expansion {
                 .iter()
                 .enumerate()
                 .any(|(slot, &blocked)| blocked && in_footprint(slot, p))
+                || smithy.as_ref().is_some_and(|j| j.blocks(p))
                 || workshop_sites
                     .iter()
                     .any(|j| j.takes_space() && j.footprint(p))
@@ -563,6 +570,7 @@ impl Expansion {
         }
         self.advance_salter(s, seconds);
         self.advance_workshops(s, seconds);
+        self.advance_smithy(s, seconds);
         self.advance_skiffs(s, seconds);
         self.advance_hunts(s, seconds);
         self.advance_foresters(s, seconds);
@@ -758,7 +766,8 @@ pub fn receive_request(s: &mut Settlement) -> &'static str {
 }
 
 pub fn blocks(p: Vec2, expansion: &Expansion) -> bool {
-    expansion.workshop_blocks(p)
+    expansion.smithy_blocks(p)
+        || expansion.workshop_blocks(p)
         || expansion.families.iter().enumerate().any(|(slot, f)| {
             matches!(f.phase, Phase::Assembling | Phase::Settled) && in_footprint(slot, p)
         })
@@ -767,7 +776,8 @@ pub fn blocks(p: Vec2, expansion: &Expansion) -> bool {
 // If construction completes while a camera is standing in the plot, allow
 // walking towards the closest edge but never walking deeper into the walls.
 pub fn can_step(from: Vec2, to: Vec2, expansion: &Expansion) -> bool {
-    expansion.workshop_step(from, to)
+    expansion.smithy_step(from, to)
+        && expansion.workshop_step(from, to)
         && expansion.families.iter().enumerate().all(|(slot, f)| {
             if !matches!(f.phase, Phase::Assembling | Phase::Settled) || !in_footprint(slot, to) {
                 return true;
@@ -816,7 +826,8 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 }
 
 pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
-    expansion.workshop_carries_log(id)
+    expansion.smithy_carries_log(id)
+        || expansion.workshop_carries_log(id)
         || expansion.forester_carries_log(id)
         || member(id).is_some_and(|(slot, offset)| {
             expansion.member_ids(slot)[offset] == id
@@ -833,6 +844,9 @@ pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
 const PARTNER_SCALE: f32 = 0.72;
 
 pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32, f32)> {
+    if let Some(pose) = expansion.smithy_carrier(log) {
+        return Some(pose);
+    }
     if let Some(pose) = expansion.forester_carrier(log) {
         return Some(pose);
     }
@@ -882,6 +896,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.smithy_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.forester_pose(id) {
         return Some(pose);

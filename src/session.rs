@@ -106,6 +106,7 @@ impl Snapshot {
             || !s.expansion.valid_skiffs()
             || !s.expansion.valid_hunts()
             || !s.expansion.valid_foresters(s)
+            || !s.expansion.valid_smithy(s)
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1761,6 +1762,309 @@ mod tests {
                 result.encode().unwrap(),
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn old_spent_salt_round_unlocks_one_shared_smithy_and_delivers_one_tool_batch() {
+        use crate::{
+            expansion::{Phase, Skill},
+            inspection::activate_resident_chore,
+            livestock::WoolLocation as W,
+            people::DeedKind,
+            simulation::LogLocation as L,
+            trade::SaltLocation as S,
+        };
+        let mut game = App::new();
+        game.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins((
+                SimulationPlugin,
+                crate::orders::OrdersPlugin,
+                crate::inspection::InspectionPlugin,
+            ));
+        game.world_mut().spawn((Window::default(), PrimaryWindow));
+        game.update();
+        let (building, original) = if let Ok(path) = std::env::var("SMITHY_PREV_DIR") {
+            let folder = std::path::Path::new(&path);
+            (
+                std::fs::read(folder.join("building.json")).unwrap(),
+                std::fs::read(folder.join("spent.json")).unwrap(),
+            )
+        } else {
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.expansion.set_new_game_skill_seed(5);
+                s.household_routine = false;
+                s.order_homestead();
+                s.request_helper();
+                s.flock.request_shear();
+                s.barter.request();
+                s.fishery.request_fishing();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+                s.toggle_woodland();
+            }
+            let mut building = None;
+            let mut ready = false;
+            for _ in 0..30000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.expansion.ready() == Some(0) && s.stored() >= 2 {
+                    s.order_homestead();
+                }
+                if s.stored() < 8 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                    s.toggle_woodland();
+                }
+                if building.is_none()
+                    && s.expansion
+                        .families
+                        .first()
+                        .is_some_and(|f| f.phase == Phase::Assembling)
+                {
+                    drop(s);
+                    building = Some(bytes(&mut game));
+                    s = game.world_mut().resource_mut::<Settlement>();
+                }
+                if s.expansion
+                    .families
+                    .first()
+                    .is_some_and(|f| f.phase == Phase::Settled)
+                    && s.flock.count(W::Trader) == 4
+                    && s.barter.count(S::Stored) == 2
+                    && s.stored() >= 7
+                    && s.fishery.count(crate::fishing::FishLocation::RawStored) == 4
+                {
+                    s.stop_woodland();
+                    ready = true;
+                    break;
+                }
+            }
+            assert!(ready);
+            (building.unwrap(), bytes(&mut game))
+        };
+        let under = Snapshot::decode(&building).unwrap();
+        assert_eq!(
+            under.settlement.expansion.families[0].phase,
+            Phase::Assembling
+        );
+        under.restore(game.world_mut());
+        assert!(!activate_resident_chore(
+            &mut game,
+            9,
+            "Build shared smithy"
+        ));
+        assert!(!activate_resident_chore(
+            &mut game,
+            10,
+            "Build shared smithy"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..1000 {
+            game.update();
+            if game.world().resource::<Settlement>().expansion.families[0].phase == Phase::Settled {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 9, "Build shared smithy"));
+        // Now restore the fully spent older market; no preexisting smith and
+        // no hidden new salt offer or free metal stock.
+        let old = Snapshot::decode(&original).unwrap();
+        assert_eq!(old.settlement.flock.count(W::Trader), 4);
+        assert_eq!(old.settlement.barter.count(S::Stored), 2);
+        assert!(!old.settlement.barter.salt.contains(&S::Offered));
+        let wool = old.settlement.flock.wool;
+        let salt = old.settlement.barter.salt;
+        let fish = old.settlement.fishery.fish;
+        assert_ne!(
+            old.settlement.expansion.skill_of(9),
+            Some(Skill::Blacksmithing)
+        );
+        assert_ne!(
+            old.settlement.expansion.skill_of(10),
+            Some(Skill::Blacksmithing)
+        );
+        assert!(
+            serde_json::to_value(&old.settlement.expansion)
+                .unwrap()
+                .get("smithy")
+                .is_none()
+        );
+        old.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), original);
+        assert!(!activate_resident_chore(
+            &mut game,
+            11,
+            "Build shared smithy"
+        ));
+        assert!(activate_resident_chore(&mut game, 9, "Build shared smithy"));
+        assert!(!activate_resident_chore(
+            &mut game,
+            10,
+            "Build shared smithy"
+        ));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carrying = None;
+        let mut done = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(
+                s.expansion.valid_smithy(s),
+                "{:?}",
+                serde_json::to_value(&s.expansion).unwrap()["smithy"]
+            );
+            let j = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+            if carrying.is_none() && j["leg"] == "CarryTimber" {
+                let log = j["timber_cargo"].as_u64().unwrap() as usize;
+                assert_eq!(s.logs[log], L::Carried);
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                carrying = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            if j["leg"] == "Idle" {
+                done = true;
+                break;
+            }
+        }
+        assert!(done && carrying.is_some());
+        let built = bytes(&mut game);
+        let snap = Snapshot::decode(&built).unwrap();
+        let s = &snap.settlement;
+        assert_eq!(s.count(L::WorkshopBuilt(1 << 24)), 2);
+        assert_eq!(s.count(L::MetalTrade), 0);
+        assert_eq!(
+            s.people
+                .get(9)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BuiltSmithy)
+                .count(),
+            1
+        );
+        assert_eq!(
+            (s.flock.wool, s.barter.salt, s.fishery.fish),
+            (wool, salt, fish)
+        );
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(!activate_resident_chore(
+            &mut game,
+            11,
+            "Work shared smithy"
+        ));
+        // A different adult, without Iron smithing, operates the same building.
+        assert!(activate_resident_chore(&mut game, 10, "Work shared smithy"));
+        assert!(!activate_resident_chore(&mut game, 9, "Work shared smithy"));
+        let ordered = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut metal = None;
+        let mut tools = None;
+        let mut payment = None;
+        let mut completed = false;
+        for _ in 0..20000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_smithy(s));
+            assert_eq!(
+                (s.flock.wool, s.barter.salt, s.fishery.fish),
+                (wool, salt, fish)
+            );
+            let j = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+            if metal.is_none() && j["goods"] == "MetalCarried" {
+                let log = j["payment"].as_u64().unwrap() as usize;
+                assert_eq!(s.logs[log], L::MetalTrade);
+                payment = Some(log);
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                metal = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            if tools.is_none() && j["goods"] == "ToolsCarried" {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                tools = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            if j["leg"] == "Done" {
+                completed = true;
+                break;
+            }
+        }
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        let s = &snap.settlement;
+        assert!(completed && metal.is_some() && tools.is_some());
+        assert_eq!(s.logs[payment.unwrap()], L::MetalTrade);
+        assert_eq!(s.count(L::MetalTrade), 1);
+        assert_eq!(s.count(L::WorkshopBuilt(1 << 24)), 2);
+        assert_eq!(
+            s.people
+                .get(10)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredTools)
+                .count(),
+            1
+        );
+        assert_eq!(
+            s.people
+                .get(9)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredTools)
+                .count(),
+            0
+        );
+        assert_eq!(
+            (s.flock.wool, s.barter.salt, s.fishery.fish),
+            (wool, salt, fish)
+        );
+        assert!(!s.expansion.can_work_smithy(9));
+        let mut corrupt = serde_json::to_value(s).unwrap();
+        corrupt["expansion"]["smithy"]["payment"] = serde_json::Value::Null;
+        let invalid: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(!invalid.expansion.valid_smithy(&invalid));
+        if let Ok(path) = std::env::var("SMITHY_FIXTURE_DIR") {
+            for (file, payload) in [
+                ("under.json", building),
+                ("old.json", original),
+                ("queued.json", queued),
+                ("carrying.json", carrying.unwrap()),
+                ("built.json", built),
+                ("ordered.json", ordered),
+                ("metal.json", metal.unwrap()),
+                ("tools.json", tools.unwrap()),
+                ("final.json", final_bytes),
+            ] {
+                std::fs::write(std::path::Path::new(&path).join(file), payload).unwrap();
+            }
         }
     }
 

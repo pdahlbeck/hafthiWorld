@@ -159,6 +159,7 @@ impl Plugin for SettlerPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, setup).add_systems(Update, sync);
         crate::expansion::workshops::install(app);
+        crate::expansion::install_smithy(app);
     }
 }
 #[derive(Component)]

@@ -498,6 +498,7 @@ fn sync_logs(
                 | LogLocation::Homestead
                 | LogLocation::ExpansionBuilt(_)
                 | LogLocation::WorkshopBuilt(_)
+                | LogLocation::MetalTrade
                 | LogLocation::BoothShelf
                 | LogLocation::Burned(_)
         ) {

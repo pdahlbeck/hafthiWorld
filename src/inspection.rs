@@ -46,10 +46,12 @@ enum ResidentAction {
     GatherCraft,
     BuildBoat,
     BuildBrewery,
+    BuildSmithy,
+    WorkSmithy,
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 21] = [
+    const ALL: [Self; 23] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -70,6 +72,8 @@ impl ResidentAction {
         Self::GatherCraft,
         Self::BuildBoat,
         Self::BuildBrewery,
+        Self::BuildSmithy,
+        Self::WorkSmithy,
         Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
@@ -94,6 +98,8 @@ impl ResidentAction {
             Self::GatherCraft => "Gather craft wool",
             Self::BuildBoat => "Build boat",
             Self::BuildBrewery => "Build brew house & brew",
+            Self::BuildSmithy => "Build shared smithy",
+            Self::WorkSmithy => "Work shared smithy",
             Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
@@ -107,6 +113,12 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if self == Self::BuildSmithy {
+            return s.expansion.can_build_smithy(id);
+        }
+        if self == Self::WorkSmithy {
+            return s.expansion.can_work_smithy(id);
         }
         if self == Self::WoodlandLocal {
             return s.expansion.can_order_forestry(id);
@@ -265,6 +277,17 @@ impl ResidentAction {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
                     }
                     Self::FishBuiltBoat => s.expansion.order_skiff(id),
+                    Self::BuildSmithy | Self::WorkSmithy => {
+                        if s.expansion.order_smithy(id, self == Self::WorkSmithy) {
+                            if self == Self::WorkSmithy {
+                                "Smithy work ordered; waits for a real surplus timber payment."
+                            } else {
+                                "Shared smithy ordered; waits for spare building timber."
+                            }
+                        } else {
+                            "No clear smithy site or work already ordered."
+                        }
+                    }
                     Self::BuildBoat | Self::BuildBrewery => {
                         let kind = if self == Self::BuildBoat {
                             crate::expansion::workshops::Trade::Boat
@@ -1530,6 +1553,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         let _ = write!(text, "\nQueued: {work}");
         if let Some(reason) = wait {
             let _ = write!(text, " ({reason})");
+        }
+    }
+    if let Some(status) = s.expansion.smithy_status(id) {
+        if !s.expansion.smithy_active(id) {
+            let _ = write!(text, "\n{status}");
         }
     }
     if let Some(status) = s.expansion.workshop_status(id) {
