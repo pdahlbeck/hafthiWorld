@@ -105,13 +105,15 @@ fn cargo(w: &Worker, s: &Settlement) -> Option<Vec3> {
 }
 pub fn pose(w: &Worker, s: &Settlement, seconds: f64, side: f32, arm: bool) -> (Quat, Vec3) {
     let cycle = (seconds as f32 * 7.5 + w.id as f32 * 0.7).sin() * side;
+    let smithing = s.expansion.smithy_pose(w.id);
+    let walking = smithing.map_or(walking(w.task), |p| p.stride.abs() > 0.0001);
     if !arm {
         return (
-            Quat::from_rotation_x(if walking(w.task) { cycle * 0.60 } else { 0. }),
+            Quat::from_rotation_x(if walking { cycle * 0.60 } else { 0. }),
             Vec3::ONE,
         );
     }
-    if w.carrying.is_some() && side > 0. {
+    if (w.carrying.is_some() || s.expansion.smithy_carries_log(w.id)) && side > 0. {
         let shoulder = Vec3::new(side * 0.285, 0.34, 0.02);
         let delta = LOG_GRIP - Vec3::Y * WORKER_ROOT_HEIGHT - shoulder;
         return (
@@ -119,8 +121,13 @@ pub fn pose(w: &Worker, s: &Settlement, seconds: f64, side: f32, arm: bool) -> (
             Vec3::new(1., delta.length() / 0.41, 1.),
         );
     }
-    if let Some(world_target) = cargo(w, s) {
-        let local = Quat::from_rotation_y(-w.facing) * world_target;
+    let cargo_local = if s.expansion.smithy_carrying(w.id) && !s.expansion.smithy_carries_log(w.id)
+    {
+        Some(Vec3::new(0.26, 0.93 - WORKER_ROOT_HEIGHT, 0.32))
+    } else {
+        cargo(w, s).map(|p| Quat::from_rotation_y(-w.facing) * p)
+    };
+    if let Some(local) = cargo_local {
         let shoulder = Vec3::new(side * 0.285, 0.34, 0.02);
         let delta = local + Vec3::new(side * 0.08, 0., 0.) - shoulder;
         let length = (delta.length() / 0.41).clamp(0.60, 1.15);
@@ -145,7 +152,10 @@ pub fn pose(w: &Worker, s: &Settlement, seconds: f64, side: f32, arm: bool) -> (
         | Task::BoothSupport(crate::simulation::booth_support::Phase::Fit)
         | Task::Coastal(C::Salting) => -0.65 + (seconds as f32 * 5.).sin() * 0.16,
         Task::Coastal(C::Fishing | C::FishingAfloat) => -0.48 + (seconds as f32 * 2.).sin() * 0.10,
-        _ if walking(w.task) => -cycle * 0.30,
+        _ if s.expansion.workshop_elapsed(w.id).is_some() => {
+            -0.65 + (seconds as f32 * 5.).sin() * 0.16
+        }
+        _ if walking => -cycle * 0.30,
         _ => 0.,
     };
     (

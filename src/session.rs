@@ -107,6 +107,7 @@ impl Snapshot {
             || !s.expansion.valid_hunts()
             || !s.expansion.valid_foresters(s)
             || !s.expansion.valid_smithy(s)
+            || !s.expansion.valid_founding_smithy(&self.workers)
             || !s.valid_booth_support(&self.workers)
             || s.barter.crew_pickup.is_some_and(|i| {
                 !s.booth_supported() || !s.coastal_assigned || s.barter.paid_salt() != Some(i)
@@ -1767,6 +1768,48 @@ mod tests {
 
     #[test]
     fn old_spent_salt_round_unlocks_one_shared_smithy_and_delivers_one_tool_batch() {
+        smithy_round(
+            9,
+            10,
+            "SMITHY_PREV_DIR",
+            "SMITHY_FIXTURE_DIR",
+            "building.json",
+            "spent.json",
+        );
+    }
+
+    #[test]
+    fn original_founder_builds_and_helper_works_shared_smithy() {
+        smithy_round(
+            1,
+            2,
+            "FOUNDING_SMITHY_OLD",
+            "FOUNDING_SMITHY_FIXTURES",
+            "under.json",
+            "old.json",
+        );
+    }
+
+    #[test]
+    fn second_householder_builds_and_founder_works_shared_smithy() {
+        smithy_round(
+            3,
+            1,
+            "FOUNDING_SMITHY_OLD",
+            "SECOND_SMITHY_FIXTURES",
+            "under.json",
+            "old.json",
+        );
+    }
+
+    fn smithy_round(
+        builder: u32,
+        smith: u32,
+        input_env: &str,
+        output_env: &str,
+        under_file: &str,
+        old_file: &str,
+    ) {
         use crate::{
             expansion::{Phase, Skill},
             inspection::activate_resident_chore,
@@ -1792,11 +1835,11 @@ mod tests {
             ));
         game.world_mut().spawn((Window::default(), PrimaryWindow));
         game.update();
-        let (building, original) = if let Ok(path) = std::env::var("SMITHY_PREV_DIR") {
+        let (building, original) = if let Ok(path) = std::env::var(input_env) {
             let folder = std::path::Path::new(&path);
             (
-                std::fs::read(folder.join("building.json")).unwrap(),
-                std::fs::read(folder.join("spent.json")).unwrap(),
+                std::fs::read(folder.join(under_file)).unwrap(),
+                std::fs::read(folder.join(old_file)).unwrap(),
             )
         } else {
             {
@@ -1859,12 +1902,12 @@ mod tests {
         under.restore(game.world_mut());
         assert!(!activate_resident_chore(
             &mut game,
-            9,
+            builder,
             "Build shared smithy"
         ));
         assert!(!activate_resident_chore(
             &mut game,
-            10,
+            smith,
             "Build shared smithy"
         ));
         game.world_mut().resource_mut::<Session>().paused = false;
@@ -1875,7 +1918,11 @@ mod tests {
             }
         }
         game.world_mut().resource_mut::<Session>().paused = true;
-        assert!(activate_resident_chore(&mut game, 9, "Build shared smithy"));
+        assert!(activate_resident_chore(
+            &mut game,
+            builder,
+            "Build shared smithy"
+        ));
         // Now restore the fully spent older market; no preexisting smith and
         // no hidden new salt offer or free metal stock.
         let old = Snapshot::decode(&original).unwrap();
@@ -1902,18 +1949,68 @@ mod tests {
         old.restore(game.world_mut());
         game.world_mut().resource_mut::<CameraRig>().toggle();
         assert_eq!(bytes(&mut game), original);
+        // Order the founder while an actual timber trip is already underway.
+        // He must finish that same cargo before the forge can claim him.
+        let prior_cargo = if builder == 1 {
+            assert!(
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .toggle_woodland()
+            );
+            game.world_mut().resource_mut::<Session>().paused = false;
+            let mut cargo = None;
+            for _ in 0..4000 {
+                game.update();
+                cargo = Snapshot::capture(game.world_mut())
+                    .workers
+                    .iter()
+                    .find(|w| w.id == builder)
+                    .and_then(|w| w.carrying);
+                if cargo.is_some() {
+                    break;
+                }
+            }
+            assert!(cargo.is_some(), "expected an underway timber trip");
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .stop_woodland();
+            game.world_mut().resource_mut::<Session>().paused = true;
+            cargo
+        } else {
+            None
+        };
         assert!(!activate_resident_chore(
             &mut game,
             11,
             "Build shared smithy"
         ));
-        assert!(activate_resident_chore(&mut game, 9, "Build shared smithy"));
+        assert!(activate_resident_chore(
+            &mut game,
+            builder,
+            "Build shared smithy"
+        ));
         assert!(!activate_resident_chore(
             &mut game,
-            10,
+            smith,
             "Build shared smithy"
         ));
         let queued = bytes(&mut game);
+        if builder <= 3 {
+            let snap = Snapshot::decode(&queued).unwrap();
+            assert!(snap.workers.iter().any(|w| w.id == builder));
+            assert!(!snap.settlement.expansion.smithy_active(builder));
+            if let Some(log) = prior_cargo {
+                assert_eq!(
+                    snap.workers
+                        .iter()
+                        .find(|w| w.id == builder)
+                        .unwrap()
+                        .carrying,
+                    Some(log)
+                );
+                assert_eq!(snap.settlement.logs[log], L::Carried);
+            }
+        }
         game.world_mut().resource_mut::<Session>().paused = false;
         let mut carrying = None;
         let mut done = false;
@@ -1930,6 +2027,34 @@ mod tests {
                 let log = j["timber_cargo"].as_u64().unwrap() as usize;
                 assert_eq!(s.logs[log], L::Carried);
                 let payload = bytes(&mut game);
+                if builder <= 3 {
+                    let snap = Snapshot::decode(&payload).unwrap();
+                    let w = snap.workers.iter().find(|w| w.id == builder).unwrap();
+                    assert!(w.smithy_available());
+                    if let Some(previous) = prior_cargo {
+                        // The previous log is no longer in the worker's old job;
+                        // its real ID is still represented in the material ledger.
+                        assert_ne!(snap.settlement.logs[previous], L::InTree);
+                    }
+                    assert_eq!(
+                        w.position,
+                        snap.settlement
+                            .expansion
+                            .smithy_pose(builder)
+                            .unwrap()
+                            .position
+                    );
+                    assert!(snap.settlement.expansion.smithy_carries_log(builder));
+                    let mut corrupt = Snapshot::decode(&payload).unwrap();
+                    corrupt
+                        .workers
+                        .iter_mut()
+                        .find(|w| w.id == builder)
+                        .unwrap()
+                        .position
+                        .x += 1.;
+                    assert!(corrupt.validate().is_err());
+                }
                 Snapshot::decode(&payload)
                     .unwrap()
                     .restore(game.world_mut());
@@ -1943,7 +2068,11 @@ mod tests {
                 break;
             }
         }
-        assert!(done && carrying.is_some());
+        assert!(
+            done && carrying.is_some(),
+            "builder {builder}, last: {:?}",
+            serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+        );
         let built = bytes(&mut game);
         let snap = Snapshot::decode(&built).unwrap();
         let s = &snap.settlement;
@@ -1951,7 +2080,7 @@ mod tests {
         assert_eq!(s.count(L::MetalTrade), 0);
         assert_eq!(
             s.people
-                .get(9)
+                .get(builder)
                 .unwrap()
                 .deeds
                 .iter()
@@ -1970,8 +2099,16 @@ mod tests {
             "Work shared smithy"
         ));
         // A different adult, without Iron smithing, operates the same building.
-        assert!(activate_resident_chore(&mut game, 10, "Work shared smithy"));
-        assert!(!activate_resident_chore(&mut game, 9, "Work shared smithy"));
+        assert!(activate_resident_chore(
+            &mut game,
+            smith,
+            "Work shared smithy"
+        ));
+        assert!(!activate_resident_chore(
+            &mut game,
+            builder,
+            "Work shared smithy"
+        ));
         let ordered = bytes(&mut game);
         game.world_mut().resource_mut::<Session>().paused = false;
         let mut metal = None;
@@ -2018,13 +2155,17 @@ mod tests {
         let final_bytes = bytes(&mut game);
         let snap = Snapshot::decode(&final_bytes).unwrap();
         let s = &snap.settlement;
-        assert!(completed && metal.is_some() && tools.is_some());
+        assert!(
+            completed && metal.is_some() && tools.is_some(),
+            "smith {smith}, last: {:?}",
+            serde_json::to_value(&snap.settlement.expansion).unwrap()["smithy"]
+        );
         assert_eq!(s.logs[payment.unwrap()], L::MetalTrade);
         assert_eq!(s.count(L::MetalTrade), 1);
         assert_eq!(s.count(L::WorkshopBuilt(1 << 24)), 2);
         assert_eq!(
             s.people
-                .get(10)
+                .get(smith)
                 .unwrap()
                 .deeds
                 .iter()
@@ -2034,7 +2175,7 @@ mod tests {
         );
         assert_eq!(
             s.people
-                .get(9)
+                .get(builder)
                 .unwrap()
                 .deeds
                 .iter()
@@ -2046,12 +2187,12 @@ mod tests {
             (s.flock.wool, s.barter.salt, s.fishery.fish),
             (wool, salt, fish)
         );
-        assert!(!s.expansion.can_work_smithy(9));
+        assert!(!s.expansion.can_work_smithy(builder));
         let mut corrupt = serde_json::to_value(s).unwrap();
         corrupt["expansion"]["smithy"]["payment"] = serde_json::Value::Null;
         let invalid: Settlement = serde_json::from_value(corrupt).unwrap();
         assert!(!invalid.expansion.valid_smithy(&invalid));
-        if let Ok(path) = std::env::var("SMITHY_FIXTURE_DIR") {
+        if let Ok(path) = std::env::var(output_env) {
             for (file, payload) in [
                 ("under.json", building),
                 ("old.json", original),

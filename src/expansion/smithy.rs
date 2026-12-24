@@ -4,7 +4,7 @@ use super::{Expansion, Skill, blocks, door, member, walk_actor};
 use crate::{
     people::DeedKind,
     settlers::Pose,
-    simulation::{LogLocation as L, STOCKPILE, Settlement},
+    simulation::{LogLocation as L, STOCKPILE, Settlement, Worker},
     trade::TRADE_WORK,
     woodland::Route,
 };
@@ -154,13 +154,32 @@ fn site_for(e: &Expansion, home: Vec2) -> Option<Vec2> {
     })
 }
 
+fn founding(id: u32) -> bool {
+    matches!(id, 1..=3)
+}
+fn actor_scale(id: u32) -> f32 {
+    if founding(id) {
+        1.
+    } else {
+        [1., super::PARTNER_SCALE][member(id).expect("adult smithy actor").1]
+    }
+}
+
 impl Expansion {
+    fn smithy_adult(&self, id: u32) -> bool {
+        self.resident_adult_slot(id).is_some()
+            || (founding(id)
+                && self
+                    .families
+                    .iter()
+                    .any(|f| f.phase == super::Phase::Settled))
+    }
     pub(crate) fn can_build_smithy(&self, id: u32) -> bool {
         // The two founding households plus at least one settled migrant.
-        self.smithy.is_none() && self.resident_adult_slot(id).is_some()
+        self.smithy.is_none() && self.smithy_adult(id)
     }
     pub(crate) fn can_work_smithy(&self, id: u32) -> bool {
-        self.resident_adult_slot(id).is_some()
+        self.smithy_adult(id)
             && self
                 .smithy
                 .as_ref()
@@ -179,7 +198,11 @@ impl Expansion {
         if !self.can_build_smithy(id) {
             return false;
         }
-        let home = door(member(id).unwrap().0);
+        let home = if founding(id) {
+            STOCKPILE
+        } else {
+            door(member(id).unwrap().0)
+        };
         let Some(site) = site_for(self, home) else {
             return false;
         };
@@ -207,11 +230,10 @@ impl Expansion {
     }
     pub(crate) fn smithy_status(&self, id: u32) -> Option<&'static str> {
         let j = self.smithy.as_ref()?;
-        (self.resident_adult_slot(id).is_some()
-            && (j.actor == id || matches!(j.leg, Leg::Idle | Leg::Done)))
-        .then(|| j.status())
+        (self.smithy_adult(id) && (j.actor == id || matches!(j.leg, Leg::Idle | Leg::Done)))
+            .then(|| j.status())
     }
-    pub(super) fn smithy_pose(&self, id: u32) -> Option<Pose> {
+    pub(crate) fn smithy_pose(&self, id: u32) -> Option<Pose> {
         let j = self
             .smithy
             .as_ref()
@@ -219,7 +241,7 @@ impl Expansion {
         Some(Pose {
             position: j.position,
             yaw: j.facing,
-            scale: [1., super::PARTNER_SCALE][member(id)?.1],
+            scale: actor_scale(id),
             stride: if j.route.is_some() {
                 (j.position.x * 7. + j.position.y * 5.).sin() * 0.35
             } else {
@@ -234,28 +256,38 @@ impl Expansion {
             .filter(|j| j.actor == id && matches!(j.leg, Leg::Assemble | Leg::Work))
             .map(|j| j.elapsed as f32)
     }
-    pub(super) fn smithy_carries_log(&self, id: u32) -> bool {
+    pub(crate) fn smithy_carries_log(&self, id: u32) -> bool {
         self.smithy
             .as_ref()
             .is_some_and(|j| j.actor == id && j.timber_cargo.is_some())
     }
-    pub(super) fn smithy_carrying(&self, id: u32) -> bool {
+    pub(crate) fn smithy_carrying(&self, id: u32) -> bool {
         self.smithy.as_ref().is_some_and(|j| {
             j.actor == id
                 && (j.timber_cargo.is_some()
                     || matches!(j.goods, Goods::MetalCarried | Goods::ToolsCarried))
         })
     }
+    pub(crate) fn smithy_cargo_label(&self, id: u32) -> Option<String> {
+        let j = self
+            .smithy
+            .as_ref()
+            .filter(|j| j.actor == id && j.active())?;
+        if let Some(log) = j.timber_cargo {
+            return Some(format!("timber #{}", log + 1));
+        }
+        match j.goods {
+            Goods::MetalCarried => Some("imported metal parcel".into()),
+            Goods::ToolsCarried => Some("finished tool tray".into()),
+            _ => None,
+        }
+    }
     pub(super) fn smithy_carrier(&self, log: usize) -> Option<(Vec2, f32, f32)> {
         let j = self
             .smithy
             .as_ref()
             .filter(|j| j.timber_cargo == Some(log))?;
-        Some((
-            j.position,
-            j.facing,
-            [1., super::PARTNER_SCALE][member(j.actor)?.1],
-        ))
+        Some((j.position, j.facing, actor_scale(j.actor)))
     }
     pub(super) fn smithy_cargo(&self) -> impl Iterator<Item = super::Cargo> + '_ {
         self.smithy
@@ -283,6 +315,59 @@ impl Expansion {
         };
         inset(to) <= inset(from)
     }
+    // The existing ECS worker yields only at an idle, empty-handed boundary.
+    // Keep its single entity and mirror the workshop route into its actual position.
+    pub(crate) fn founding_smithy_ready(&self, w: &Worker, s: &Settlement) -> bool {
+        let Some(j) = &self.smithy else {
+            return false;
+        };
+        founding(w.id)
+            && j.actor == w.id
+            && matches!(j.leg, Leg::BuildQueued | Leg::WorkQueued)
+            && w.smithy_available()
+            && crate::world::walkable(w.position)
+            && !blocks(w.position, self)
+            && super::workshops::spare_timber(s)
+            && Route::plan_avoiding(w.position, STOCKPILE, |p| blocks(p, self)).is_some()
+            && Route::plan_avoiding(j.workpoint(), w.position, |p| {
+                blocks(p, self) || j.footprint(p)
+            })
+            .is_some()
+    }
+    pub(crate) fn claim_founding_smithy(&mut self, w: &Worker) {
+        let j = self.smithy.as_mut().expect("ready founding smithy");
+        j.home = w.position;
+        j.position = w.position;
+        j.facing = w.facing;
+        j.state(if j.leg == Leg::BuildQueued {
+            Leg::FetchTimber
+        } else {
+            Leg::FetchPayment
+        });
+    }
+    pub(crate) fn sync_founding_smithy(&self, w: &mut Worker) {
+        if let Some(j) = self
+            .smithy
+            .as_ref()
+            .filter(|j| founding(w.id) && j.actor == w.id)
+        {
+            w.position = j.position;
+            w.facing = j.facing;
+        }
+    }
+    pub(crate) fn valid_founding_smithy(&self, workers: &[Worker]) -> bool {
+        self.smithy
+            .as_ref()
+            .filter(|j| founding(j.actor))
+            .is_none_or(|j| {
+                workers.iter().find(|w| w.id == j.actor).is_some_and(|w| {
+                    !j.active()
+                        || (w.smithy_available()
+                            && w.position == j.position
+                            && w.facing == j.facing)
+                })
+            })
+    }
     pub(super) fn claim_smithy(&mut self, s: &Settlement) {
         let Some(j) = &self.smithy else {
             return;
@@ -293,6 +378,9 @@ impl Expansion {
             _ => return,
         };
         let id = j.actor;
+        if founding(id) {
+            return;
+        }
         let (slot, offset) = member(id).unwrap();
         let f = &self.families[slot];
         if self.specialist_active(id)
@@ -424,10 +512,19 @@ impl Expansion {
         let Some(j) = &self.smithy else {
             return installed == 0 && paid == 0;
         };
-        let Some((slot, offset)) = self.resident_adult_slot(j.actor) else {
+        if !self.smithy_adult(j.actor) || (j.actor == 2 && !s.coastal_assigned) {
             return false;
-        };
-        let f = &self.families[slot];
+        }
+        let migrant_free = self
+            .resident_adult_slot(j.actor)
+            .is_some_and(|(slot, offset)| {
+                let f = &self.families[slot];
+                if offset == 0 {
+                    f.free_for_salting()
+                } else {
+                    f.supplies.as_ref().is_none_or(|p| !p.partner_away())
+                }
+            });
         let building = matches!(
             j.leg,
             Leg::BuildQueued
@@ -489,11 +586,8 @@ impl Expansion {
                     && !self.hunt_active(j.actor)
                     && !self.forestry_active(j.actor)
                     && self.salter_id() != Some(j.actor)
-                    && if offset == 0 {
-                        f.free_for_salting()
-                    } else {
-                        f.supplies.as_ref().is_none_or(|p| !p.partner_away())
-                    }))
+                    && (founding(j.actor) || migrant_free)
+                    && s.coastal_owner != Some(j.actor)))
     }
 }
 
@@ -717,7 +811,7 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
             let root = match j.goods {
                 Goods::Offered => Transform::from_translation(origin(METAL_STOCK) + Vec3::Y * 0.16),
                 Goods::MetalCarried | Goods::ToolsCarried => {
-                    let scale = [1., super::PARTNER_SCALE][member(j.actor).unwrap().1];
+                    let scale = actor_scale(j.actor);
                     let rot = Quat::from_rotation_y(j.facing);
                     Transform::from_translation(
                         origin(j.position) + rot * Vec3::new(0.26, 0.93, 0.32) * scale,

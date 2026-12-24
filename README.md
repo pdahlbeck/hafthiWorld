@@ -972,18 +972,21 @@ identities persist across saves and both camera modes.
 
 ### One shared smithy
 
-When the third farmstead is completed and inhabited, select a settled adult
-in the newer households and choose **Build shared smithy**. One shared
+When the third farmstead is completed and inhabited, select an existing worker (Hegbjarn, Austain or Rodvisl) or a settled
+adult in the newer households and choose **Build shared smithy**. One shared
 workplace is allowed; the builder brings two spare physical logs, assembles
 the visible shelter and returns home. Then select either the builder or
-another settled migrant adult and choose **Work shared smithy**. The first
+another eligible adult and choose **Work shared smithy**. The first
 abstract metal import is exchanged at the shore booth for one actual spare
 timber unit. It has a separate material ledger and does not use or replace
 any of the old four wool payments, two salt offers or fish. The named worker
 carries that imported parcel to the smithy, completes a timed fictional job
 and carries one physical tool tray to the shared store. Iron smithing
 specialists complete the work faster; the random roll is not an access gate.
-Children and visiting families cannot take these adult jobs. The first tray
+The existing founding workers finish the current trip and cargo before
+leaving for the smithy, using their same persistent resident and position;
+while queued without materials they may continue ordinary work. Children
+and visiting families cannot take these adult jobs. The first tray
 is stored for future use; further production and tool consumption are later
 stages. This original workshop is inspired by the documented, slightly
 later [Klints workshop](https://www.gotland-fieldschool.com/fieldschool/excavation2027/)'s compact shelter and working surface, not an exact
