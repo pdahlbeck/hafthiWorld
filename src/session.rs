@@ -1809,7 +1809,7 @@ mod tests {
         output_env: &str,
         under_file: &str,
         old_file: &str,
-    ) {
+    ) -> (Vec<u8>, Vec<u8>) {
         use crate::{
             expansion::{Phase, Skill},
             inspection::activate_resident_chore,
@@ -1818,23 +1818,7 @@ mod tests {
             simulation::LogLocation as L,
             trade::SaltLocation as S,
         };
-        let mut game = App::new();
-        game.add_plugins(MinimalPlugins)
-            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-                100,
-            )))
-            .insert_resource(Time::<Fixed>::from_seconds(0.1))
-            .init_resource::<Daylight>()
-            .init_resource::<CameraRig>()
-            .init_resource::<ButtonInput<KeyCode>>()
-            .init_resource::<ButtonInput<MouseButton>>()
-            .add_plugins((
-                SimulationPlugin,
-                crate::orders::OrdersPlugin,
-                crate::inspection::InspectionPlugin,
-            ));
-        game.world_mut().spawn((Window::default(), PrimaryWindow));
-        game.update();
+        let mut game = smithy_app();
         let (building, original) = if let Ok(path) = std::env::var(input_env) {
             let folder = std::path::Path::new(&path);
             (
@@ -2187,7 +2171,7 @@ mod tests {
             (s.flock.wool, s.barter.salt, s.fishery.fish),
             (wool, salt, fish)
         );
-        assert!(!s.expansion.can_work_smithy(builder));
+        assert!(s.expansion.can_work_smithy(builder));
         let mut corrupt = serde_json::to_value(s).unwrap();
         corrupt["expansion"]["smithy"]["payment"] = serde_json::Value::Null;
         let invalid: Settlement = serde_json::from_value(corrupt).unwrap();
@@ -2201,7 +2185,316 @@ mod tests {
                 ("built.json", built),
                 ("ordered.json", ordered),
                 ("metal.json", metal.unwrap()),
-                ("tools.json", tools.unwrap()),
+                ("tools.json", tools.clone().unwrap()),
+                ("final.json", final_bytes.clone()),
+            ] {
+                std::fs::write(std::path::Path::new(&path).join(file), payload).unwrap();
+            }
+        }
+        (final_bytes, tools.unwrap())
+    }
+
+    fn smithy_app() -> App {
+        let mut game = App::new();
+        game.add_plugins(MinimalPlugins)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .add_plugins((
+                SimulationPlugin,
+                crate::orders::OrdersPlugin,
+                crate::inspection::InspectionPlugin,
+            ));
+        game.world_mut().spawn((Window::default(), PrimaryWindow));
+        game.update();
+        game
+    }
+
+    #[test]
+    fn old_smithy_batch_is_retained_and_repeat_fills_the_real_tool_store() {
+        use crate::{
+            inspection::activate_resident_chore, people::DeedKind, simulation::LogLocation as L,
+        };
+        let (old, mid) = if let Ok(path) = std::env::var("REPEAT_SMITHY_OLD") {
+            let folder = std::path::Path::new(&path);
+            (
+                std::fs::read(folder.join("final.json")).unwrap(),
+                std::fs::read(folder.join("tools.json")).unwrap(),
+            )
+        } else {
+            smithy_round(
+                1,
+                2,
+                "FOUNDING_SMITHY_OLD",
+                "UNUSED_REPEAT_FIXTURES",
+                "under.json",
+                "old.json",
+            )
+        };
+        let mut game = smithy_app();
+        let snapshot = Snapshot::decode(&old).unwrap();
+        let old_s = &snapshot.settlement;
+        let old_wool = old_s.flock.wool;
+        let old_salt = old_s.barter.salt;
+        let old_fish = old_s.fishery.fish;
+        let old_job = serde_json::to_value(&old_s.expansion).unwrap()["smithy"].clone();
+        let first = old_job["payment"].as_u64().unwrap() as usize;
+        assert_eq!(old_job["goods"], "ToolsStored");
+        assert_eq!(old_s.logs[first], L::MetalTrade);
+        assert!(old_job.get("stored_payments").is_none());
+
+        // Restore a real pre-upgrade mid-transport save without duplicating
+        // the first batch. No new fields are serialized until they're used.
+        Snapshot::decode(&mid).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), mid);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if serde_json::to_value(&s.expansion).unwrap()["smithy"]["leg"] == "Done" {
+                break;
+            }
+        }
+        let resumed = Snapshot::decode(&bytes(&mut game)).unwrap();
+        assert_eq!(resumed.settlement.count(L::MetalTrade), 1);
+        assert_eq!(
+            serde_json::to_value(&resumed.settlement.expansion).unwrap()["smithy"]["goods"],
+            "ToolsStored"
+        );
+        snapshot.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+
+        // A queue can be paused before the next payment, leaving the old tray
+        // visible. Then give another worker the standing order.
+        assert!(!activate_resident_chore(
+            &mut game,
+            11,
+            "Smithy repeat / pause"
+        ));
+        assert!(activate_resident_chore(
+            &mut game,
+            10,
+            "Smithy repeat / pause"
+        ));
+        assert!(activate_resident_chore(
+            &mut game,
+            10,
+            "Smithy repeat / pause"
+        ));
+        let cancelled = Snapshot::decode(&bytes(&mut game)).unwrap();
+        assert_eq!(cancelled.settlement.count(L::MetalTrade), 1);
+        let j = serde_json::to_value(&cancelled.settlement.expansion).unwrap()["smithy"].clone();
+        assert_eq!(j["leg"], "Idle");
+        assert_eq!(j["stored_payments"], serde_json::json!([first]));
+        assert_eq!(j["payment"], serde_json::Value::Null);
+        assert!(activate_resident_chore(
+            &mut game,
+            10,
+            "Smithy repeat / pause"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2000 {
+            game.update();
+            if serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+                ["leg"]
+                == "FetchPayment"
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert_eq!(
+            serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+                ["leg"],
+            "FetchPayment"
+        );
+        assert!(activate_resident_chore(
+            &mut game,
+            10,
+            "Smithy repeat / pause"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2000 {
+            game.update();
+            if serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+                ["leg"]
+                == "Idle"
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert_eq!(
+            game.world().resource::<Settlement>().count(L::MetalTrade),
+            1
+        );
+        assert!(activate_resident_chore(
+            &mut game,
+            3,
+            "Smithy repeat / pause"
+        ));
+        assert!(!activate_resident_chore(&mut game, 9, "Work shared smithy"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut second_carry = None;
+        let mut second_payment = None;
+        let mut full = false;
+        for _ in 0..20000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_smithy(s));
+            assert_eq!(s.logs[first], L::MetalTrade);
+            assert_eq!(
+                (s.flock.wool, s.barter.salt, s.fishery.fish),
+                (old_wool, old_salt, old_fish)
+            );
+            let paid_count = s.count(L::MetalTrade);
+            let j = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+            if second_carry.is_none() && j["goods"] == "ToolsCarried" {
+                assert_eq!(s.count(L::MetalTrade), 2);
+                let paid = j["payment"].as_u64().unwrap() as usize;
+                assert_ne!(paid, first);
+                assert_eq!(s.logs[paid], L::MetalTrade);
+                second_payment = Some(paid);
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                second_carry = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            if j["leg"] == "Done" && paid_count == 3 {
+                full = true;
+                break;
+            }
+        }
+        assert!(full && second_carry.is_some());
+        let full_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&full_bytes).unwrap();
+        let s = &snap.settlement;
+        let j = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+        assert_eq!(
+            j["stored_payments"],
+            serde_json::json!([first, second_payment.unwrap()])
+        );
+        let third = j["payment"].as_u64().unwrap() as usize;
+        assert_ne!(third, first);
+        assert_ne!(third, second_payment.unwrap());
+        assert_eq!(s.logs[third], L::MetalTrade);
+        assert_eq!(s.count(L::WorkshopBuilt(1 << 24)), 2);
+        assert_eq!(
+            s.expansion.smithy_inventory(3).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        assert_eq!(
+            s.people
+                .get(2)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredTools)
+                .count(),
+            1
+        );
+        assert_eq!(
+            s.people
+                .get(3)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredTools)
+                .count(),
+            2
+        );
+        assert!(!s.expansion.can_work_smithy(9));
+        assert!(!s.expansion.can_repeat_smithy(3));
+        let mut invalid = serde_json::to_value(s).unwrap();
+        invalid["expansion"]["smithy"]["stored_payments"] = serde_json::json!([first, first]);
+        let corrupt: Settlement = serde_json::from_value(invalid).unwrap();
+        assert!(!corrupt.expansion.valid_smithy(&corrupt));
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(!activate_resident_chore(&mut game, 3, "Work shared smithy"));
+        assert!(!activate_resident_chore(
+            &mut game,
+            3,
+            "Smithy repeat / pause"
+        ));
+
+        // Rewind to that exact second cargo and switch the worker to a
+        // different chore. Only the already paid second tray is delivered,
+        // then a selected migrant can make the final tray on a one-off order.
+        let carrying = second_carry.unwrap();
+        Snapshot::decode(&carrying)
+            .unwrap()
+            .restore(game.world_mut());
+        assert!(activate_resident_chore(&mut game, 3, "Bring firewood"));
+        let stopped = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..4000 {
+            game.update();
+            if serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+                ["leg"]
+                == "Done"
+            {
+                break;
+            }
+        }
+        let paused = bytes(&mut game);
+        let snap = Snapshot::decode(&paused).unwrap();
+        assert_eq!(snap.settlement.count(L::MetalTrade), 2);
+        assert_eq!(
+            snap.settlement.expansion.smithy_inventory(3).as_deref(),
+            Some("Tools: 2/3 trays stored")
+        );
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 10, "Work shared smithy"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..4000 {
+            game.update();
+            if serde_json::to_value(&game.world().resource::<Settlement>().expansion).unwrap()["smithy"]
+                ["leg"]
+                == "Done"
+            {
+                break;
+            }
+        }
+        let final_bytes = bytes(&mut game);
+        let final_s = Snapshot::decode(&final_bytes).unwrap();
+        assert_eq!(final_s.settlement.count(L::MetalTrade), 3);
+        assert_eq!(
+            final_s.settlement.expansion.smithy_inventory(10).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        assert_eq!(
+            final_s
+                .settlement
+                .people
+                .get(10)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredTools)
+                .count(),
+            1
+        );
+        if let Ok(path) = std::env::var("REPEAT_SMITHY_FIXTURES") {
+            for (file, payload) in [
+                ("old.json", old),
+                ("mid.json", mid),
+                ("queued.json", queued),
+                ("carrying.json", carrying),
+                ("full.json", full_bytes),
+                ("stopped.json", stopped),
+                ("paused.json", paused),
                 ("final.json", final_bytes),
             ] {
                 std::fs::write(std::path::Path::new(&path).join(file), payload).unwrap();
