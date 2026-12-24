@@ -1243,6 +1243,9 @@ impl Worker {
                 }
                 _ => {
                     let duration = match self.task {
+                        Task::Felling if settlement.expansion.has_toolkit(self.id) => {
+                            FELL_SECONDS * 0.75
+                        }
                         Task::Felling => FELL_SECONDS,
                         Task::Assembling => BUILD_SECONDS,
                         Task::Planting
