@@ -115,10 +115,12 @@ impl ResidentAction {
             return s.hunt.is_some() && self == Self::Hunt;
         }
         if self == Self::BuildSmithy {
-            return s.expansion.can_build_smithy(id);
+            return s.expansion.can_build_smithy(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
         if self == Self::WorkSmithy {
-            return s.expansion.can_work_smithy(id);
+            return s.expansion.can_work_smithy(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
         if self == Self::WoodlandLocal {
             return s.expansion.can_order_forestry(id);
@@ -716,6 +718,9 @@ fn pick_subject<'a>(
     Some(hit.0)
 }
 fn cargo(worker: &Worker, s: &Settlement) -> String {
+    if let Some(cargo) = s.expansion.smithy_cargo_label(worker.id) {
+        return cargo;
+    }
     for (slot, label) in [
         (worker.carrying, "timber"),
         (worker.carrying_grain, "grain sack"),
@@ -1107,7 +1112,9 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 } else {
                     "founder / general work"
                 },
-                worker_job(w),
+                s.expansion
+                    .smithy_pose(id)
+                    .map_or_else(|| worker_job(w), |p| p.activity),
                 cargo(w, s),
             );
             append_deeds(&mut text, person);
@@ -1474,7 +1481,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     {
         let _ = write!(text, "\n{standing}");
     }
-    let activity = if let Some(w) = worker {
+    let activity = if let Some(pose) = s.expansion.smithy_pose(id) {
+        Some(pose.activity)
+    } else if let Some(w) = worker {
         Some(worker_job(w))
     } else if id == crate::poultry::CHILD {
         s.poultry.as_ref().map(|p| p.child.phase.label())
@@ -1494,7 +1503,7 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             }
         }
     }
-    if id == 2 && s.coastal_assigned {
+    if id == 2 && s.coastal_assigned && !s.expansion.smithy_active(id) {
         let duty = s.helper_duty;
         let _ = write!(text, "\nAssignment: {}", duty.label());
         if let Some(w) = worker {

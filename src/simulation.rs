@@ -486,6 +486,15 @@ impl Default for Worker {
     }
 }
 impl Worker {
+    pub(crate) fn smithy_available(&self) -> bool {
+        self.task == Task::Idle
+            && self.carrying.is_none()
+            && self.carrying_grain.is_none()
+            && self.carrying_wool.is_none()
+            && self.carrying_salt.is_none()
+            && self.carrying_fish.is_none()
+            && self.woodland_route.is_none()
+    }
     pub(crate) fn valid_snapshot(&self, log_count: usize) -> bool {
         let limit = match self.task {
             Task::NewHome(crate::homestead::Job::Grain | crate::homestead::Job::Fish, _) => {
@@ -764,6 +773,13 @@ impl Worker {
     fn choose_task(&mut self, settlement: &mut Settlement, other_duty: Option<HelperDuty>) -> bool {
         if settlement.coastal_owner == Some(self.id) {
             settlement.coastal_owner = None;
+        }
+        if settlement.expansion.smithy_active(self.id) {
+            return false;
+        }
+        if settlement.expansion.founding_smithy_ready(self, settlement) {
+            settlement.expansion.claim_founding_smithy(self);
+            return false;
         }
         if self.id == 3 && self.home_id == 2 {
             return self.choose_new_home(settlement);
@@ -1508,7 +1524,13 @@ fn simulate(
             .and_then(|w| w.active_land_duty());
             crew[i].advance_with_peer(time.delta_secs(), &mut settlement, other);
         }
+        let smith = crew
+            .iter()
+            .position(|w| settlement.expansion.smithy_active(w.id));
         crate::expansion::advance(&mut settlement, time.delta_secs_f64());
+        if let Some(i) = smith {
+            settlement.expansion.sync_founding_smithy(&mut crew[i]);
+        }
     }
 }
 #[cfg(test)]

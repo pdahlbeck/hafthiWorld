@@ -367,6 +367,7 @@ type AxeTransforms<'w, 's> = Query<
 fn sync_worker(
     workers: Query<&Worker>,
     clock: Res<SimulationClock>,
+    settlement: Res<Settlement>,
     mut visuals: Query<(&WorkerVisual, &mut Transform)>,
     mut axes: AxeTransforms,
 ) {
@@ -385,7 +386,8 @@ fn sync_worker(
         return;
     };
     for (mut axe, mut visible) in &mut axes {
-        *visible = if w.carrying.is_some()
+        *visible = if settlement.expansion.smithy_active(w.id)
+            || w.carrying.is_some()
             || w.carrying_grain.is_some()
             || w.carrying_wool.is_some()
             || w.carrying_salt.is_some()

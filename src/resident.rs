@@ -363,7 +363,18 @@ fn drive_graph(
             let Some(worker) = workers.iter().find(|w| w.id == owner) else {
                 continue;
             };
-            let sample = memory.update(owner, clip_for(worker), worker.facing, clock.0);
+            let clip = if let Some(pose) = settlement.expansion.smithy_pose(owner) {
+                if settlement.expansion.workshop_elapsed(owner).is_some() {
+                    Clip::Work
+                } else if pose.stride.abs() > 0.0001 {
+                    Clip::Walk
+                } else {
+                    Clip::Idle
+                }
+            } else {
+                clip_for(worker)
+            };
+            let sample = memory.update(owner, clip, worker.facing, clock.0);
             if let Ok(mut root) = roots.get_mut(character.actor) {
                 root.rotation =
                     Quat::from_rotation_y(if crate::fishing_boat::shipboard(worker.task) {
@@ -643,7 +654,7 @@ fn contact_ik(
                 &parents,
             );
         }
-        if worker.carrying.is_some() {
+        if worker.carrying.is_some() || settlement.expansion.smithy_carries_log(worker.id) {
             if let Some(chain) = character.arms[0] {
                 // Rig's left arm is +X in actor space. The other arm can swing.
                 let feet = actor.w_axis.truncate() - Vec3::Y * motion::WORKER_ROOT_HEIGHT;
@@ -658,7 +669,8 @@ fn contact_ik(
             }
             continue;
         }
-        let small = worker.carrying_grain.is_some()
+        let small = settlement.expansion.smithy_carrying(worker.id)
+            || worker.carrying_grain.is_some()
             || worker.carrying_wool.is_some()
             || worker.carrying_salt.is_some()
             || worker.carrying_fish.is_some()
@@ -666,7 +678,12 @@ fn contact_ik(
         if !small {
             continue;
         }
-        let centre = Vec3::new(worker.position.x + 0.3, 1.13, worker.position.y);
+        let centre = if settlement.expansion.smithy_carrying(worker.id) {
+            actor.w_axis.truncate() - Vec3::Y * motion::WORKER_ROOT_HEIGHT
+                + rotation * Vec3::new(0.26, 0.93, 0.32)
+        } else {
+            Vec3::new(worker.position.x + 0.3, 1.13, worker.position.y)
+        };
         let shoulders = character.arms.map(|chain| {
             chain
                 .and_then(|c| current_world(c[0], &transforms, &parents))
