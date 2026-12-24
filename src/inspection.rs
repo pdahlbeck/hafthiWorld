@@ -49,10 +49,11 @@ enum ResidentAction {
     BuildSmithy,
     WorkSmithy,
     RepeatSmithy,
+    CollectTools,
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 24] = [
+    const ALL: [Self; 25] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -76,6 +77,7 @@ impl ResidentAction {
         Self::BuildSmithy,
         Self::WorkSmithy,
         Self::RepeatSmithy,
+        Self::CollectTools,
         Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
@@ -103,6 +105,7 @@ impl ResidentAction {
             Self::BuildSmithy => "Build shared smithy",
             Self::WorkSmithy => "Work shared smithy",
             Self::RepeatSmithy => "Smithy repeat / pause",
+            Self::CollectTools => "Collect tools",
             Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
@@ -123,6 +126,10 @@ impl ResidentAction {
         }
         if self == Self::WorkSmithy {
             return s.expansion.can_work_smithy(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
+        }
+        if self == Self::CollectTools {
+            return s.expansion.can_collect_tools(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
         if self == Self::RepeatSmithy {
@@ -183,6 +190,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if self != Self::CollectTools {
+            s.expansion.cancel_queued_tools(id);
         }
         if !matches!(self, Self::RepeatSmithy | Self::WorkSmithy) {
             s.expansion.pause_smithy_repeat(id);
@@ -290,6 +300,10 @@ impl ResidentAction {
                     }
                     Self::FishBuiltBoat => s.expansion.order_skiff(id),
                     Self::RepeatSmithy => s.expansion.repeat_smithy(id),
+                    Self::CollectTools if s.expansion.order_collect_tools(id) => {
+                        "Tool collection ordered; the selected adult will collect a real stored tray."
+                    }
+                    Self::CollectTools => "No unclaimed toolkit available.",
                     Self::BuildSmithy | Self::WorkSmithy => {
                         if s.expansion.order_smithy(id, self == Self::WorkSmithy) {
                             if self == Self::WorkSmithy {
@@ -1582,6 +1596,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if let Some(inventory) = s.expansion.smithy_inventory(id) {
         let _ = write!(text, "\n{inventory}");
+        if s.expansion.has_toolkit(id) {
+            text.push_str(" | equipped: faster felling");
+        }
     }
     if let Some(status) = s.expansion.workshop_status(id) {
         if !s.expansion.specialist_active(id) {

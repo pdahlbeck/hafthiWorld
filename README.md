@@ -993,8 +993,16 @@ to continue automatically while spare timber and capacity permit. Pausing
 or assigning a different chore finishes a batch already underway; queued
 repeat work can be cancelled before its next payment. The resident card
 shows the three-tray store limit; each tray is visibly stored, with no free
-new output or implicit consumption. Using the tools in other work is a
-later stage. This original workshop is inspired by the documented, slightly
+new output or implicit consumption. Choose **Collect tools** on an eligible adult to collect one existing tray
+from the shared store. The named resident finishes their current trip, walks
+to the store, physically carries the tray back, and receives one permanent
+personal toolkit only when the trip ends. Collection and production take turns
+at this shared workplace; collection frees precisely one store slot on pickup.
+The same real trade-payment ID remains accounted for, and the same resident
+cannot collect another kit. Once equipped, their existing woodland-felling
+phase is 25% shorter (in addition to any Woodcutting specialty), with
+unchanged timber yield and capacity. The card displays their equipment;
+this is a fictional gameplay benefit, not a reconstruction. This original workshop is inspired by the documented, slightly
 later [Klints workshop](https://www.gotland-fieldschool.com/fieldschool/excavation2027/)'s compact shelter and working surface, not an exact
 reconstruction or a real-world metalworking process; the trade price and
 work times are game abstractions.

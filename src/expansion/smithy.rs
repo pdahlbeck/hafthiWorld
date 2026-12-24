@@ -36,6 +36,9 @@ enum Leg {
     CarryTools,
     ReturnWork,
     ReturnPause,
+    ToolQueued,
+    FetchKit,
+    CarryKit,
     Done,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -71,12 +74,17 @@ pub(super) struct Smithy {
     stored_payments: Vec<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     repeat: bool,
+    // Each issued kit keeps the identity of the physical metal payment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    equipped: Vec<(u32, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kit_cargo: Option<usize>,
 }
 impl Smithy {
     fn active(&self) -> bool {
         !matches!(
             self.leg,
-            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::Done
+            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::ToolQueued | Leg::Done
         )
     }
     fn stored_count(&self) -> usize {
@@ -155,6 +163,9 @@ impl Smithy {
             Leg::CarryTools => "Carrying finished tools to the shared store",
             Leg::ReturnWork => "Returning from the shared smithy",
             Leg::ReturnPause => "Returning; repeat paused before payment",
+            Leg::ToolQueued => "Tool collection queued: finishing current work first",
+            Leg::FetchKit => "Walking to the shared tool store",
+            Leg::CarryKit => "Carrying a toolkit back to the work area",
             Leg::Done if !self.has_room() => "Smithy: shared tool store full",
             Leg::Done => "Smithy: tool batch stored; ready for next batch",
         }
@@ -264,8 +275,48 @@ impl Expansion {
             payment: None,
             stored_payments: Vec::new(),
             repeat: false,
+            equipped: Vec::new(),
+            kit_cargo: None,
         });
         true
+    }
+    pub(crate) fn has_toolkit(&self, id: u32) -> bool {
+        self.smithy
+            .as_ref()
+            .is_some_and(|j| j.equipped.iter().any(|&(actor, _)| actor == id))
+    }
+    // Only completed trays are distributed. The single workshop dispatcher
+    // serializes collection and production, never both for the same tray.
+    pub(crate) fn can_collect_tools(&self, id: u32) -> bool {
+        self.smithy_adult(id)
+            && !self.has_toolkit(id)
+            && self.smithy.as_ref().is_some_and(|j| {
+                j.built && j.stored_count() > 0 && matches!(j.leg, Leg::Idle | Leg::Done)
+            })
+    }
+    pub(crate) fn order_collect_tools(&mut self, id: u32) -> bool {
+        if !self.can_collect_tools(id) {
+            return false;
+        }
+        let j = self.smithy.as_mut().unwrap();
+        if j.goods == Goods::ToolsStored {
+            j.stored_payments
+                .push(j.payment.take().expect("paid stored tray"));
+        }
+        j.goods = Goods::Offered;
+        j.actor = id;
+        j.repeat = false;
+        j.state(Leg::ToolQueued);
+        true
+    }
+    pub(crate) fn cancel_queued_tools(&mut self, id: u32) {
+        if let Some(j) = self
+            .smithy
+            .as_mut()
+            .filter(|j| j.actor == id && j.leg == Leg::ToolQueued)
+        {
+            j.state(Leg::Idle);
+        }
     }
     pub(crate) fn can_repeat_smithy(&self, id: u32) -> bool {
         self.smithy_adult(id)
@@ -363,6 +414,7 @@ impl Expansion {
         self.smithy.as_ref().is_some_and(|j| {
             j.actor == id
                 && (j.timber_cargo.is_some()
+                    || j.kit_cargo.is_some()
                     || matches!(j.goods, Goods::MetalCarried | Goods::ToolsCarried))
         })
     }
@@ -373,6 +425,9 @@ impl Expansion {
             .filter(|j| j.actor == id && j.active())?;
         if let Some(log) = j.timber_cargo {
             return Some(format!("timber #{}", log + 1));
+        }
+        if j.kit_cargo.is_some() {
+            return Some("personal toolkit".into());
         }
         match j.goods {
             Goods::MetalCarried => Some("imported metal parcel".into()),
@@ -421,26 +476,30 @@ impl Expansion {
         };
         founding(w.id)
             && j.actor == w.id
-            && matches!(j.leg, Leg::BuildQueued | Leg::WorkQueued)
+            && matches!(j.leg, Leg::BuildQueued | Leg::WorkQueued | Leg::ToolQueued)
             && w.smithy_available()
             && crate::world::walkable(w.position)
             && !blocks(w.position, self)
-            && super::workshops::spare_timber(s)
+            && (j.leg == Leg::ToolQueued || super::workshops::spare_timber(s))
             && Route::plan_avoiding(w.position, STOCKPILE, |p| blocks(p, self)).is_some()
-            && Route::plan_avoiding(j.workpoint(), w.position, |p| {
-                blocks(p, self) || j.footprint(p)
-            })
-            .is_some()
+            && if j.leg == Leg::ToolQueued {
+                Route::plan_avoiding(STOCKPILE, w.position, |p| blocks(p, self)).is_some()
+            } else {
+                Route::plan_avoiding(j.workpoint(), w.position, |p| {
+                    blocks(p, self) || j.footprint(p)
+                })
+                .is_some()
+            }
     }
     pub(crate) fn claim_founding_smithy(&mut self, w: &Worker) {
         let j = self.smithy.as_mut().expect("ready founding smithy");
         j.home = w.position;
         j.position = w.position;
         j.facing = w.facing;
-        j.state(if j.leg == Leg::BuildQueued {
-            Leg::FetchTimber
-        } else {
-            Leg::FetchPayment
+        j.state(match j.leg {
+            Leg::BuildQueued => Leg::FetchTimber,
+            Leg::ToolQueued => Leg::FetchKit,
+            _ => Leg::FetchPayment,
         });
     }
     pub(crate) fn sync_founding_smithy(&self, w: &mut Worker) {
@@ -473,6 +532,7 @@ impl Expansion {
         let next = match j.leg {
             Leg::BuildQueued if super::workshops::spare_timber(s) => Leg::FetchTimber,
             Leg::WorkQueued if super::workshops::spare_timber(s) => Leg::FetchPayment,
+            Leg::ToolQueued => Leg::FetchKit,
             _ => return,
         };
         let id = j.actor;
@@ -496,6 +556,12 @@ impl Expansion {
         } else {
             f.yard.pose(offset).position + door(slot) - crate::homestead::DOOR
         };
+        if next == Leg::FetchKit
+            && (Route::plan_avoiding(at, STOCKPILE, |p| blocks(p, self)).is_none()
+                || Route::plan_avoiding(STOCKPILE, at, |p| blocks(p, self)).is_none())
+        {
+            return;
+        }
         let j = self.smithy.as_mut().unwrap();
         j.home = at;
         j.position = at;
@@ -507,7 +573,7 @@ impl Expansion {
             return;
         };
         match j.leg {
-            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::Done => return,
+            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::ToolQueued | Leg::Done => return,
             Leg::FetchTimber | Leg::FetchPayment => {
                 if j.walk(STOCKPILE, dt, self) {
                     let build = j.leg == Leg::FetchTimber;
@@ -528,6 +594,21 @@ impl Expansion {
                             Leg::ReturnWork
                         });
                     }
+                }
+            }
+            Leg::FetchKit => {
+                if j.walk(STOCKPILE, dt, self) {
+                    j.kit_cargo = Some(j.stored_payments.remove(0));
+                    j.state(Leg::CarryKit);
+                }
+            }
+            Leg::CarryKit => {
+                if j.walk(j.home, dt, self) {
+                    let payment = j.kit_cargo.take().expect("real toolkit cargo");
+                    j.equipped.push((j.actor, payment));
+                    s.people
+                        .record(j.actor, s.calendar.date(), DeedKind::CollectedTools);
+                    j.state(Leg::Idle);
                 }
             }
             Leg::CarryTimber => {
@@ -671,10 +752,34 @@ impl Expansion {
             && j.timber_cargo
                 .is_none_or(|i| s.logs.get(i) == Some(&L::Carried))
             && j.stored_count() <= TOOL_CAPACITY
-            && j.stored_payments.len() < TOOL_CAPACITY
+            && (j.goods == Goods::Offered || j.stored_payments.len() < TOOL_CAPACITY)
+            && (j.kit_cargo.is_some() == (j.leg == Leg::CarryKit))
+            && (!matches!(j.leg, Leg::ToolQueued | Leg::FetchKit) || !j.stored_payments.is_empty())
+            && (!matches!(j.leg, Leg::ToolQueued | Leg::FetchKit | Leg::CarryKit)
+                || (j.goods == Goods::Offered && !self.has_toolkit(j.actor)))
+            && (!building || (j.equipped.is_empty() && j.kit_cargo.is_none()))
+            && j.kit_cargo.is_none_or(|i| {
+                s.logs.get(i) == Some(&L::MetalTrade)
+                    && !j.stored_payments.contains(&i)
+                    && j.payment != Some(i)
+                    && !j.equipped.iter().any(|&(_, batch)| batch == i)
+            })
+            && j.equipped.iter().enumerate().all(|(n, &(actor, i))| {
+                self.smithy_adult(actor)
+                    && (actor != 2 || s.coastal_assigned)
+                    && s.logs.get(i) == Some(&L::MetalTrade)
+                    && !j.stored_payments.contains(&i)
+                    && j.payment != Some(i)
+                    && !j.equipped[..n].iter().any(|&(a, b)| a == actor || b == i)
+            })
             && (!building || j.stored_payments.is_empty())
             && (!j.repeat || j.work_in_progress())
-            && paid == j.stored_payments.len() + usize::from(j.goods != Goods::Offered)
+            && (!j.work_in_progress() || j.goods == Goods::ToolsStored || j.has_room())
+            && paid
+                == j.stored_payments.len()
+                    + usize::from(j.goods != Goods::Offered)
+                    + j.equipped.len()
+                    + usize::from(j.kit_cargo.is_some())
             && (j.payment.is_some() == (j.goods != Goods::Offered))
             && j.payment.is_none_or(|i| {
                 s.logs.get(i) == Some(&L::MetalTrade) && !j.stored_payments.contains(&i)
@@ -914,7 +1019,7 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
                         Goods::Offered | Goods::MetalCarried | Goods::AtForge
                     )
             }
-            Part::Tools => j.goods == Goods::ToolsCarried,
+            Part::Tools => j.goods == Goods::ToolsCarried || j.kit_cargo.is_some(),
             Part::StoredTools(slot) => slot < j.stored_count(),
         };
         *visible = if show {
@@ -934,9 +1039,8 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
             );
             *t = root.mul_transform(v.local);
         } else if matches!(v.part, Part::Metal | Part::Tools) {
-            let root = match j.goods {
-                Goods::Offered => Transform::from_translation(origin(METAL_STOCK) + Vec3::Y * 0.16),
-                Goods::MetalCarried | Goods::ToolsCarried => {
+            let root = match (j.goods, v.part == Part::Tools && j.kit_cargo.is_some()) {
+                (_, true) => {
                     let scale = actor_scale(j.actor);
                     let rot = Quat::from_rotation_y(j.facing);
                     Transform::from_translation(
@@ -945,10 +1049,22 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
                     .with_rotation(rot)
                     .with_scale(Vec3::splat(scale))
                 }
-                Goods::AtForge => Transform::from_translation(
+                (Goods::Offered, false) => {
+                    Transform::from_translation(origin(METAL_STOCK) + Vec3::Y * 0.16)
+                }
+                (Goods::MetalCarried | Goods::ToolsCarried, false) => {
+                    let scale = actor_scale(j.actor);
+                    let rot = Quat::from_rotation_y(j.facing);
+                    Transform::from_translation(
+                        origin(j.position) + rot * Vec3::new(0.26, 0.93, 0.32) * scale,
+                    )
+                    .with_rotation(rot)
+                    .with_scale(Vec3::splat(scale))
+                }
+                (Goods::AtForge, false) => Transform::from_translation(
                     origin(j.site + Vec2::new(0.87, 0.42)) + Vec3::Y * 0.82,
                 ),
-                Goods::ToolsStored => {
+                (Goods::ToolsStored, false) => {
                     Transform::from_translation(origin(TOOL_STOCK) + Vec3::Y * 0.17)
                 }
             };

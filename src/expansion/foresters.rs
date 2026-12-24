@@ -255,12 +255,13 @@ impl Expansion {
         for i in 0..self.foresters.len() {
             let id = self.foresters[i].id;
             let fast = self.skill_of(id) == Some(Skill::Woodcutting);
+            let time = (if fast { 2. } else { 3. }) * if self.has_toolkit(id) { 0.75 } else { 1. };
             let Some(t) = &mut self.foresters[i].trip else {
                 continue;
             };
             if t.leg == Leg::Felling {
                 t.elapsed += dt;
-                if t.elapsed >= if fast { 2. } else { 3. } {
+                if t.elapsed >= time {
                     let first = s.fell_named_woodland(t.tree).expect("reserved tree");
                     t.first = Some(first);
                     s.logs[first] = LogLocation::Carried;

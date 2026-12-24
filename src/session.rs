@@ -2217,6 +2217,9 @@ mod tests {
 
     #[test]
     fn old_smithy_batch_is_retained_and_repeat_fills_the_real_tool_store() {
+        repeat_smithy_full_fixture();
+    }
+    fn repeat_smithy_full_fixture() -> Vec<u8> {
         use crate::{
             inspection::activate_resident_chore, people::DeedKind, simulation::LogLocation as L,
         };
@@ -2492,12 +2495,224 @@ mod tests {
                 ("mid.json", mid),
                 ("queued.json", queued),
                 ("carrying.json", carrying),
-                ("full.json", full_bytes),
+                ("full.json", full_bytes.clone()),
                 ("stopped.json", stopped),
                 ("paused.json", paused),
                 ("final.json", final_bytes),
             ] {
                 std::fs::write(std::path::Path::new(&path).join(file), payload).unwrap();
+            }
+        }
+        full_bytes
+    }
+
+    #[test]
+    fn old_full_tool_store_issues_real_kits_and_refills_with_new_payment() {
+        use crate::{
+            inspection::activate_resident_chore, people::DeedKind, simulation::LogLocation as L,
+        };
+        let old = if let Ok(path) = std::env::var("TOOLKIT_OLD_FULL") {
+            std::fs::read(path).unwrap()
+        } else {
+            repeat_smithy_full_fixture()
+        };
+        let snapshot = Snapshot::decode(&old).unwrap();
+        let initial = &snapshot.settlement;
+        let old_goods = (
+            initial.flock.wool,
+            initial.barter.salt,
+            initial.fishery.fish,
+        );
+        let old_j = serde_json::to_value(&initial.expansion).unwrap()["smithy"].clone();
+        let oldest = old_j["stored_payments"][0].as_u64().unwrap() as usize;
+        assert_eq!(initial.count(L::MetalTrade), 3);
+        assert!(!initial.expansion.has_toolkit(10));
+
+        // Measure the actual unassisted felling phase on the same adult,
+        // starting from the genuine previous-version full inventory.
+        fn timed_felling(game: &mut App, actor: u32) -> (usize, Vec<usize>) {
+            assert!(activate_resident_chore(game, actor, "Cut timber / pause"));
+            game.world_mut().resource_mut::<Session>().paused = false;
+            let mut ticks = 0;
+            let mut started = false;
+            for _ in 0..20000 {
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                if s.expansion.forestry_felling(actor) {
+                    started = true;
+                    ticks += 1;
+                } else if started {
+                    let logs: Vec<_> = s
+                        .logs
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, l)| matches!(l, L::Carried | L::Ground).then_some(i))
+                        .collect();
+                    return (ticks, logs);
+                }
+            }
+            panic!("named felling did not complete");
+        }
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        let (slow, slow_logs) = timed_felling(&mut game, 10);
+        assert!(slow >= 19);
+        snapshot.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+
+        assert!(!activate_resident_chore(&mut game, 11, "Collect tools"));
+        assert!(activate_resident_chore(&mut game, 10, "Collect tools"));
+        assert!(!activate_resident_chore(&mut game, 9, "Collect tools"));
+        assert!(!activate_resident_chore(&mut game, 3, "Work shared smithy"));
+        assert_eq!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .smithy_inventory(10)
+                .as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        let queued = bytes(&mut game);
+        // Cancelling before pickup doesn't change inventory.
+        assert!(activate_resident_chore(&mut game, 10, "Bring firewood"));
+        let s = game.world().resource::<Settlement>();
+        assert!(s.expansion.can_collect_tools(10));
+        assert_eq!(s.count(L::MetalTrade), 3);
+        Snapshot::decode(&queued).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        for _ in 0..4000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_smithy(s));
+            assert_eq!(s.count(L::MetalTrade), 3);
+            assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), old_goods);
+            if s.expansion.smithy_cargo_label(10).as_deref() == Some("personal toolkit") {
+                assert!(!s.expansion.has_toolkit(10));
+                assert_eq!(
+                    s.expansion.smithy_inventory(10).as_deref(),
+                    Some("Tools: 2/3 trays stored")
+                );
+                carried = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carried.expect("a physically collected tray");
+        // Direct settlement validation catches duplicate accounting even when
+        // a real payment is substituted for another valid payment.
+        let carry_snap = Snapshot::decode(&carried).unwrap();
+        let mut bad_s = serde_json::to_value(&carry_snap.settlement).unwrap();
+        assert_eq!(bad_s["expansion"]["smithy"]["kit_cargo"], oldest);
+        bad_s["expansion"]["smithy"]["kit_cargo"] =
+            bad_s["expansion"]["smithy"]["stored_payments"][0].clone();
+        let bad_s: Settlement = serde_json::from_value(bad_s).unwrap();
+        assert!(!bad_s.expansion.valid_smithy(&bad_s));
+        // Keep the worker, route and same tray through a save and camera switch.
+        carry_snap.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), carried);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..4000 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .has_toolkit(10)
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let delivered = bytes(&mut game);
+        let d = Snapshot::decode(&delivered).unwrap();
+        let s = &d.settlement;
+        assert!(s.expansion.has_toolkit(10) && !s.expansion.has_toolkit(9));
+        assert_eq!(s.count(L::MetalTrade), 3);
+        assert_eq!(
+            serde_json::to_value(&s.expansion).unwrap()["smithy"]["equipped"],
+            serde_json::json!([[10, oldest]])
+        );
+        assert_eq!(
+            s.people
+                .get(10)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::CollectedTools)
+                .count(),
+            1
+        );
+        assert!(!activate_resident_chore(&mut game, 10, "Collect tools"));
+        let (fast, fast_logs) = timed_felling(&mut game, 10);
+        assert!(fast < slow, "equipped phase {fast} vs plain {slow}");
+        assert_eq!(fast_logs, slow_logs, "same two actual wood IDs");
+        let felling = bytes(&mut game);
+
+        // Rewind delivery (before the new chopping), then refill the exact
+        // slot. The issued payment remains accounted for, not reused.
+        Snapshot::decode(&delivered)
+            .unwrap()
+            .restore(game.world_mut());
+        assert!(activate_resident_chore(&mut game, 3, "Work shared smithy"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..8000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.smithy_inventory(3).as_deref() == Some("Tools: 3/3 trays stored")
+                && !s.expansion.smithy_active(3)
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let refilled = bytes(&mut game);
+        let final_s = Snapshot::decode(&refilled).unwrap();
+        let s = &final_s.settlement;
+        assert_eq!(s.count(L::MetalTrade), 4);
+        assert_eq!(
+            s.expansion.smithy_inventory(3).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        assert!(s.expansion.has_toolkit(10));
+        assert_eq!(s.logs[oldest], L::MetalTrade);
+        assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), old_goods);
+        assert!(!s.expansion.can_work_smithy(3));
+        // The same old ECS actor can collect a separate existing tray.
+        assert!(activate_resident_chore(&mut game, 1, "Collect tools"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..4000 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .has_toolkit(1)
+            {
+                break;
+            }
+        }
+        let founder = bytes(&mut game);
+        let f = Snapshot::decode(&founder).unwrap();
+        assert!(f.settlement.expansion.has_toolkit(1));
+        assert!(f.settlement.expansion.has_toolkit(10));
+        assert_eq!(f.settlement.count(L::MetalTrade), 4);
+        assert_eq!(
+            f.settlement.expansion.smithy_inventory(1).as_deref(),
+            Some("Tools: 2/3 trays stored")
+        );
+        if let Ok(dir) = std::env::var("TOOLKIT_FIXTURES") {
+            for (file, data) in [
+                ("old.json", old),
+                ("queued.json", queued),
+                ("carrying.json", carried),
+                ("delivered.json", delivered),
+                ("felling.json", felling),
+                ("refilled.json", refilled),
+                ("founder.json", founder),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), data).unwrap();
             }
         }
     }
