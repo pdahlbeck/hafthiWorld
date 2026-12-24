@@ -48,10 +48,11 @@ enum ResidentAction {
     BuildBrewery,
     BuildSmithy,
     WorkSmithy,
+    RepeatSmithy,
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -74,6 +75,7 @@ impl ResidentAction {
         Self::BuildBrewery,
         Self::BuildSmithy,
         Self::WorkSmithy,
+        Self::RepeatSmithy,
         Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
@@ -100,6 +102,7 @@ impl ResidentAction {
             Self::BuildBrewery => "Build brew house & brew",
             Self::BuildSmithy => "Build shared smithy",
             Self::WorkSmithy => "Work shared smithy",
+            Self::RepeatSmithy => "Smithy repeat / pause",
             Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
@@ -120,6 +123,10 @@ impl ResidentAction {
         }
         if self == Self::WorkSmithy {
             return s.expansion.can_work_smithy(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
+        }
+        if self == Self::RepeatSmithy {
+            return s.expansion.can_repeat_smithy(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
         if self == Self::WoodlandLocal {
@@ -176,6 +183,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if !matches!(self, Self::RepeatSmithy | Self::WorkSmithy) {
+            s.expansion.pause_smithy_repeat(id);
         }
         if self != Self::WoodlandLocal {
             s.expansion.pause_forestry(id);
@@ -279,6 +289,7 @@ impl ResidentAction {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
                     }
                     Self::FishBuiltBoat => s.expansion.order_skiff(id),
+                    Self::RepeatSmithy => s.expansion.repeat_smithy(id),
                     Self::BuildSmithy | Self::WorkSmithy => {
                         if s.expansion.order_smithy(id, self == Self::WorkSmithy) {
                             if self == Self::WorkSmithy {
@@ -1568,6 +1579,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         if !s.expansion.smithy_active(id) {
             let _ = write!(text, "\n{status}");
         }
+    }
+    if let Some(inventory) = s.expansion.smithy_inventory(id) {
+        let _ = write!(text, "\n{inventory}");
     }
     if let Some(status) = s.expansion.workshop_status(id) {
         if !s.expansion.specialist_active(id) {

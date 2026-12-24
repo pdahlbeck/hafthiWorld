@@ -976,7 +976,7 @@ When the third farmstead is completed and inhabited, select an existing worker (
 adult in the newer households and choose **Build shared smithy**. One shared
 workplace is allowed; the builder brings two spare physical logs, assembles
 the visible shelter and returns home. Then select either the builder or
-another eligible adult and choose **Work shared smithy**. The first
+another eligible adult and choose **Work shared smithy**. Each
 abstract metal import is exchanged at the shore booth for one actual spare
 timber unit. It has a separate material ledger and does not use or replace
 any of the old four wool payments, two salt offers or fish. The named worker
@@ -986,9 +986,15 @@ specialists complete the work faster; the random roll is not an access gate.
 The existing founding workers finish the current trip and cargo before
 leaving for the smithy, using their same persistent resident and position;
 while queued without materials they may continue ordinary work. Children
-and visiting families cannot take these adult jobs. The first tray
-is stored for future use; further production and tool consumption are later
-stages. This original workshop is inspired by the documented, slightly
+and visiting families cannot take these adult jobs. Each finished tray stays
+in the shared store, identified by its own actual timber payment. Choose
+**Work shared smithy** again for one more batch, or **Smithy repeat / pause**
+to continue automatically while spare timber and capacity permit. Pausing
+or assigning a different chore finishes a batch already underway; queued
+repeat work can be cancelled before its next payment. The resident card
+shows the three-tray store limit; each tray is visibly stored, with no free
+new output or implicit consumption. Using the tools in other work is a
+later stage. This original workshop is inspired by the documented, slightly
 later [Klints workshop](https://www.gotland-fieldschool.com/fieldschool/excavation2027/)'s compact shelter and working surface, not an exact
 reconstruction or a real-world metalworking process; the trade price and
 work times are game abstractions.
