@@ -21,10 +21,13 @@ enum Piece {
     ChildTorso,
     ChildLeg(f32),
     Basket,
-    Yard,
+    Yard(Vec2),
     Feed,
+    Crate,
     Egg(usize),
 }
+#[derive(Component)]
+struct Site(usize); // 0 is the founding farm; 1.. are permanent migrant slots.
 #[derive(Clone)]
 struct Shape {
     mesh: Handle<Mesh>,
@@ -93,58 +96,70 @@ fn setup(
     let boots = paint(&sphere, (0.21, 0.17, 0.13));
     let basket = paint(&sphere, (0.64, 0.43, 0.23));
 
-    for (i, nest) in NESTS.into_iter().enumerate() {
-        let (body, wings) = if i == 0 {
-            (&amber, &dark)
-        } else {
-            (&cream, &slate)
-        };
-        commands
-            .spawn((Piece::Hen(i), Transform::default(), Visibility::Hidden))
-            .with_children(|hen| {
-                hen.spawn(body.scaled((0., 0.26, 0.), (0.13, 0.147, 0.205)));
-                hen.spawn(body.scaled((0., 0.284, 0.105), (0.112, 0.137, 0.133)));
-                for side in [-1., 1.] {
-                    hen.spawn(
-                        wings.mesh(
-                            Transform::from_xyz(side * 0.104, 0.267, -0.024)
-                                .with_scale(Vec3::new(0.038, 0.087, 0.147))
-                                .with_rotation(Quat::from_rotation_x(-0.15)),
-                        ),
-                    );
+    for site in 0..=crate::expansion::SITES.len() {
+        for (i, nest) in NESTS.into_iter().enumerate() {
+            let (body, wings) = if i == 0 {
+                (&amber, &dark)
+            } else {
+                (&cream, &slate)
+            };
+            commands
+                .spawn((
+                    Site(site),
+                    Piece::Hen(i),
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .with_children(|hen| {
+                    hen.spawn(body.scaled((0., 0.26, 0.), (0.13, 0.147, 0.205)));
+                    hen.spawn(body.scaled((0., 0.284, 0.105), (0.112, 0.137, 0.133)));
+                    for side in [-1., 1.] {
+                        hen.spawn(
+                            wings.mesh(
+                                Transform::from_xyz(side * 0.104, 0.267, -0.024)
+                                    .with_scale(Vec3::new(0.038, 0.087, 0.147))
+                                    .with_rotation(Quat::from_rotation_x(-0.15)),
+                            ),
+                        );
+                        hen.spawn((
+                            Site(site),
+                            Piece::HenLeg(i, side),
+                            Transform::default(),
+                            Visibility::Inherited,
+                        ))
+                        .with_children(|leg| {
+                            leg.spawn(legs.scaled((0., -0.066, 0.), (0.013, 0.073, 0.013)));
+                            for toe in [-1.0, 0.0, 1.0] {
+                                leg.spawn(
+                                    legs.mesh(
+                                        Transform::from_xyz(toe * 0.012, -0.126, 0.029)
+                                            .with_scale(Vec3::new(0.006, 0.006, 0.033))
+                                            .with_rotation(Quat::from_rotation_y(toe * 0.34)),
+                                    ),
+                                );
+                            }
+                        });
+                    }
+                    for (j, x) in [-0.08, -0.026, 0.026, 0.08].into_iter().enumerate() {
+                        hen.spawn(
+                            wings.mesh(
+                                Transform::from_xyz(x, 0.37 + (j % 2) as f32 * 0.012, -0.196)
+                                    .with_scale(Vec3::new(0.031, 0.123, 0.032))
+                                    .with_rotation(Quat::from_euler(
+                                        EulerRot::XYZ,
+                                        -0.68,
+                                        0.,
+                                        -x * 3.2,
+                                    )),
+                            ),
+                        );
+                    }
                     hen.spawn((
-                        Piece::HenLeg(i, side),
+                        Site(site),
+                        Piece::Head(i),
                         Transform::default(),
                         Visibility::Inherited,
                     ))
-                    .with_children(|leg| {
-                        leg.spawn(legs.scaled((0., -0.066, 0.), (0.013, 0.073, 0.013)));
-                        for toe in [-1.0, 0.0, 1.0] {
-                            leg.spawn(
-                                legs.mesh(
-                                    Transform::from_xyz(toe * 0.012, -0.126, 0.029)
-                                        .with_scale(Vec3::new(0.006, 0.006, 0.033))
-                                        .with_rotation(Quat::from_rotation_y(toe * 0.34)),
-                                ),
-                            );
-                        }
-                    });
-                }
-                for (j, x) in [-0.08, -0.026, 0.026, 0.08].into_iter().enumerate() {
-                    hen.spawn(
-                        wings.mesh(
-                            Transform::from_xyz(x, 0.37 + (j % 2) as f32 * 0.012, -0.196)
-                                .with_scale(Vec3::new(0.031, 0.123, 0.032))
-                                .with_rotation(Quat::from_euler(
-                                    EulerRot::XYZ,
-                                    -0.68,
-                                    0.,
-                                    -x * 3.2,
-                                )),
-                        ),
-                    );
-                }
-                hen.spawn((Piece::Head(i), Transform::default(), Visibility::Inherited))
                     .with_children(|head| {
                         head.spawn(
                             body.mesh(
@@ -175,180 +190,262 @@ fn setup(
                             ),
                         );
                     });
-            });
-        commands
-            .spawn((
-                Piece::Yard,
-                Transform::from_translation(base(nest)),
-                Visibility::Hidden,
-            ))
-            .with_children(|n| {
-                n.spawn(straw.scaled((0., 0.044, 0.), (0.213, 0.046, 0.18)));
-                for angle in (0..13).map(|k| k as f32 * std::f32::consts::TAU / 13.) {
-                    n.spawn(
-                        straw.mesh(
-                            Transform::from_xyz(angle.cos() * 0.188, 0.066, angle.sin() * 0.147)
+                });
+            commands
+                .spawn((
+                    Site(site),
+                    Piece::Yard(nest),
+                    Transform::from_translation(base(nest)),
+                    Visibility::Hidden,
+                ))
+                .with_children(|n| {
+                    n.spawn(straw.scaled((0., 0.044, 0.), (0.213, 0.046, 0.18)));
+                    for angle in (0..13).map(|k| k as f32 * std::f32::consts::TAU / 13.) {
+                        n.spawn(
+                            straw.mesh(
+                                Transform::from_xyz(
+                                    angle.cos() * 0.188,
+                                    0.066,
+                                    angle.sin() * 0.147,
+                                )
                                 .with_scale(Vec3::new(0.080, 0.034, 0.034))
                                 .with_rotation(Quat::from_rotation_y(-angle + 1.3)),
-                        ),
-                    );
-                }
-                n.spawn(wood.scaled((0., 0.114, -0.237), (0.46, 0.22, 0.07)));
-                for side in [-1., 1.] {
-                    n.spawn(wood.scaled((side * 0.236, 0.075, -0.076), (0.064, 0.14, 0.32)));
-                }
-            });
-    }
-    commands
-        .spawn((
-            Piece::Feed,
-            Transform::from_translation(base(crate::poultry::FEED_SPOT)),
-            Visibility::Hidden,
-        ))
-        .with_children(|feed| {
-            for i in 0..11 {
-                let angle = i as f32 * 2.4;
-                let radius = 0.025 + i as f32 * 0.011;
-                feed.spawn(straw.scaled(
-                    (radius * angle.cos(), 0.018, radius * angle.sin()),
-                    (0.023, 0.013, 0.014),
-                ));
-            }
-        });
-    let pantry = crate::household::PANTRY;
-    commands
-        .spawn((
-            Piece::Yard,
-            Transform::from_translation(base(pantry)),
-            Visibility::Hidden,
-        ))
-        .with_children(|b| {
-            b.spawn(basket.scaled((0.55, 0.10, -0.18), (0.24, 0.05, 0.16)));
-            for x in [0.32, 0.78] {
-                b.spawn(basket.scaled((x, 0.14, -0.18), (0.040, 0.052, 0.15)));
-            }
-        });
-    commands
-        .spawn((Piece::Child, Transform::default(), Visibility::Hidden))
-        .with_children(|child| {
-            for side in [-1., 1.] {
-                child
-                    .spawn((
-                        Piece::ChildLeg(side),
-                        Transform::default(),
-                        Visibility::Inherited,
-                    ))
-                    .with_children(|leg| {
-                        leg.spawn(trousers.scaled((0., -0.137, 0.), (0.057, 0.177, 0.054)));
-                        leg.spawn(boots.scaled((0., -0.270, 0.039), (0.065, 0.049, 0.096)));
-                    });
-            }
-            child
-                .spawn((
-                    Piece::ChildTorso,
-                    Transform::default(),
-                    Visibility::Inherited,
-                ))
-                .with_children(|body| {
-                    body.spawn(tunic.scaled((0., 0.143, 0.), (0.178, 0.216, 0.102)));
-                    body.spawn(skirt.scaled((0., -0.029, 0.), (0.174, 0.24, 0.101)));
-                    body.spawn(belt.scaled((0., 0.062, 0.), (0.166, 0.027, 0.105)));
-                    body.spawn(skin.scaled((0., 0.326, 0.008), (0.046, 0.062, 0.044)));
-                    body.spawn(skin.scaled((0., 0.449, 0.020), (0.099, 0.122, 0.092)));
-                    body.spawn(hair.scaled((0., 0.491, -0.009), (0.104, 0.103, 0.093)));
-                    body.spawn(skin.scaled((0., 0.446, 0.112), (0.021, 0.025, 0.024)));
-                    for side in [-1., 1.] {
-                        body.spawn(
-                            skin.scaled((side * 0.094, 0.442, 0.022), (0.016, 0.026, 0.022)),
-                        );
-                        body.spawn(eye.scaled((side * 0.036, 0.467, 0.099), (0.008, 0.007, 0.006)));
-                        body.spawn(
-                            tunic.mesh(
-                                Transform::from_xyz(side * 0.155, 0.143, 0.066)
-                                    .with_scale(Vec3::new(0.052, 0.138, 0.052))
-                                    .with_rotation(Quat::from_euler(
-                                        EulerRot::XYZ,
-                                        -0.59,
-                                        0.,
-                                        side * 0.27,
-                                    )),
                             ),
                         );
-                        body.spawn(skin.scaled((side * 0.139, 0.14, 0.236), (0.035, 0.042, 0.043)));
                     }
-                    body.spawn((Piece::Basket, Transform::default(), Visibility::Hidden))
-                        .with_children(|b| {
-                            b.spawn(basket.scaled((0., -0.024, 0.), (0.169, 0.034, 0.12)));
-                            for (x, z) in [(0.15, 0.), (-0.15, 0.), (0., 0.105), (0., -0.105)] {
-                                b.spawn(basket.scaled(
-                                    (x, 0.02, z),
-                                    (
-                                        if x == 0. { 0.146 } else { 0.024 },
-                                        0.044,
-                                        if z == 0. { 0.112 } else { 0.023 },
+                    n.spawn(wood.scaled((0., 0.114, -0.237), (0.46, 0.22, 0.07)));
+                    for side in [-1., 1.] {
+                        n.spawn(wood.scaled((side * 0.236, 0.075, -0.076), (0.064, 0.14, 0.32)));
+                    }
+                });
+        }
+        commands
+            .spawn((
+                Site(site),
+                Piece::Feed,
+                Transform::from_translation(base(crate::poultry::FEED_SPOT)),
+                Visibility::Hidden,
+            ))
+            .with_children(|feed| {
+                for i in 0..11 {
+                    let angle = i as f32 * 2.4;
+                    let radius = 0.025 + i as f32 * 0.011;
+                    feed.spawn(straw.scaled(
+                        (radius * angle.cos(), 0.018, radius * angle.sin()),
+                        (0.023, 0.013, 0.014),
+                    ));
+                }
+            });
+        let pantry = crate::household::PANTRY;
+        commands
+            .spawn((
+                Site(site),
+                Piece::Yard(pantry),
+                Transform::from_translation(base(pantry)),
+                Visibility::Hidden,
+            ))
+            .with_children(|b| {
+                b.spawn(basket.scaled((0.55, 0.10, -0.18), (0.24, 0.05, 0.16)));
+                for x in [0.32, 0.78] {
+                    b.spawn(basket.scaled((x, 0.14, -0.18), (0.040, 0.052, 0.15)));
+                }
+            });
+        if site == 0 {
+            commands
+                .spawn((
+                    Site(site),
+                    Piece::Child,
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .with_children(|child| {
+                    for side in [-1., 1.] {
+                        child
+                            .spawn((
+                                Site(site),
+                                Piece::ChildLeg(side),
+                                Transform::default(),
+                                Visibility::Inherited,
+                            ))
+                            .with_children(|leg| {
+                                leg.spawn(trousers.scaled((0., -0.137, 0.), (0.057, 0.177, 0.054)));
+                                leg.spawn(boots.scaled((0., -0.270, 0.039), (0.065, 0.049, 0.096)));
+                            });
+                    }
+                    child
+                        .spawn((
+                            Site(site),
+                            Piece::ChildTorso,
+                            Transform::default(),
+                            Visibility::Inherited,
+                        ))
+                        .with_children(|body| {
+                            body.spawn(tunic.scaled((0., 0.143, 0.), (0.178, 0.216, 0.102)));
+                            body.spawn(skirt.scaled((0., -0.029, 0.), (0.174, 0.24, 0.101)));
+                            body.spawn(belt.scaled((0., 0.062, 0.), (0.166, 0.027, 0.105)));
+                            body.spawn(skin.scaled((0., 0.326, 0.008), (0.046, 0.062, 0.044)));
+                            body.spawn(skin.scaled((0., 0.449, 0.020), (0.099, 0.122, 0.092)));
+                            body.spawn(hair.scaled((0., 0.491, -0.009), (0.104, 0.103, 0.093)));
+                            body.spawn(skin.scaled((0., 0.446, 0.112), (0.021, 0.025, 0.024)));
+                            for side in [-1., 1.] {
+                                body.spawn(
+                                    skin.scaled(
+                                        (side * 0.094, 0.442, 0.022),
+                                        (0.016, 0.026, 0.022),
                                     ),
-                                ));
+                                );
+                                body.spawn(
+                                    eye.scaled((side * 0.036, 0.467, 0.099), (0.008, 0.007, 0.006)),
+                                );
+                                body.spawn(
+                                    tunic.mesh(
+                                        Transform::from_xyz(side * 0.155, 0.143, 0.066)
+                                            .with_scale(Vec3::new(0.052, 0.138, 0.052))
+                                            .with_rotation(Quat::from_euler(
+                                                EulerRot::XYZ,
+                                                -0.59,
+                                                0.,
+                                                side * 0.27,
+                                            )),
+                                    ),
+                                );
+                                body.spawn(
+                                    skin.scaled((side * 0.139, 0.14, 0.236), (0.035, 0.042, 0.043)),
+                                );
                             }
+                            body.spawn((
+                                Site(site),
+                                Piece::Basket,
+                                Transform::default(),
+                                Visibility::Hidden,
+                            ))
+                            .with_children(|b| {
+                                b.spawn(basket.scaled((0., -0.024, 0.), (0.169, 0.034, 0.12)));
+                                for (x, z) in [(0.15, 0.), (-0.15, 0.), (0., 0.105), (0., -0.105)] {
+                                    b.spawn(basket.scaled(
+                                        (x, 0.02, z),
+                                        (
+                                            if x == 0. { 0.146 } else { 0.024 },
+                                            0.044,
+                                            if z == 0. { 0.112 } else { 0.023 },
+                                        ),
+                                    ));
+                                }
+                            });
                         });
                 });
-        });
-    for i in 0..SLOTS {
-        commands.spawn((
-            Piece::Egg(i),
-            Visibility::Hidden,
-            egg.scaled((0., 0., 0.), (0.042, 0.033, 0.055)),
-        ));
+        } else {
+            // The acquired pair travels in a small slatted transport basket.
+            commands
+                .spawn((
+                    Site(site),
+                    Piece::Crate,
+                    Transform::default(),
+                    Visibility::Hidden,
+                ))
+                .with_children(|c| {
+                    c.spawn(wood.scaled((0., -0.12, 0.), (0.52, 0.07, 0.38)));
+                    for x in [-0.24, 0.24] {
+                        c.spawn(wood.scaled((x, 0.02, 0.), (0.055, 0.30, 0.38)));
+                    }
+                    for z in [-0.17, 0.17] {
+                        for y in [-0.06, 0.04, 0.14] {
+                            c.spawn(wood.scaled((0., y, z), (0.52, 0.045, 0.055)));
+                        }
+                    }
+                    c.spawn(amber.scaled((-0.13, 0.10, 0.), (0.09, 0.13, 0.13)));
+                    c.spawn(cream.scaled((0.13, 0.10, 0.), (0.09, 0.13, 0.13)));
+                });
+        }
+        for i in 0..SLOTS {
+            commands.spawn((
+                Site(site),
+                Piece::Egg(i),
+                Visibility::Hidden,
+                egg.scaled((0., 0., 0.), (0.042, 0.033, 0.055)),
+            ));
+        }
     }
 }
 
 fn sync(
     settlement: Res<Settlement>,
     clock: Res<SimulationClock>,
-    mut meshes: Query<(&Piece, &mut Visibility, &mut Transform)>,
+    mut meshes: Query<(&Site, &Piece, &mut Visibility, &mut Transform)>,
 ) {
-    let Some(p) = &settlement.poultry else {
-        for (piece, mut vis, _) in &mut meshes {
-            if matches!(
-                piece,
-                Piece::Hen(_) | Piece::Yard | Piece::Feed | Piece::Child | Piece::Egg(_)
-            ) && *vis != Visibility::Hidden
-            {
+    for (site, piece, mut vis, mut tr) in &mut meshes {
+        let local = site
+            .0
+            .checked_sub(1)
+            .and_then(|slot| settlement.expansion.local_hens(slot));
+        if matches!(piece, Piece::Crate) {
+            if let Some((at, yaw, scale)) = local.and_then(|p| p.crate_pose()) {
+                let rot = Quat::from_rotation_y(yaw);
+                *tr = Transform::from_translation(
+                    base(at) + rot * Vec3::new(0.22, 0.95, 0.34) * scale,
+                )
+                .with_rotation(rot)
+                .with_scale(Vec3::splat(scale));
+                *vis = Visibility::Inherited;
+            } else {
                 *vis = Visibility::Hidden;
             }
+            continue;
         }
-        return;
-    };
-    let hens = std::array::from_fn::<_, HENS, _>(|i| p.hen_pose(i));
-    let child = &p.child;
-    let t = clock.0 as f32;
-    let step = if child.phase.walking() {
-        (t * 13.0).sin()
-    } else {
-        0.
-    };
-    let lean = match child.phase {
-        Chore::Pick | Chore::ScatterFeed => 0.58,
-        Chore::PutAway => 0.26,
-        _ => 0.05,
-    };
-    let child_y = step.abs() * 0.019;
-    let carry_root = Vec3::new(0., 0.385 + child_y, 0.);
-    let basket_pos = Vec3::new(0., 0.14, 0.24);
-    let tilt = Quat::from_rotation_x(lean);
-    let yaw = Quat::from_rotation_y(child.facing);
-    for (piece, mut vis, mut tr) in &mut meshes {
+        let flock = if site.0 == 0 {
+            settlement.poultry.as_ref()
+        } else {
+            local.and_then(|p| p.flock.as_ref())
+        };
+        let Some(p) = flock else {
+            // Hidden root meshes already hide their descendants.
+            if matches!(
+                piece,
+                Piece::Hen(_) | Piece::Yard(_) | Piece::Feed | Piece::Child | Piece::Egg(_)
+            ) {
+                *vis = Visibility::Hidden;
+            }
+            continue;
+        };
+        let map = |v: Vec2| local.map_or(v, |q| q.map(v));
+        let turn = local.map_or(0., |q| q.angle());
+        let child = &p.child;
+        let t = clock.0 as f32;
+        let step = if child.phase.walking() {
+            (t * 13.).sin()
+        } else {
+            0.
+        };
+        let lean = match child.phase {
+            Chore::Pick | Chore::ScatterFeed => 0.58,
+            Chore::PutAway => 0.26,
+            _ => 0.05,
+        };
+        let carry_root = Vec3::new(0., 0.385 + step.abs() * 0.019, 0.);
+        let basket_pos = Vec3::new(0., 0.14, 0.24);
+        let tilt = Quat::from_rotation_x(lean);
+        let yaw = Quat::from_rotation_y(child.facing + turn);
         let shown = match *piece {
-            Piece::Yard => true,
-            Piece::Feed => p.feed_at_spot,
+            Piece::Yard(at) => {
+                *tr = Transform::from_translation(base(map(at)))
+                    .with_rotation(Quat::from_rotation_y(turn));
+                true
+            }
+            Piece::Feed => {
+                *tr = Transform::from_translation(base(map(crate::poultry::FEED_SPOT)))
+                    .with_rotation(Quat::from_rotation_y(turn));
+                p.feed_at_spot
+            }
             Piece::Hen(i) => {
-                let pose = &hens[i];
-                let p = base(pose.position)
+                let pose = p.hen_pose(i);
+                let at = base(map(pose.position))
                     + Vec3::Y * (pose.gait.sin().abs() * 0.015 - pose.settling * 0.041);
-                *tr = Transform::from_translation(p).with_rotation(Quat::from_rotation_y(pose.yaw));
+                *tr = Transform::from_translation(at)
+                    .with_rotation(Quat::from_rotation_y(pose.yaw + turn));
                 true
             }
             Piece::Head(i) => {
-                let pose = &hens[i];
+                let pose = p.hen_pose(i);
                 *tr = Transform::from_xyz(
                     0.,
                     0.264 - pose.peck * 0.052,
@@ -360,7 +457,7 @@ fn sync(
                 true
             }
             Piece::HenLeg(i, side) => {
-                let pose = &hens[i];
+                let pose = p.hen_pose(i);
                 *tr = Transform::from_xyz(side * 0.061, 0.135, 0.012)
                     .with_rotation(Quat::from_rotation_x(pose.gait.sin() * side * 0.4));
                 true
@@ -384,35 +481,38 @@ fn sync(
                 tr.translation = basket_pos;
                 true
             }
+            Piece::Crate => false,
             Piece::Egg(i) => {
                 match p.eggs[i] {
                     Egg::Unlaid => {}
-                    Egg::Nest(nest) => tr.translation = base(NESTS[nest]) + Vec3::Y * 0.097,
+                    Egg::Nest(nest) => tr.translation = base(map(NESTS[nest])) + Vec3::Y * 0.097,
                     Egg::Carried => {
-                        tr.translation = base(child.position)
-                            + yaw * (carry_root + tilt * (basket_pos + Vec3::Y * 0.040))
+                        tr.translation = if local.is_some() {
+                            base(map(child.position)) + yaw * Vec3::new(-0.15, 0.56, 0.22)
+                        } else {
+                            base(child.position)
+                                + yaw * (carry_root + tilt * (basket_pos + Vec3::Y * 0.040))
+                        };
                     }
                     Egg::Pantry => {
                         let j = p.eggs[..i].iter().filter(|&&e| e == Egg::Pantry).count();
-                        tr.translation = base(crate::household::PANTRY)
-                            + Vec3::new(
-                                0.44 + (j % 2) as f32 * 0.15,
-                                0.141,
-                                -0.24 + (j / 2) as f32 * 0.126,
-                            );
+                        tr.translation = base(map(crate::household::PANTRY))
+                            + Quat::from_rotation_y(turn)
+                                * Vec3::new(
+                                    0.44 + (j % 2) as f32 * 0.15,
+                                    0.141,
+                                    -0.24 + (j / 2) as f32 * 0.126,
+                                );
                     }
                 }
                 p.eggs[i] != Egg::Unlaid
             }
         };
-        let intended = if shown {
+        *vis = if shown {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
-        if *vis != intended {
-            *vis = intended;
-        }
     }
 }
 
@@ -433,9 +533,9 @@ mod tests {
         app.update();
         let eid = app
             .world_mut()
-            .query::<(Entity, &Piece)>()
+            .query::<(Entity, &Piece, &Site)>()
             .iter(app.world())
-            .find_map(|(e, p)| matches!(p, Piece::Egg(0)).then_some(e))
+            .find_map(|(e, p, site)| (site.0 == 0 && matches!(p, Piece::Egg(0))).then_some(e))
             .unwrap();
         assert_eq!(
             *app.world().get::<Visibility>(eid).unwrap(),
@@ -443,9 +543,9 @@ mod tests {
         );
         let hen = app
             .world_mut()
-            .query::<(Entity, &Piece)>()
+            .query::<(Entity, &Piece, &Site)>()
             .iter(app.world())
-            .find_map(|(e, p)| matches!(p, Piece::Hen(0)).then_some(e))
+            .find_map(|(e, p, site)| (site.0 == 0 && matches!(p, Piece::Hen(0))).then_some(e))
             .unwrap();
         let initial = app.world().get::<Transform>(hen).unwrap().translation;
         let advance = |app: &mut App, seconds: f64, allow: bool| {
@@ -506,9 +606,19 @@ mod tests {
         app.update();
         assert_eq!(
             app.world_mut()
-                .query::<&Piece>()
+                .query::<(&Piece, &Site, &Visibility)>()
                 .iter(app.world())
-                .filter(|p| matches!(p, Piece::Hen(_)))
+                .filter(|(p, site, visibility)| matches!(p, Piece::Hen(_))
+                    && site.0 == 0
+                    && **visibility == Visibility::Inherited)
+                .count(),
+            HENS
+        );
+        assert_eq!(
+            app.world_mut()
+                .query::<(&Piece, &Visibility)>()
+                .iter(app.world())
+                .filter(|(p, v)| matches!(p, Piece::Hen(_)) && **v == Visibility::Inherited)
                 .count(),
             HENS
         );

@@ -50,10 +50,11 @@ enum ResidentAction {
     WorkSmithy,
     RepeatSmithy,
     CollectTools,
+    AcquireHens,
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 26] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -78,6 +79,7 @@ impl ResidentAction {
         Self::WorkSmithy,
         Self::RepeatSmithy,
         Self::CollectTools,
+        Self::AcquireHens,
         Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
@@ -106,6 +108,7 @@ impl ResidentAction {
             Self::WorkSmithy => "Work shared smithy",
             Self::RepeatSmithy => "Smithy repeat / pause",
             Self::CollectTools => "Collect tools",
+            Self::AcquireHens => "Acquire hens",
             Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
@@ -119,6 +122,12 @@ impl ResidentAction {
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
+        }
+        if s.expansion.local_child(id).is_some() {
+            return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::AcquireHens {
+            return s.expansion.can_order_hens(id);
         }
         if self == Self::BuildSmithy {
             return s.expansion.can_build_smithy(id)
@@ -266,11 +275,27 @@ impl ResidentAction {
                         "Firewood ordered for the second farmstead."
                     }
                     Self::BringFuel => "Firewood is already ordered for the second farmstead.",
-                    Self::CollectEgg if s.poultry.as_mut().is_some_and(|p| p.order_collect()) => {
+                    Self::CollectEgg if s.expansion.local_egg_order(id, false) => {
+                        "Egg collection ordered for this household."
+                    }
+                    Self::FeedHens if s.expansion.local_egg_order(id, true) => {
+                        "Hen feeding ordered for this household."
+                    }
+                    Self::AcquireHens if s.expansion.order_hens(id) => {
+                        "Hens ordered; this adult brings a real surplus timber payment to the booth."
+                    }
+                    Self::AcquireHens => "No clear hen yard or household already has hens ordered.",
+                    Self::CollectEgg
+                        if id == crate::poultry::CHILD
+                            && s.poultry.as_mut().is_some_and(|p| p.order_collect()) =>
+                    {
                         "Egg collection ordered; waits for a nest egg and pantry room."
                     }
                     Self::CollectEgg => "Egg collection is already queued.",
-                    Self::FeedHens if s.poultry.as_mut().is_some_and(|p| p.order_feed()) => {
+                    Self::FeedHens
+                        if id == crate::poultry::CHILD
+                            && s.poultry.as_mut().is_some_and(|p| p.order_feed()) =>
+                    {
                         "Hen feeding ordered; the child will finish any egg trip first."
                     }
                     Self::FeedHens => {
@@ -1013,6 +1038,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
+            if let Some(p) = s.expansion.local_hens(slot) {
+                if let Some(flock) = &p.flock {
+                    let _ = write!(
+                        details,
+                        "\nOwn hens: 2 | {} eggs in pantry | {} gathered",
+                        flock.pantry(),
+                        flock.delivered
+                    );
+                } else {
+                    details.push_str("\nHens ordered");
+                }
+            }
             if let Some(field) = &f.field {
                 let farm = &field.farm;
                 let _ = write!(
@@ -1587,6 +1624,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         let _ = write!(text, "\nQueued: {work}");
         if let Some(reason) = wait {
             let _ = write!(text, " ({reason})");
+        }
+    }
+    if let Some(status) = s.expansion.poultry_status(id) {
+        if !s.expansion.poultry_active(id) {
+            let _ = write!(text, "\n{status}");
         }
     }
     if let Some(status) = s.expansion.smithy_status(id) {

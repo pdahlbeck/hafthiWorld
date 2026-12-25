@@ -106,6 +106,7 @@ impl Snapshot {
             || !s.expansion.valid_skiffs()
             || !s.expansion.valid_hunts()
             || !s.expansion.valid_foresters(s)
+            || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
             || !s.valid_booth_support(&self.workers)
@@ -3630,6 +3631,9 @@ mod tests {
 
     #[test]
     fn five_house_save_grows_to_ten_with_real_families_and_roundtrips() {
+        ten_house_fixture();
+    }
+    fn ten_house_fixture() -> Vec<u8> {
         use crate::{
             expansion::{Phase, SITES, id_for},
             simulation::LogLocation as L,
@@ -3749,7 +3753,226 @@ mod tests {
         game.world_mut().resource_mut::<CameraRig>().toggle();
         assert_eq!(bytes(&mut game), completed);
         if let Ok(path) = std::env::var("TEN_HOME_FIXTURE") {
-            std::fs::write(path, completed).unwrap();
+            std::fs::write(path, &completed).unwrap();
+        }
+        completed
+    }
+
+    #[test]
+    fn old_ten_house_save_acquires_independent_hens_and_feeds_two_homes() {
+        use crate::{
+            inspection::activate_resident_chore,
+            people::DeedKind,
+            poultry::{Chore, Egg},
+            simulation::LogLocation as L,
+        };
+        let old = if let Ok(path) = std::env::var("LOCAL_HENS_OLD") {
+            std::fs::read(path).unwrap()
+        } else {
+            ten_house_fixture()
+        };
+        let snap = Snapshot::decode(&old).unwrap();
+        let mut game = smithy_app();
+        snap.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            s.stop_woodland();
+        }
+        let baseline = bytes(&mut game);
+        let b = Snapshot::decode(&baseline).unwrap();
+        let trade = (
+            b.settlement.flock.wool,
+            b.settlement.barter.salt,
+            b.settlement.fishery.fish,
+        );
+        let mut e = b.settlement.expansion.clone();
+        for slot in 0..crate::expansion::SITES.len() {
+            let id = e.member_ids(slot)[0];
+            assert!(
+                e.order_hens(id),
+                "no safe future yard for household {}",
+                3 + slot
+            );
+        }
+        assert!(!activate_resident_chore(&mut game, 11, "Acquire hens"));
+        assert!(!activate_resident_chore(&mut game, 11, "Collect egg"));
+        assert!(activate_resident_chore(&mut game, 9, "Acquire hens"));
+        assert!(activate_resident_chore(&mut game, 29, "Acquire hens"));
+        assert!(!activate_resident_chore(&mut game, 10, "Acquire hens"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut transport = None;
+        let mut ready = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if transport.is_none()
+                && s.expansion
+                    .local_hens(0)
+                    .is_some_and(|p| p.crate_pose().is_some())
+            {
+                assert_eq!(s.count(L::PoultryTrade(3)), 1);
+                assert!(s.expansion.local_hens(0).unwrap().flock.is_none());
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                transport = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            let s = game.world().resource::<Settlement>();
+            if [0, 3].iter().all(|&slot| {
+                s.expansion
+                    .local_hens(slot)
+                    .is_some_and(|p| p.flock.is_some())
+            }) && !s.expansion.poultry_active(9)
+                && !s.expansion.poultry_active(29)
+            {
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "both households received hens");
+        assert!(transport.is_some());
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let arrived = bytes(&mut game);
+        let s = &Snapshot::decode(&arrived).unwrap().settlement;
+        assert_eq!(s.count(L::PoultryTrade(3)), 1);
+        assert_eq!(s.count(L::PoultryTrade(6)), 1);
+        assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), trade);
+        for id in [9, 29] {
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredHens)
+                    .count(),
+                1
+            );
+        }
+        let p = s.expansion.local_hens(0).unwrap();
+        let hen_at = p.map(p.flock.as_ref().unwrap().hen_pose(0).position);
+        assert!(crate::world::walkable(hen_at));
+        assert!(activate_resident_chore(&mut game, 11, "Collect egg"));
+        assert!(activate_resident_chore(&mut game, 31, "Collect egg"));
+        assert!(activate_resident_chore(&mut game, 11, "Feed hens"));
+        assert!(!activate_resident_chore(&mut game, 11, "Build boat"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut egg_trip = None;
+        let mut fed = false;
+        let mut peck = false;
+        let mut moved = false;
+        for _ in 0..4000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let p = s.expansion.local_hens(0).unwrap();
+            let flock = p.flock.as_ref().unwrap();
+            fed |= flock.feed_at_spot || flock.child.phase == Chore::ScatterFeed;
+            peck |= flock.hen_pose(0).peck > 0.6;
+            moved |= p.map(flock.hen_pose(0).position).distance(hen_at) > 0.3;
+            if egg_trip.is_none() && flock.eggs.contains(&Egg::Carried) {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                egg_trip = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            let s = game.world().resource::<Settlement>();
+            if crate::expansion::stores(&s.expansion, 3).unwrap().eggs_used == 1
+                && crate::expansion::stores(&s.expansion, 6).unwrap().eggs_used == 1
+            {
+                break;
+            }
+        }
+        let final_bytes = bytes(&mut game);
+        let final_s = Snapshot::decode(&final_bytes).unwrap();
+        assert!(fed && peck && moved && egg_trip.is_some());
+        for (slot, home) in [(0, 3), (3, 6)] {
+            let s = &final_s.settlement;
+            let f = s
+                .expansion
+                .local_hens(slot)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap();
+            assert_eq!(f.delivered, 1);
+            assert_eq!(
+                crate::expansion::stores(&s.expansion, home)
+                    .unwrap()
+                    .eggs_used,
+                1
+            );
+            assert!(f.valid(1));
+        }
+        let s = &final_s.settlement;
+        assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), trade);
+        let mut corrupt = serde_json::to_value(s).unwrap();
+        corrupt["expansion"]["local_poultry"][0]["payment"] =
+            corrupt["expansion"]["local_poultry"][1]["payment"].clone();
+        let corrupt: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(!corrupt.expansion.valid_local_poultry(&corrupt));
+        // A live routine starts both children's own egg trips without clicking
+        // either child's menu. No second acquisition or payment may occur.
+        Snapshot::decode(&arrived)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..4000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if [0, 3].iter().all(|&slot| {
+                s.expansion
+                    .local_hens(slot)
+                    .unwrap()
+                    .flock
+                    .as_ref()
+                    .unwrap()
+                    .delivered
+                    > 0
+            }) {
+                break;
+            }
+        }
+        let auto = bytes(&mut game);
+        let s = &Snapshot::decode(&auto).unwrap().settlement;
+        assert!([0, 3].iter().all(|&slot| {
+            s.expansion
+                .local_hens(slot)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap()
+                .delivered
+                > 0
+        }));
+        assert_eq!(s.count(L::PoultryTrade(3)), 1);
+        assert_eq!(s.count(L::PoultryTrade(6)), 1);
+        if let Ok(dir) = std::env::var("LOCAL_HENS_FIXTURES") {
+            for (file, payload) in [
+                ("old.json", old),
+                ("baseline.json", baseline),
+                ("queued.json", queued),
+                ("bringing.json", transport.unwrap()),
+                ("arrived.json", arrived),
+                ("egg.json", egg_trip.unwrap()),
+                ("final.json", final_bytes),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
         }
     }
 

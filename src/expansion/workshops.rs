@@ -154,9 +154,10 @@ fn local_grain(e: &Expansion, id: u32) -> Option<(usize, u64)> {
 pub(super) fn site_clear(e: &Expansion, site: Vec2) -> bool {
     // All future family plots and fields retain their room. Keep the two
     // existing landings, shared store, paths and other workshop sites clear.
-    !super::SITES
-        .iter()
-        .any(|q| (site - *q).abs().x < 3.2 && (site - *q).abs().y < 3.8)
+    !e.poultry_site_reserved(site)
+        && !super::SITES
+            .iter()
+            .any(|q| (site - *q).abs().x < 3.2 && (site - *q).abs().y < 3.8)
         && !super::fields::CENTERS
             .iter()
             .any(|q| (site - *q).abs().x < 3.0 && (site - *q).abs().y < 3.0)
@@ -277,7 +278,9 @@ impl Expansion {
             })
     }
     pub(crate) fn specialist_active(&self, id: u32) -> bool {
-        self.smithy_active(id) || self.workshops.iter().any(|j| j.actor() == id && j.active())
+        self.poultry_active(id)
+            || self.smithy_active(id)
+            || self.workshops.iter().any(|j| j.actor() == id && j.active())
     }
     pub(super) fn workshop_pose(&self, id: u32) -> Option<Pose> {
         let j = self
