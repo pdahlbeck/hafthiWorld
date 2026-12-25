@@ -2508,6 +2508,369 @@ mod tests {
         full_bytes
     }
 
+    // Generate a genuine prior-version seven-household village with a full
+    // old tool store and one already issued kit. No fabricated inventory.
+    fn seven_home_smithy_fixture() -> Vec<u8> {
+        use crate::{
+            expansion::Phase, inspection::activate_resident_chore, simulation::LogLocation as L,
+        };
+        let mut game = smithy_app();
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.expansion.set_new_game_skill_seed(362);
+            s.household_routine = false;
+            s.order_homestead();
+            for tree in 0..3 {
+                s.request_harvest(tree);
+            }
+            s.toggle_woodland();
+        }
+        let mut ready = false;
+        for _ in 0..42000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready().is_some_and(|slot| slot < 5) && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if s.stored() < 15 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+            if s.expansion
+                .families
+                .iter()
+                .filter(|f| f.phase == Phase::Settled)
+                .count()
+                == 5
+                && s.stored() >= 15
+            {
+                s.stop_woodland();
+                ready = true;
+                break;
+            }
+        }
+        assert!(ready, "seven genuine completed houses and surplus");
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 9, "Build shared smithy"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..15000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.can_work_smithy(9) {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(
+            &mut game,
+            9,
+            "Smithy repeat / pause"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..24000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.smithy_inventory(9).as_deref() == Some("Tools: 3/3 trays stored")
+                && !s.expansion.smithy_active(9)
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 10, "Collect tools"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..10000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.has_toolkit(10) && !s.expansion.smithy_active(10) {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(&mut game, 9, "Work shared smithy"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..10000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.smithy_inventory(9).as_deref() == Some("Tools: 3/3 trays stored")
+                && !s.expansion.smithy_active(9)
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        assert_eq!(
+            s.expansion
+                .families
+                .iter()
+                .filter(|f| f.phase == Phase::Settled)
+                .count(),
+            5
+        );
+        assert!(s.expansion.has_toolkit(10));
+        assert_eq!(s.count(L::MetalTrade), 4);
+        assert_eq!(
+            s.expansion.smithy_inventory(9).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        bytes(&mut game)
+    }
+
+    #[test]
+    fn eight_occupied_homes_unlock_distinct_game_equipment_without_consuming_tools() {
+        use crate::{
+            expansion::Phase, inspection::activate_resident_chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = if let Ok(path) = std::env::var("EQUIPMENT_OLD_SEVEN") {
+            std::fs::read(path).unwrap()
+        } else {
+            seven_home_smithy_fixture()
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+        let b = Snapshot::decode(&old).unwrap().settlement;
+        assert_eq!(b.expansion.completed_homes(), 7);
+        let tool_ids: Vec<_> = b
+            .logs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| (*l == L::MetalTrade).then_some(i))
+            .collect();
+        assert_eq!(tool_ids.len(), 4);
+        let original_equipped =
+            serde_json::to_value(&b.expansion).unwrap()["smithy"]["equipped"].clone();
+        let original_trade = (b.flock.wool, b.barter.salt, b.fishery.fish);
+        assert!(b.expansion.has_toolkit(10));
+        assert_eq!(
+            b.expansion.equipment_inventory(9).as_deref(),
+            Some("Weapons locked: 7/8 completed homes")
+        );
+        assert!(!activate_resident_chore(&mut game, 9, "Forge weapons"));
+        assert!(!activate_resident_chore(&mut game, 3, "Forge weapons"));
+        assert!(b.expansion.can_collect_tools(9));
+        assert_eq!(
+            b.expansion.smithy_inventory(9).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+
+        // The eighth family actually enters, hauls its reserved timber, and
+        // builds on the same saved world. Starting the build isn't enough.
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut in_build = false;
+        for _ in 0..18000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.expansion.ready() == Some(5) && s.stored() >= 2 {
+                s.order_homestead();
+            }
+            if s.expansion
+                .families
+                .get(5)
+                .is_some_and(|f| f.phase == Phase::Assembling)
+            {
+                in_build = true;
+                break;
+            }
+        }
+        assert!(in_build);
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(!activate_resident_chore(&mut game, 9, "Forge weapons"));
+        assert!(!activate_resident_chore(&mut game, 1, "Forge weapons"));
+        let under = bytes(&mut game);
+        let n = Snapshot::decode(&under).unwrap();
+        assert_eq!(n.settlement.expansion.completed_homes(), 7);
+        n.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), under);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..12000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.completed_homes() == 8 {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let gate = bytes(&mut game);
+        let s = Snapshot::decode(&gate).unwrap().settlement;
+        assert_eq!(s.expansion.completed_homes(), 8);
+        assert_eq!(s.count(L::ExpansionBuilt(8)), 2);
+        assert_eq!(
+            s.expansion.equipment_inventory(9).as_deref(),
+            Some("Weapon equipment: 0/4 stored")
+        );
+        assert_eq!(
+            s.expansion.smithy_inventory(9).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        assert!(!activate_resident_chore(&mut game, 11, "Forge weapons"));
+        assert!(!activate_resident_chore(&mut game, 9, "Work shared smithy"));
+        assert!(!activate_resident_chore(
+            &mut game,
+            9,
+            "Smithy repeat / pause"
+        ));
+
+        // Unpaid queued order can be cancelled; full existing store stays
+        // exactly accounted for even after archiving its last tool tray.
+        let mut cloned = s.expansion.clone();
+        assert!(cloned.order_equipment(9));
+        cloned.cancel_queued_equipment(9);
+        assert_eq!(
+            cloned.smithy_inventory(9).as_deref(),
+            Some("Tools: 3/3 trays stored")
+        );
+        assert!(cloned.can_order_equipment(9));
+        assert_eq!(
+            cloned.equipment_inventory(9).as_deref(),
+            Some("Weapon equipment: 0/4 stored")
+        );
+        // Gather real stock if the eighth building used most of the surplus.
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.stored() < 13 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..16000 {
+            game.update();
+            if game.world().resource::<Settlement>().stored() >= 13 {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let stocked = bytes(&mut game);
+
+        let mut mid = None;
+        let mut delivered = None;
+        let mut seen = Vec::new();
+        for (number, actor) in [9, 3, 10, 9].into_iter().enumerate() {
+            assert!(
+                activate_resident_chore(&mut game, actor, "Forge weapons"),
+                "order {number}"
+            );
+            assert!(!activate_resident_chore(&mut game, 29, "Forge weapons"));
+            assert!(!activate_resident_chore(
+                &mut game,
+                actor,
+                "Smithy repeat / pause"
+            ));
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..16000 {
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                assert!(s.expansion.valid_smithy(s));
+                let job = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+                if mid.is_none() && job["goods"] == "EquipmentCarried" {
+                    assert_eq!(s.count(L::EquipmentTrade), 1);
+                    assert_eq!(
+                        s.expansion.smithy_cargo_label(actor).as_deref(),
+                        Some("weapon equipment crate")
+                    );
+                    assert_eq!(
+                        s.expansion.equipment_inventory(actor).as_deref(),
+                        Some("Weapon equipment: 0/4 stored")
+                    );
+                    let data = bytes(&mut game);
+                    Snapshot::decode(&data).unwrap().restore(game.world_mut());
+                    game.world_mut().resource_mut::<CameraRig>().toggle();
+                    assert_eq!(bytes(&mut game), data);
+                    mid = Some(data);
+                    game.world_mut().resource_mut::<Session>().paused = false;
+                }
+                let s = game.world().resource::<Settlement>();
+                let job = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+                if job["equipment_payments"]
+                    .as_array()
+                    .is_some_and(|p| p.len() == number + 1)
+                    && !s.expansion.smithy_active(actor)
+                {
+                    break;
+                }
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+            let data = bytes(&mut game);
+            let s = Snapshot::decode(&data).unwrap().settlement;
+            let job = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+            let ids: Vec<_> = job["equipment_payments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_u64().unwrap() as usize)
+                .collect();
+            assert_eq!(ids.len(), number + 1);
+            let log = ids[number];
+            assert_eq!(s.logs[log], L::EquipmentTrade);
+            assert!(!seen.contains(&log));
+            seen.push(log);
+            assert_eq!(s.count(L::EquipmentTrade), number + 1);
+            assert_eq!(s.count(L::MetalTrade), 4);
+            assert!(tool_ids.iter().all(|&id| s.logs[id] == L::MetalTrade));
+            assert_eq!(job["equipped"], original_equipped);
+            assert_eq!(
+                s.expansion.smithy_inventory(9).as_deref(),
+                Some("Tools: 3/3 trays stored")
+            );
+            assert_eq!(
+                (s.flock.wool, s.barter.salt, s.fishery.fish),
+                original_trade
+            );
+            assert_eq!(
+                s.people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::StoredWeaponEquipment)
+                    .count(),
+                if actor == 9 && number == 3 { 2 } else { 1 }
+            );
+            if number == 0 {
+                delivered = Some(data);
+            }
+        }
+        assert!(mid.is_some());
+        assert!(!activate_resident_chore(&mut game, 9, "Forge weapons"));
+        let final_bytes = bytes(&mut game);
+        let snap = Snapshot::decode(&final_bytes).unwrap();
+        assert!(snap.settlement.expansion.can_collect_tools(3));
+        assert_eq!(
+            snap.settlement.expansion.equipment_inventory(9).as_deref(),
+            Some("Weapon equipment: 4/4 stored")
+        );
+        let mut bad = serde_json::to_value(&snap.settlement).unwrap();
+        bad["expansion"]["smithy"]["equipment_payments"][0] =
+            bad["expansion"]["smithy"]["equipment_payments"][1].clone();
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_smithy(&bad));
+        let mut bad = serde_json::to_value(&snap.settlement).unwrap();
+        bad["expansion"]["smithy"]["equipment_payments"][0] = serde_json::json!(tool_ids[0]);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_smithy(&bad));
+        snap.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), final_bytes);
+        if let Ok(dir) = std::env::var("EQUIPMENT_FIXTURES") {
+            for (file, payload) in [
+                ("seven.json", old),
+                ("under.json", under),
+                ("eight.json", gate),
+                ("stocked.json", stocked),
+                ("carried.json", mid.unwrap()),
+                ("delivered.json", delivered.unwrap()),
+                ("full.json", final_bytes),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn old_full_tool_store_issues_real_kits_and_refills_with_new_payment() {
         use crate::{
