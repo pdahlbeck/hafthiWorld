@@ -90,6 +90,7 @@ impl LocalPoultry {
     }
     fn safe(&self, e: &Expansion) -> bool {
         self.turn < 4
+            && !e.pasture_site_reserved(self.centre, RADIUS)
             && self.centre.distance(door(self.slot)) <= 10.
             && !e
                 .local_poultry
@@ -181,9 +182,12 @@ impl Expansion {
         true
     }
     pub(crate) fn poultry_site_reserved(&self, pos: Vec2) -> bool {
+        self.poultry_clearance(pos, 1.8)
+    }
+    pub(crate) fn poultry_clearance(&self, pos: Vec2, margin: f32) -> bool {
         self.local_poultry
             .iter()
-            .any(|p| p.centre.distance(pos) < RADIUS + 1.8)
+            .any(|p| p.centre.distance(pos) < RADIUS + margin)
     }
     pub(crate) fn poultry_active(&self, id: u32) -> bool {
         self.local_poultry
@@ -391,7 +395,8 @@ impl Expansion {
                         && !blocks(p.map(flock.child.position), self)
                 })
                 && (!p.active()
-                    || (!self.smithy_active(p.actor)
+                    || (!self.pasture_active(p.actor)
+                        && !self.smithy_active(p.actor)
                         && !self
                             .workshops
                             .iter()

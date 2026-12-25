@@ -155,6 +155,7 @@ pub(super) fn site_clear(e: &Expansion, site: Vec2) -> bool {
     // All future family plots and fields retain their room. Keep the two
     // existing landings, shared store, paths and other workshop sites clear.
     !e.poultry_site_reserved(site)
+        && !e.pasture_site_reserved(site, 1.8)
         && !super::SITES
             .iter()
             .any(|q| (site - *q).abs().x < 3.2 && (site - *q).abs().y < 3.8)
@@ -278,7 +279,8 @@ impl Expansion {
             })
     }
     pub(crate) fn specialist_active(&self, id: u32) -> bool {
-        self.poultry_active(id)
+        self.pasture_active(id)
+            || self.poultry_active(id)
             || self.smithy_active(id)
             || self.workshops.iter().any(|j| j.actor() == id && j.active())
     }

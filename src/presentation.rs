@@ -502,6 +502,7 @@ fn sync_logs(
                 | LogLocation::WorkshopBuilt(_)
                 | LogLocation::MetalTrade
                 | LogLocation::PoultryTrade(_)
+                | LogLocation::SheepTrade(_)
                 | LogLocation::BoothShelf
                 | LogLocation::Burned(_)
         ) {
