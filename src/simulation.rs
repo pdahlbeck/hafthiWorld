@@ -64,6 +64,7 @@ pub enum LogLocation {
     ExpansionBuilt(u32),
     WorkshopBuilt(u32),
     MetalTrade,
+    EquipmentTrade,
     PoultryTrade(u32),
     SheepTrade(u32),
     Home(u32),

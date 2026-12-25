@@ -1036,3 +1036,18 @@ These first four bundles are finite local stock; further craft/trade use
 and renewed production are future stages. The founding trade flock, four
 trade wool IDs and existing loose craft wool remain separate. Older saves
 have no new animal yard or paid stock until a player orders it.
+
+The shared smithy unlocks a separate **Forge weapons** order once eight
+**inhabited residential farmsteads** are finished (not sheds, decorative
+structures, visitors or an incomplete eighth farmhouse). The resident card
+reports the threshold, then a separate four-crate weapon-equipment store.
+Choose an available adult; each order uses one real spare timber payment in
+the village's fictional barter economy, a generic timed workshop duty, and
+physical delivery of a sealed game-equipment crate to the shared store.
+The original tool store, issued toolkits, and the coastal salt/wool/fish
+ledger are unchanged, even if the tool store is full. The order can be
+cancelled before it starts; a paid batch finishes before another job.
+This is deliberately abstract game inventory, not a reconstruction of weapon
+manufacture, weapon statistics or combat. Equipment issue and expeditions
+are later gameplay stages. Older saves retain their actual goods without
+receiving free equipment.

@@ -48,6 +48,7 @@ enum ResidentAction {
     BuildBrewery,
     BuildSmithy,
     WorkSmithy,
+    ForgeEquipment,
     RepeatSmithy,
     CollectTools,
     AcquireHens,
@@ -56,7 +57,7 @@ enum ResidentAction {
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 28] = [
+    const ALL: [Self; 29] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -79,6 +80,7 @@ impl ResidentAction {
         Self::BuildBrewery,
         Self::BuildSmithy,
         Self::WorkSmithy,
+        Self::ForgeEquipment,
         Self::RepeatSmithy,
         Self::CollectTools,
         Self::AcquireHens,
@@ -110,6 +112,7 @@ impl ResidentAction {
             Self::BuildBrewery => "Build brew house & brew",
             Self::BuildSmithy => "Build shared smithy",
             Self::WorkSmithy => "Work shared smithy",
+            Self::ForgeEquipment => "Forge weapons",
             Self::RepeatSmithy => "Smithy repeat / pause",
             Self::CollectTools => "Collect tools",
             Self::AcquireHens => "Acquire hens",
@@ -143,6 +146,10 @@ impl ResidentAction {
         }
         if self == Self::BuildSmithy {
             return s.expansion.can_build_smithy(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
+        }
+        if self == Self::ForgeEquipment {
+            return s.expansion.can_order_equipment(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
         if self == Self::WorkSmithy {
@@ -211,6 +218,9 @@ impl ResidentAction {
     fn order(self, id: u32, s: &mut Settlement, worker: Option<&Worker>, ui: &mut OrderState) {
         if !self.allowed(id, s, worker) {
             return;
+        }
+        if self != Self::ForgeEquipment {
+            s.expansion.cancel_queued_equipment(id);
         }
         if self != Self::CollectTools {
             s.expansion.cancel_queued_tools(id);
@@ -346,6 +356,12 @@ impl ResidentAction {
                         "Sowing needs an idle field with ready seed and no uncollected harvest."
                     }
                     Self::FishBuiltBoat => s.expansion.order_skiff(id),
+                    Self::ForgeEquipment if s.expansion.order_equipment(id) => {
+                        "Equipment ordered; waits for a spare payment and free smithy."
+                    }
+                    Self::ForgeEquipment => {
+                        "Equipment needs eight occupied homes, an available smithy and store room."
+                    }
                     Self::RepeatSmithy => s.expansion.repeat_smithy(id),
                     Self::CollectTools if s.expansion.order_collect_tools(id) => {
                         "Tool collection ordered; the selected adult will collect a real stored tray."
@@ -1679,6 +1695,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         if s.expansion.has_toolkit(id) {
             text.push_str(" | equipped: faster felling");
         }
+    }
+    if let Some(inventory) = s.expansion.equipment_inventory(id) {
+        let _ = write!(text, "\n{inventory}");
     }
     if let Some(status) = s.expansion.workshop_status(id) {
         if !s.expansion.specialist_active(id) {

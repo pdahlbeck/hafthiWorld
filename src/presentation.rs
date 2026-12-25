@@ -501,6 +501,7 @@ fn sync_logs(
                 | LogLocation::ExpansionBuilt(_)
                 | LogLocation::WorkshopBuilt(_)
                 | LogLocation::MetalTrade
+                | LogLocation::EquipmentTrade
                 | LogLocation::PoultryTrade(_)
                 | LogLocation::SheepTrade(_)
                 | LogLocation::BoothShelf
