@@ -604,6 +604,7 @@ pub(super) fn eat_home(
     fish: &mut [FishLocation],
     skiffs: &mut [Skiff],
     hunters: &mut [super::hunters::Hunter],
+    poultry: Option<&mut crate::poultry::Poultry>,
 ) {
     let mut physical = fish.to_vec();
     let mut ids = Vec::new();
@@ -618,7 +619,16 @@ pub(super) fn eat_home(
         .filter(|h| h.household() == home.id)
         .map(|h| &mut h.hunt)
         .collect();
-    home.advance_food_with_hunts(dt, grain, &mut physical, None, None, None, None, &mut game);
+    home.advance_food_with_hunts(
+        dt,
+        grain,
+        &mut physical,
+        poultry,
+        None,
+        None,
+        None,
+        &mut game,
+    );
     let shared = fish.len();
     fish.copy_from_slice(&physical[..shared]);
     for (index, i) in ids.into_iter().enumerate() {

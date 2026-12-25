@@ -1006,3 +1006,20 @@ this is a fictional gameplay benefit, not a reconstruction. This original worksh
 later [Klints workshop](https://www.gotland-fieldschool.com/fieldschool/excavation2027/)'s compact shelter and working surface, not an exact
 reconstruction or a real-world metalworking process; the trade price and
 work times are game abstractions.
+
+### Hens at the newer farmsteads
+
+A settled migrant adult can choose **Acquire hens** from the resident bar.
+The new hen yard needs a clear place near the farmstead, outside existing
+houses, crop plots and other work sites. The adult finishes their current
+trip, brings one real surplus timber payment to the shore booth, then carries
+the household's pair of hens home in a small slatted transport basket.
+The new household's birds walk, pause to peck and lay eggs in their own
+nests. Their child can choose **Collect egg** or **Feed hens**; when household
+routines are enabled, egg collection also continues automatically while
+their pantry has room. The same physical egg moves from nest to basket/hand
+to the household's own pantry, then is eaten on its ordinary ration clock.
+Each farmstead owns and tracks its own pair and egg slots. The founding hens,
+their pantry, the shared sheep and all coastal trade goods retain their
+existing behavior. The timber exchange and productive cycles are fictional
+game balance, not a reconstruction of actual prices or husbandry practices.

@@ -451,9 +451,12 @@ impl Supplies {
             && home.id == id
             && !home.supply_ordered
             && !home.hearth.ordered
-            && home.eggs_used == 0
             && home.milk_used == 0
-            && home.fish_used.saturating_add(home.game_used) <= home.food_used
+            && home
+                .fish_used
+                .saturating_add(home.game_used)
+                .saturating_add(home.eggs_used)
+                <= home.food_used
             && (0.0..=crate::household::RATION_SECONDS).contains(&home.next_use())
             && (0.0..=crate::hearth::FUEL_SECONDS).contains(&home.hearth.next_use())
             && (0.0..HANDLING).contains(&self.handling)
@@ -469,6 +472,12 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
     for f in &mut s.expansion.families {
         if let Some(supply) = &mut f.supplies {
             let home = &mut supply.household;
+            let poultry = s
+                .expansion
+                .local_poultry
+                .iter_mut()
+                .find(|p| super::id_for(p.slot) == home.id)
+                .and_then(|p| p.flock.as_mut());
             if let Some(field) = &mut f.field {
                 use crate::farming::GRAIN_UNITS;
                 field.farm.grow((dt - winter).max(0.0));
@@ -482,6 +491,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.fishery.fish,
                     &mut s.expansion.skiffs,
                     &mut s.expansion.hunters,
+                    poultry,
                 );
                 field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
                 s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
@@ -493,6 +503,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.fishery.fish,
                     &mut s.expansion.skiffs,
                     &mut s.expansion.hunters,
+                    poultry,
                 );
             }
             home.hearth.advance(winter, home.id, &mut s.logs);
@@ -508,6 +519,7 @@ pub(crate) fn cargo(expansion: &Expansion) -> impl Iterator<Item = Cargo> + '_ {
         .chain(expansion.workshop_cargo())
         .chain(expansion.forester_cargo())
         .chain(expansion.smithy_cargo())
+        .chain(expansion.poultry_cargo())
 }
 
 pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {
@@ -593,7 +605,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.smithy_carrying(id)
+    expansion.poultry_carrying(id)
+        || expansion.smithy_carrying(id)
         || expansion.hunt_carrying(id)
         || expansion.skiff_carrying(id)
         || expansion.workshop_carrying(id)
