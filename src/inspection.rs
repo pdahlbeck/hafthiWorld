@@ -51,10 +51,12 @@ enum ResidentAction {
     RepeatSmithy,
     CollectTools,
     AcquireHens,
+    AcquireSheep,
+    ShearOwn,
     FishBuiltBoat,
 }
 impl ResidentAction {
-    const ALL: [Self; 26] = [
+    const ALL: [Self; 28] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -80,6 +82,8 @@ impl ResidentAction {
         Self::RepeatSmithy,
         Self::CollectTools,
         Self::AcquireHens,
+        Self::AcquireSheep,
+        Self::ShearOwn,
         Self::FishBuiltBoat,
     ];
     fn label(self) -> &'static str {
@@ -109,6 +113,8 @@ impl ResidentAction {
             Self::RepeatSmithy => "Smithy repeat / pause",
             Self::CollectTools => "Collect tools",
             Self::AcquireHens => "Acquire hens",
+            Self::AcquireSheep => "Acquire sheep",
+            Self::ShearOwn => "Shear own sheep",
             Self::FishBuiltBoat => "Fish with built boat / pause",
         }
     }
@@ -125,6 +131,12 @@ impl ResidentAction {
         }
         if s.expansion.local_child(id).is_some() {
             return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::AcquireSheep {
+            return s.expansion.can_order_sheep(id);
+        }
+        if self == Self::ShearOwn {
+            return s.expansion.can_shear_own(id);
         }
         if self == Self::AcquireHens {
             return s.expansion.can_order_hens(id);
@@ -281,6 +293,16 @@ impl ResidentAction {
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
                     }
+                    Self::AcquireSheep if s.expansion.order_sheep(id) => {
+                        "Sheep ordered; the selected adult will pay real surplus timber and lead them home."
+                    }
+                    Self::AcquireSheep => {
+                        "No clear pasture or this farm already has sheep ordered."
+                    }
+                    Self::ShearOwn if s.expansion.order_shear_own(id) => {
+                        "Own shearing queued; the selected adult will carry the clipped wool home."
+                    }
+                    Self::ShearOwn => "No unclaimed fleece or the flock is already ordered.",
                     Self::AcquireHens if s.expansion.order_hens(id) => {
                         "Hens ordered; this adult brings a real surplus timber payment to the booth."
                     }
@@ -1050,6 +1072,17 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     details.push_str("\nHens ordered");
                 }
             }
+            if let Some(p) = s.expansion.local_pasture(slot) {
+                if let Some(flock) = &p.flock {
+                    let _ = write!(
+                        details,
+                        "\nOwn sheep: 2 | {} wool stored",
+                        flock.count(crate::livestock::WoolLocation::Stored)
+                    );
+                } else {
+                    details.push_str("\nSheep ordered");
+                }
+            }
             if let Some(field) = &f.field {
                 let farm = &field.farm;
                 let _ = write!(
@@ -1624,6 +1657,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         let _ = write!(text, "\nQueued: {work}");
         if let Some(reason) = wait {
             let _ = write!(text, " ({reason})");
+        }
+    }
+    if let Some(status) = s.expansion.pasture_status(id) {
+        if !s.expansion.pasture_active(id) {
+            let _ = write!(text, "\n{status}");
         }
     }
     if let Some(status) = s.expansion.poultry_status(id) {

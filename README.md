@@ -1023,3 +1023,16 @@ Each farmstead owns and tracks its own pair and egg slots. The founding hens,
 their pantry, the shared sheep and all coastal trade goods retain their
 existing behavior. The timber exchange and productive cycles are fictional
 game balance, not a reconstruction of actual prices or husbandry practices.
+
+Settled adults on the migrant farmsteads can also choose **Acquire sheep**.
+A named adult fetches one real surplus timber payment, pays at the shore
+booth, and leads two sheep to a separate, clear pasture by their own farm.
+The paid flock travels and grazes between patches, stopping to feed; its
+pasture can coexist with a hen yard. The household card shows its own sheep
+and separate wool stock. **Shear own sheep** assigns either settled adult;
+they wait until free, approach each sheep, clip it, collect the four physical
+fleece bundles and deliver them one at a time to the household wool platform.
+These first four bundles are finite local stock; further craft/trade use
+and renewed production are future stages. The founding trade flock, four
+trade wool IDs and existing loose craft wool remain separate. Older saves
+have no new animal yard or paid stock until a player orders it.

@@ -107,6 +107,7 @@ impl Snapshot {
             || !s.expansion.valid_hunts()
             || !s.expansion.valid_foresters(s)
             || !s.expansion.valid_local_poultry(s)
+            || !s.expansion.valid_pastures(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
             || !s.valid_booth_support(&self.workers)
@@ -3969,6 +3970,257 @@ mod tests {
                 ("bringing.json", transport.unwrap()),
                 ("arrived.json", arrived),
                 ("egg.json", egg_trip.unwrap()),
+                ("final.json", final_bytes),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn old_hen_farms_buy_and_shear_independent_pastures() {
+        use crate::{
+            inspection::activate_resident_chore,
+            livestock::{WOOL_UNITS, WoolLocation as W},
+            people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = if let Ok(path) = std::env::var("LOCAL_SHEEP_OLD") {
+            std::fs::read(path).unwrap()
+        } else {
+            // A real simulation builds the ten farms and supplies two existing hen yards.
+            let mut app = smithy_app();
+            Snapshot::decode(&ten_house_fixture())
+                .unwrap()
+                .restore(app.world_mut());
+            {
+                let mut s = app.world_mut().resource_mut::<Settlement>();
+                s.household_routine = false;
+                s.stop_woodland();
+            }
+            assert!(activate_resident_chore(&mut app, 9, "Acquire hens"));
+            assert!(activate_resident_chore(&mut app, 29, "Acquire hens"));
+            app.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..16000 {
+                app.update();
+                let s = app.world().resource::<Settlement>();
+                if [0, 3].iter().all(|&slot| {
+                    s.expansion
+                        .local_hens(slot)
+                        .is_some_and(|p| p.flock.is_some())
+                }) && !s.expansion.poultry_active(9)
+                    && !s.expansion.poultry_active(29)
+                {
+                    break;
+                }
+            }
+            bytes(&mut app)
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), old);
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            s.stop_woodland();
+        }
+        let baseline = bytes(&mut game);
+        let b = Snapshot::decode(&baseline).unwrap().settlement;
+        let trade = (b.flock.wool, b.barter.salt, b.fishery.fish);
+        assert!(b.expansion.local_hens(0).unwrap().flock.is_some());
+        assert!(b.expansion.local_hens(3).unwrap().flock.is_some());
+        assert!(!activate_resident_chore(&mut game, 11, "Acquire sheep"));
+        assert!(!activate_resident_chore(&mut game, 11, "Shear own sheep"));
+        assert!(!activate_resident_chore(&mut game, 9, "Shear own sheep"));
+        assert!(activate_resident_chore(&mut game, 9, "Acquire sheep"));
+        assert!(activate_resident_chore(&mut game, 29, "Acquire sheep"));
+        assert!(!activate_resident_chore(&mut game, 10, "Acquire sheep"));
+        let queued = bytes(&mut game);
+        let mut clone = Snapshot::decode(&queued).unwrap().settlement.expansion;
+        for slot in [1, 2, 4, 5, 6, 7] {
+            let who = clone.member_ids(slot)[0];
+            assert!(
+                clone.order_sheep(who),
+                "no pasture for household {}",
+                slot + 3
+            );
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut leading = None;
+        let mut arrived = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if leading.is_none()
+                && s.expansion
+                    .local_pasture(0)
+                    .is_some_and(|p| p.leading().is_some())
+            {
+                assert_eq!(s.count(L::SheepTrade(3)), 1);
+                assert!(s.expansion.local_pasture(0).unwrap().flock.is_none());
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                leading = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            let s = game.world().resource::<Settlement>();
+            if [0, 3].iter().all(|&slot| {
+                s.expansion
+                    .local_pasture(slot)
+                    .is_some_and(|p| p.flock.is_some())
+            }) && !s.expansion.pasture_active(9)
+                && !s.expansion.pasture_active(29)
+            {
+                arrived = true;
+                break;
+            }
+        }
+        assert!(arrived && leading.is_some());
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let ready = bytes(&mut game);
+        let s = Snapshot::decode(&ready).unwrap().settlement;
+        assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), trade);
+        for (slot, home, id) in [(0, 3, 9), (3, 6, 29)] {
+            assert_eq!(s.count(L::SheepTrade(home)), 1);
+            let f = s
+                .expansion
+                .local_pasture(slot)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap();
+            assert_eq!(f.count(W::Fleece), WOOL_UNITS);
+            assert!(s.expansion.local_hens(slot).unwrap().flock.is_some());
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredSheep)
+                    .count(),
+                1
+            );
+        }
+        // Two independent flocks actually visit several grazing points.
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let start = s
+            .expansion
+            .local_pasture(0)
+            .unwrap()
+            .flock
+            .as_ref()
+            .unwrap()
+            .sheep[0]
+            .position;
+        let mut moved = false;
+        for _ in 0..400 {
+            game.update();
+            let f = game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .local_pasture(0)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap();
+            moved |= f.sheep[0].position.distance(start) > 0.5;
+        }
+        assert!(moved);
+        game.world_mut().resource_mut::<Session>().paused = true;
+        // A different adult at the same home can shear; a child cannot.
+        assert!(activate_resident_chore(&mut game, 10, "Shear own sheep"));
+        assert!(activate_resident_chore(&mut game, 29, "Shear own sheep"));
+        assert!(!activate_resident_chore(&mut game, 9, "Shear own sheep"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        let mut ground = false;
+        let mut finished = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let f = s
+                .expansion
+                .local_pasture(0)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap();
+            ground |= f.count(W::Ground) > 0;
+            if carried.is_none() && f.count(W::Carried) == 1 {
+                let payload = bytes(&mut game);
+                Snapshot::decode(&payload)
+                    .unwrap()
+                    .restore(game.world_mut());
+                game.world_mut().resource_mut::<CameraRig>().toggle();
+                assert_eq!(bytes(&mut game), payload);
+                carried = Some(payload);
+                game.world_mut().resource_mut::<Session>().paused = false;
+            }
+            let s = game.world().resource::<Settlement>();
+            if [0, 3].iter().all(|&slot| {
+                s.expansion
+                    .local_pasture(slot)
+                    .unwrap()
+                    .flock
+                    .as_ref()
+                    .unwrap()
+                    .count(W::Stored)
+                    == WOOL_UNITS
+            }) && !s.expansion.pasture_active(10)
+                && !s.expansion.pasture_active(29)
+            {
+                finished = true;
+                break;
+            }
+        }
+        assert!(ground && carried.is_some() && finished);
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let final_bytes = bytes(&mut game);
+        let s = Snapshot::decode(&final_bytes).unwrap().settlement;
+        assert_eq!((s.flock.wool, s.barter.salt, s.fishery.fish), trade);
+        for (slot, home, id) in [(0, 3, 10), (3, 6, 29)] {
+            let f = s
+                .expansion
+                .local_pasture(slot)
+                .unwrap()
+                .flock
+                .as_ref()
+                .unwrap();
+            assert_eq!(f.count(W::Stored), WOOL_UNITS);
+            assert!(f.craft_location().is_none());
+            assert_eq!(s.count(L::SheepTrade(home)), 1);
+            assert_eq!(s.count(L::PoultryTrade(home)), 1);
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::StoredOwnWool)
+                    .count(),
+                1
+            );
+            assert!(!activate_resident_chore(&mut game, id, "Shear own sheep"));
+        }
+        let mut corrupt = serde_json::to_value(&s).unwrap();
+        corrupt["expansion"]["pastures"][0]["payment"] =
+            corrupt["expansion"]["pastures"][1]["payment"].clone();
+        let corrupt: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(!corrupt.expansion.valid_pastures(&corrupt));
+        if let Ok(dir) = std::env::var("LOCAL_SHEEP_FIXTURES") {
+            for (file, payload) in [
+                ("old.json", old),
+                ("queued.json", queued),
+                ("leading.json", leading.unwrap()),
+                ("ready.json", ready),
+                ("carried.json", carried.unwrap()),
                 ("final.json", final_bytes),
             ] {
                 std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();

@@ -139,6 +139,12 @@ impl Flock {
         }
     }
     pub fn clip(&mut self, i: usize) -> bool {
+        self.clip_with_craft(i, true)
+    }
+    pub(crate) fn clip_local(&mut self, i: usize) -> bool {
+        self.clip_with_craft(i, false)
+    }
+    fn clip_with_craft(&mut self, i: usize, craft: bool) -> bool {
         let Some(sheep) = self.sheep.get_mut(i) else {
             return false;
         };
@@ -153,7 +159,8 @@ impl Flock {
             self.ground[index] = sheep.position + Vec2::new(offset as f32 * 0.4 - 0.2, 0.75);
         }
         let craft_drop = sheep.position + CRAFT_DROP;
-        if i == CRAFT_SHEEP && self.craft_wool.is_none() && craft_drop_is_valid(craft_drop) {
+        if craft && i == CRAFT_SHEEP && self.craft_wool.is_none() && craft_drop_is_valid(craft_drop)
+        {
             self.craft_wool = Some(CraftWool {
                 position: craft_drop,
                 location: CraftLocation::Ground,
@@ -214,6 +221,24 @@ impl Flock {
         })
     }
 
+    pub(crate) fn valid_local_state(&self) -> bool {
+        self.regrowth_remaining
+            .iter()
+            .all(|v| v.is_finite() && (0.0..=crate::calendar::YEAR_SECONDS).contains(v))
+            && self.ground.iter().all(|v| v.is_finite())
+            && self.sheep.iter().enumerate().all(|(i, s)| {
+                if !s.grazing_seconds.is_finite()
+                    || s.grazing_seconds < 0.
+                    || !s.position.is_finite()
+                    || !s.yaw.is_finite()
+                {
+                    return false;
+                }
+                let expected = s.grazing(i);
+                s.position.distance(expected.position) < 0.001
+                    && (s.yaw - expected.yaw).abs() < 0.001
+            })
+    }
     pub fn count(&self, location: WoolLocation) -> usize {
         self.wool.iter().filter(|&&w| w == location).count()
     }
@@ -257,7 +282,10 @@ enum LivestockVisual {
     Leg(usize, bool, bool),
     Wool(usize),
     CraftWool,
+    Rack,
 }
+#[derive(Component)]
+struct PastureSite(usize); // 0 founding, 1.. migrant slots
 #[derive(Resource)]
 struct CoatColors {
     fleece: Handle<StandardMaterial>,
@@ -282,66 +310,110 @@ fn setup(
     let shorn = materials.add(Color::srgb(0.49, 0.46, 0.39));
     let dark = materials.add(Color::srgb(0.15, 0.14, 0.12));
     let sphere = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("sheep mesh"));
-    for i in 0..SHEEP_COUNT {
-        commands
-            .spawn((
-                Transform::default(),
-                Visibility::Inherited,
-                LivestockVisual::Animal(i),
-            ))
-            .with_children(|animal| {
-                animal.spawn((
-                    Mesh3d(sphere.clone()),
-                    MeshMaterial3d(fleece.clone()),
-                    Transform::from_xyz(0.0, 0.62, 0.0).with_scale(Vec3::new(0.42, 0.38, 0.62)),
-                    LivestockVisual::Coat(i),
-                ));
-                for x in [-0.23, 0.23] {
-                    for z in [-0.32, 0.32] {
-                        animal.spawn((
+    let bundle = meshes.add(crate::art::fleece_bundle());
+    let plank = materials.add(Color::srgb(0.38, 0.27, 0.17));
+    for site in 0..=crate::expansion::SITES.len() {
+        if site > 0 {
+            commands
+                .spawn((
+                    Transform::default(),
+                    Visibility::Hidden,
+                    PastureSite(site),
+                    LivestockVisual::Rack,
+                    Name::new("Household wool platform"),
+                ))
+                .with_children(|rack| {
+                    for z in [-0.23, 0., 0.23] {
+                        rack.spawn((
                             Mesh3d(cube.clone()),
-                            MeshMaterial3d(dark.clone()),
-                            Transform::from_xyz(x, 0.27, z)
-                                .with_scale(Vec3::new(0.075, 0.50, 0.075)),
-                            LivestockVisual::Leg(i, x > 0.0, z > 0.0),
+                            MeshMaterial3d(plank.clone()),
+                            Transform::from_xyz(0., 0.22, z).with_scale(Vec3::new(2., 0.09, 0.22)),
                         ));
                     }
-                }
-                animal
-                    .spawn((
-                        Transform::from_xyz(0.0, 0.65, 0.58),
-                        Visibility::Inherited,
-                        LivestockVisual::Head(i),
-                    ))
-                    .with_children(|head| {
-                        head.spawn((
-                            Mesh3d(sphere.clone()),
-                            MeshMaterial3d(dark.clone()),
-                            Transform::default().with_scale(Vec3::new(0.19, 0.22, 0.27)),
+                    for x in [-0.76, 0.76] {
+                        rack.spawn((
+                            Mesh3d(cube.clone()),
+                            MeshMaterial3d(plank.clone()),
+                            Transform::from_xyz(x, 0.11, 0.)
+                                .with_scale(Vec3::new(0.14, 0.22, 0.77)),
                         ));
-                        for x in [-0.22, 0.22] {
+                    }
+                });
+        }
+        for i in 0..SHEEP_COUNT {
+            commands
+                .spawn((
+                    Transform::default(),
+                    if site == 0 {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                    LivestockVisual::Animal(i),
+                    PastureSite(site),
+                ))
+                .with_children(|animal| {
+                    animal.spawn((
+                        Mesh3d(sphere.clone()),
+                        MeshMaterial3d(fleece.clone()),
+                        Transform::from_xyz(0.0, 0.62, 0.0).with_scale(Vec3::new(0.42, 0.38, 0.62)),
+                        LivestockVisual::Coat(i),
+                        PastureSite(site),
+                    ));
+                    for x in [-0.23, 0.23] {
+                        for z in [-0.32, 0.32] {
+                            animal.spawn((
+                                Mesh3d(cube.clone()),
+                                MeshMaterial3d(dark.clone()),
+                                Transform::from_xyz(x, 0.27, z)
+                                    .with_scale(Vec3::new(0.075, 0.50, 0.075)),
+                                LivestockVisual::Leg(i, x > 0.0, z > 0.0),
+                                PastureSite(site),
+                            ));
+                        }
+                    }
+                    animal
+                        .spawn((
+                            Transform::from_xyz(0.0, 0.65, 0.58),
+                            Visibility::Inherited,
+                            LivestockVisual::Head(i),
+                            PastureSite(site),
+                        ))
+                        .with_children(|head| {
                             head.spawn((
                                 Mesh3d(sphere.clone()),
                                 MeshMaterial3d(dark.clone()),
-                                Transform::from_xyz(x, 0.12, -0.01)
-                                    .with_scale(Vec3::new(0.15, 0.045, 0.06)),
+                                Transform::default().with_scale(Vec3::new(0.19, 0.22, 0.27)),
                             ));
-                        }
-                    });
-            });
-    }
-    let bundle = meshes.add(crate::art::fleece_bundle());
-    for i in 0..WOOL_UNITS {
-        commands.spawn((
-            Mesh3d(bundle.clone()),
-            MeshMaterial3d(fleece.clone()),
-            Transform::default(),
-            Visibility::Hidden,
-            LivestockVisual::Wool(i),
-            Name::new(format!("Wool {}", i)),
-        ));
+                            for x in [-0.22, 0.22] {
+                                head.spawn((
+                                    Mesh3d(sphere.clone()),
+                                    MeshMaterial3d(dark.clone()),
+                                    Transform::from_xyz(x, 0.12, -0.01)
+                                        .with_scale(Vec3::new(0.15, 0.045, 0.06)),
+                                ));
+                            }
+                        });
+                });
+        }
+        for i in 0..WOOL_UNITS {
+            commands.spawn((
+                Mesh3d(bundle.clone()),
+                MeshMaterial3d(fleece.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                LivestockVisual::Wool(i),
+                PastureSite(site),
+                Name::new(if site == 0 {
+                    format!("Wool {i}")
+                } else {
+                    format!("Farmstead {} fleece {i}", site + 2)
+                }),
+            ));
+        }
     }
     commands.spawn((
+        PastureSite(0),
         Mesh3d(meshes.add(crate::art::craft_wool_locks())),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.83, 0.73, 0.59),
@@ -360,6 +432,7 @@ type LivestockParts<'w, 's> = Query<
     's,
     (
         &'static LivestockVisual,
+        &'static PastureSite,
         &'static mut Transform,
         &'static mut Visibility,
         Option<&'static mut MeshMaterial3d<StandardMaterial>>,
@@ -371,14 +444,69 @@ fn sync(
     colors: Res<CoatColors>,
     mut parts: LivestockParts,
 ) {
-    let flock = &settlement.flock;
-
-    for (part, mut transform, mut visible, material) in &mut parts {
+    for (part, site, mut transform, mut visible, material) in &mut parts {
+        let local = site
+            .0
+            .checked_sub(1)
+            .and_then(|slot| settlement.expansion.local_pasture(slot));
+        let leading = local.and_then(|p| p.leading());
+        let Some(flock) = (if site.0 == 0 {
+            Some(&settlement.flock)
+        } else {
+            local.and_then(|p| p.flock.as_ref())
+        }) else {
+            // Paid sheep follow the named purchaser until the actual pasture arrival.
+            if let Some((at, yaw)) = leading {
+                match *part {
+                    LivestockVisual::Animal(i) => {
+                        let forward = Vec2::new(yaw.sin(), yaw.cos());
+                        let right = Vec2::new(yaw.cos(), -yaw.sin());
+                        let pos =
+                            at - forward * (1.0 + i as f32 * 0.7) + right * (i as f32 - 0.5) * 0.65;
+                        *visible = Visibility::Inherited;
+                        transform.translation =
+                            Vec3::new(pos.x, crate::landscape::height(pos), pos.y);
+                        transform.rotation = Quat::from_rotation_y(yaw);
+                    }
+                    LivestockVisual::Coat(_) => {
+                        transform.scale = Vec3::new(0.42, 0.38, 0.62);
+                        if let Some(mut material) = material {
+                            material.0 = colors.fleece.clone();
+                        }
+                    }
+                    LivestockVisual::Head(_) => {
+                        transform.rotation = Quat::IDENTITY;
+                    }
+                    LivestockVisual::Leg(i, right, front) => {
+                        let step = (at.x * 7. + at.y * 5. + i as f32).sin() * 0.32;
+                        let swing = if right == front { step } else { -step };
+                        transform.rotation = Quat::from_rotation_x(swing);
+                        transform.translation.z =
+                            if front { 0.32 } else { -0.32 } - swing.sin() * 0.18;
+                    }
+                    LivestockVisual::Wool(_) | LivestockVisual::Rack => {
+                        *visible = Visibility::Hidden
+                    }
+                    LivestockVisual::CraftWool => {}
+                }
+            } else if matches!(
+                part,
+                LivestockVisual::Animal(_) | LivestockVisual::Wool(_) | LivestockVisual::Rack
+            ) {
+                *visible = Visibility::Hidden;
+            }
+            continue;
+        };
         match *part {
             LivestockVisual::Animal(i) => {
                 let sheep = &flock.sheep[i];
-                transform.translation = Vec3::new(sheep.position.x, 0.2, sheep.position.y);
-                transform.rotation = Quat::from_rotation_y(sheep.yaw);
+                let (pos, yaw, height) = local.map_or((sheep.position, sheep.yaw, 0.2), |p| {
+                    let pos = p.map(sheep.position);
+                    (pos, sheep.yaw + p.angle(), crate::landscape::height(pos))
+                });
+                *visible = Visibility::Inherited;
+                transform.translation = Vec3::new(pos.x, height, pos.y);
+                transform.rotation = Quat::from_rotation_y(yaw);
             }
             LivestockVisual::Coat(i) => {
                 let shorn = flock.sheep[i].shorn;
@@ -421,6 +549,15 @@ fn sync(
                 transform.rotation = Quat::from_rotation_x(swing);
                 transform.translation.z = if front { 0.32 } else { -0.32 } - swing.sin() * 0.18;
             }
+            LivestockVisual::Rack => {
+                let Some(local) = local else {
+                    continue;
+                };
+                let p = local.rack_position();
+                *visible = Visibility::Inherited;
+                transform.translation = Vec3::new(p.x, crate::landscape::height(p), p.y);
+                transform.rotation = Quat::from_rotation_y(local.angle());
+            }
             LivestockVisual::CraftWool => {
                 let position = match flock.craft_location() {
                     Some(CraftLocation::Carried(home)) => {
@@ -440,6 +577,19 @@ fn sync(
                 }
             }
             LivestockVisual::Wool(i) => {
+                if let Some(local) = local {
+                    if let Some((p, offset)) = local.bundle_pose(i) {
+                        *visible = Visibility::Visible;
+                        transform.translation =
+                            Vec3::new(p.x, crate::landscape::height(p) + 0.13 + offset, p.y);
+                        transform.scale = Vec3::splat(0.76);
+                        transform.rotation =
+                            Quat::from_rotation_y(local.angle() + std::f32::consts::FRAC_PI_2);
+                    } else {
+                        *visible = Visibility::Hidden;
+                    }
+                    continue;
+                }
                 let (p, y) = match flock.wool[i] {
                     WoolLocation::Fleece | WoolLocation::Exported => {
                         *visible = Visibility::Hidden;
@@ -710,8 +860,9 @@ mod tests {
         app.update();
         let ids: Vec<_> = app
             .world_mut()
-            .query_filtered::<Entity, With<LivestockVisual>>()
+            .query_filtered::<(Entity, &PastureSite), With<LivestockVisual>>()
             .iter(app.world())
+            .filter_map(|(id, site)| if site.0 == 0 { Some(id) } else { None })
             .collect();
         assert_eq!(ids.len(), SHEEP_COUNT * 7 + WOOL_UNITS + 1);
         let craft = *ids

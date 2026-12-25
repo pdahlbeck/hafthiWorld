@@ -1,6 +1,8 @@
 //! Shared-world meshes for the household poultry, their eggs, and the child.
+#[cfg(test)]
+use crate::poultry::HENS;
 use crate::{
-    poultry::{Chore, Egg, HENS, NESTS, SLOTS},
+    poultry::{Chore, Egg, NESTS, SLOTS},
     simulation::{Settlement, SimulationClock},
 };
 use bevy::prelude::*;
