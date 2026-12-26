@@ -108,6 +108,7 @@ impl Snapshot {
             || !s.expansion.valid_foresters(s)
             || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_pastures(s)
+            || !s.expansion.valid_water()
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
             || !s.valid_booth_support(&self.workers)
@@ -2613,6 +2614,244 @@ mod tests {
             Some("Tools: 3/3 trays stored")
         );
         bytes(&mut game)
+    }
+
+    #[test]
+    fn old_farmsteads_fetch_real_water_automatically_and_manually_without_duplicate_actors() {
+        use crate::{
+            expansion::water::CAPACITY, inspection::activate_resident_chore, people::DeedKind,
+        };
+        let old = if let Ok(path) = std::env::var("WELL_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            seven_home_smithy_fixture()
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let b = Snapshot::decode(&old).unwrap();
+        let [_, inga, child] = b.settlement.expansion.member_ids(0);
+        let [_, alva, _] = b.settlement.expansion.member_ids(1);
+        assert!(b.settlement.expansion.water_home(0).is_none());
+        assert!(!activate_resident_chore(&mut game, child, "Fetch water"));
+        assert!(!activate_resident_chore(
+            &mut game,
+            b.settlement.expansion.member_ids(0)[0],
+            "Fetch water"
+        ));
+        let mut manual = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(manual.world_mut());
+        manual
+            .world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(activate_resident_chore(&mut manual, inga, "Fetch water"));
+        assert!(activate_resident_chore(&mut manual, alva, "Fetch water"));
+        // Actual UI orders are queued while paused, never create water.
+        assert_eq!(
+            manual
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .well_summary(),
+            (0, 0, 0)
+        );
+        manual.world_mut().resource_mut::<Session>().paused = false;
+        let mut mid = None;
+        for _ in 0..1800 {
+            manual.update();
+            let s = manual.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water());
+            let done = [0, 1].into_iter().all(|slot| {
+                s.expansion
+                    .water_home(slot)
+                    .is_some_and(|h| h.delivered == 1)
+            }) && !s.expansion.water_active(inga)
+                && !s.expansion.water_active(alva);
+            if mid.is_none()
+                && s.expansion
+                    .water_home(0)
+                    .is_some_and(|h| h.drawn == 1 && h.delivered == 0)
+            {
+                let pose = crate::settlers::pose(s, inga).unwrap();
+                assert_eq!(pose.activity, "Carrying a full water bucket home");
+                assert!(s.expansion.water_vessel(0, 0).is_some_and(|(_, full)| full));
+                assert_eq!(s.expansion.water_home(0).unwrap().stored(), 0);
+                mid = Some(bytes(&mut manual));
+            }
+            if done {
+                break;
+            }
+        }
+        let mid = mid.expect("same filled bucket in transit");
+        let s = manual.world().resource::<Settlement>();
+        for slot in 0..2 {
+            let h = s.expansion.water_home(slot).unwrap();
+            assert_eq!(h.drawn, 1);
+            assert_eq!(h.delivered, 1);
+            assert_eq!(h.delivered, h.used + h.stored() as u64);
+            let id = s.expansion.member_ids(slot)[1];
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::BroughtWaterHome)
+                    .count(),
+                1
+            );
+        }
+        assert!(s.expansion.water_home(2).is_none());
+        // Paid material identities remain where they were in the legacy
+        // tools/equipment and animal-trade ledgers.
+        for (i, location) in b.settlement.logs.iter().enumerate() {
+            if matches!(
+                location,
+                crate::simulation::LogLocation::EquipmentTrade
+                    | crate::simulation::LogLocation::MetalTrade
+                    | crate::simulation::LogLocation::PoultryTrade(_)
+                    | crate::simulation::LogLocation::SheepTrade(_)
+            ) {
+                assert_eq!(s.logs.get(i), Some(location));
+            }
+        }
+        let manual_done = bytes(&mut manual);
+        Snapshot::decode(&mid).unwrap().restore(manual.world_mut());
+        manual.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut manual), mid);
+        // A user job ordered during the filled return does not replace the
+        // physical bucket or owner. Other work waits until the delivery ends.
+        assert!(activate_resident_chore(&mut manual, inga, "Bring firewood"));
+        let s = manual.world().resource::<Settlement>();
+        assert!(s.expansion.water_active(inga));
+        assert!(s.expansion.water_vessel(0, 0).is_some_and(|(_, full)| full));
+        manual.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..1400 {
+            manual.update();
+            let s = manual.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water());
+            if s.expansion.water_home(0).unwrap().delivered == 1 && !s.expansion.water_active(inga)
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            manual
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .water_home(0)
+                .unwrap()
+                .delivered,
+            1
+        );
+
+        // Automatic trips for multiple actual partners, with no new entities or
+        // adult chores for children. Shut off F8 while work is underway.
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut automatic = None;
+        let mut saw_queue = false;
+        for _ in 0..1000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water());
+            let (_, trips, waiting) = s.expansion.well_summary();
+            saw_queue |= waiting > 0;
+            if trips >= 2
+                && saw_queue
+                && s.expansion
+                    .water_home(0)
+                    .is_some_and(|h| h.drawn > h.delivered)
+            {
+                automatic = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let automatic = automatic.expect("actual concurrent trips and queue with a filled vessel");
+        let a = Snapshot::decode(&automatic).unwrap();
+        assert!(a.settlement.expansion.well_summary().1 >= 2);
+        let expected_people = a.settlement.people.get(inga).unwrap().name.clone();
+        let mut restored = smithy_app();
+        a.restore(restored.world_mut());
+        restored.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut restored), automatic);
+        restored
+            .world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        restored.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2400 {
+            restored.update();
+            let s = restored.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water());
+            if s.expansion.well_summary().1 == 0 {
+                break;
+            }
+        }
+        let s = restored.world().resource::<Settlement>();
+        assert_eq!(s.expansion.well_summary().1, 0);
+        assert_eq!(s.people.get(inga).unwrap().name, expected_people);
+        let draws = s.expansion.well_summary().0;
+        assert!(draws >= 2);
+        let finished = bytes(&mut restored);
+        for _ in 0..500 {
+            restored.update();
+        }
+        let s = restored.world().resource::<Settlement>();
+        assert_eq!(s.expansion.well_summary().0, draws);
+        assert!(s.expansion.water_home(0).unwrap().used >= 1);
+        assert!(s.expansion.water_home(0).unwrap().stored() <= CAPACITY);
+        assert_eq!(s.expansion.well_summary().1, 0);
+        let consumed = bytes(&mut restored);
+        restored
+            .world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        for _ in 0..1000 {
+            restored.update();
+            if restored
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .well_summary()
+                .0
+                > draws
+            {
+                break;
+            }
+        }
+        assert!(
+            restored
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .well_summary()
+                .0
+                > draws
+        );
+        let bad = Snapshot::decode(&automatic).unwrap();
+        let mut json = serde_json::to_value(&bad.settlement).unwrap();
+        let bucket = &mut json["expansion"]["water"][0]["drawn"];
+        *bucket = serde_json::json!(bucket.as_u64().unwrap() + 1);
+        let invalid: Settlement = serde_json::from_value(json).unwrap();
+        assert!(!invalid.expansion.valid_water());
+
+        if let Ok(dir) = std::env::var("WELL_FIXTURES") {
+            for (file, payload) in [
+                ("old.json", old),
+                ("manual-mid.json", mid),
+                ("manual-done.json", manual_done),
+                ("auto-mid.json", automatic),
+                ("finished.json", finished),
+                ("consumed.json", consumed),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
+        }
     }
 
     #[test]

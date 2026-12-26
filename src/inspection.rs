@@ -55,9 +55,10 @@ enum ResidentAction {
     AcquireSheep,
     ShearOwn,
     FishBuiltBoat,
+    FetchWater,
 }
 impl ResidentAction {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -87,6 +88,7 @@ impl ResidentAction {
         Self::AcquireSheep,
         Self::ShearOwn,
         Self::FishBuiltBoat,
+        Self::FetchWater,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -119,6 +121,7 @@ impl ResidentAction {
             Self::AcquireSheep => "Acquire sheep",
             Self::ShearOwn => "Shear own sheep",
             Self::FishBuiltBoat => "Fish with built boat / pause",
+            Self::FetchWater => "Fetch water",
         }
     }
 
@@ -134,6 +137,9 @@ impl ResidentAction {
         }
         if s.expansion.local_child(id).is_some() {
             return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::FetchWater {
+            return s.expansion.can_order_water(id);
         }
         if self == Self::AcquireSheep {
             return s.expansion.can_order_sheep(id);
@@ -219,6 +225,9 @@ impl ResidentAction {
         if !self.allowed(id, s, worker) {
             return;
         }
+        if self != Self::FetchWater {
+            s.expansion.cancel_queued_water(id);
+        }
         if self != Self::ForgeEquipment {
             s.expansion.cancel_queued_equipment(id);
         }
@@ -302,6 +311,12 @@ impl ResidentAction {
                     }
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
+                    }
+                    Self::FetchWater if s.expansion.order_water(id) => {
+                        "Water trip queued; the resident will fetch an empty bucket and bring it home filled."
+                    }
+                    Self::FetchWater => {
+                        "This resident already has a water trip queued or underway."
                     }
                     Self::AcquireSheep if s.expansion.order_sheep(id) => {
                         "Sheep ordered; the selected adult will pay real surplus timber and lead them home."
@@ -420,6 +435,7 @@ pub enum Subject {
     Resident(u32),
     Boat,
     RemoteFarm(u32),
+    Well,
 }
 #[derive(Resource)]
 pub struct Inspection {
@@ -456,7 +472,8 @@ impl Inspection {
                 | Subject::NewHome
                 | Subject::Timber
                 | Subject::Expansion(_)
-                | Subject::RemoteFarm(_),
+                | Subject::RemoteFarm(_)
+                | Subject::Well,
             ) => None,
         };
     }
@@ -659,6 +676,7 @@ fn input(
                     | Subject::NewHome
                     | Subject::Expansion(_)
                     | Subject::RemoteFarm(_)
+                    | Subject::Well
             )
         {
             return;
@@ -794,6 +812,15 @@ fn pick_subject<'a>(
                 hits.push((Subject::Expansion(slot), distance));
             }
         }
+    }
+    let well = crate::expansion::water::CENTER;
+    if let Some(distance) = ray_box(
+        origin,
+        direction,
+        Vec3::new(well.x, crate::landscape::height(well) + 0.87, well.y),
+        Vec3::new(0.69, 0.87, 0.69),
+    ) {
+        hits.push((Subject::Well, distance));
     }
     if let Some(distance) = ray_box(
         origin,
@@ -1031,6 +1058,13 @@ fn append_deeds(text: &mut String, person: Option<&crate::people::Person>) {
 
 fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String {
     match subject {
+        Subject::Well => {
+            let (drawn, trips, waiting) = s.expansion.well_summary();
+            format!(
+                "VILLAGE WELL\nRenewable water | {drawn} buckets drawn\nResidents on trips: {trips}\nWaiting their turn: {waiting}\nF8: household routines {}\nSelect an adult farmstead partner for Fetch water.",
+                if s.household_routine { "ON" } else { "OFF" }
+            )
+        }
         Subject::RemoteFarm(id) => {
             if id == crate::remote_farm::ID {
                 format!(
@@ -1117,6 +1151,15 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     s.expansion.skiff_food(home_id), s.expansion.hunt_food(home_id), home.food_used, home.missed_rations, home.hearth.burned,
                     home.hearth.status(s.calendar.season(), wood)
                 ));
+            }
+            if let Some(h) = s.expansion.water_home(slot) {
+                let _ = write!(
+                    details,
+                    "\nWater: {}/{} buckets | {} used",
+                    h.stored(),
+                    crate::expansion::water::CAPACITY,
+                    h.used
+                );
             }
             if let Some(p) = s.expansion.local_hens(slot) {
                 if let Some(flock) = &p.flock {
@@ -1741,6 +1784,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     if let Some(inventory) = s.expansion.equipment_inventory(id) {
         let _ = write!(text, "\n{inventory}");
     }
+    if let Some(status) = s.expansion.water_status(id) {
+        let _ = write!(text, "\n{status}");
+    }
     if let Some(status) = s.expansion.workshop_status(id) {
         if !s.expansion.specialist_active(id) {
             let _ = write!(text, "\n{status}");
@@ -2176,6 +2222,31 @@ mod tests {
         );
     }
 
+    #[test]
+    fn same_well_can_be_selected_from_overhead_and_ground() {
+        let s = Settlement::default();
+        let p = crate::expansion::water::CENTER;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, 30., p.y),
+                Vec3::NEG_Y,
+                &s,
+                std::iter::empty()
+            ),
+            Some(Subject::Well)
+        );
+        let ground = crate::expansion::water::DRAW;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(ground.x, crate::landscape::height(ground) + 1.2, ground.y),
+                Vec3::X,
+                &s,
+                std::iter::empty()
+            ),
+            Some(Subject::Well)
+        );
+        assert!(description(Subject::Well, &s, &[]).contains("0 buckets drawn"));
+    }
     #[test]
     fn same_remote_site_is_picked_from_overhead_and_ground() {
         let s = Settlement::default();

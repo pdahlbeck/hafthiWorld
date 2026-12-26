@@ -589,6 +589,13 @@ pub fn slide(position: Vec2, displacement: Vec2) -> Vec2 {
     slide_with(position, displacement, None, None)
 }
 
+fn well_step(from: Vec2, to: Vec2) -> bool {
+    !crate::expansion::water::footprint(to)
+        || (crate::expansion::water::footprint(from)
+            && to.distance(crate::expansion::water::CENTER)
+                >= from.distance(crate::expansion::water::CENTER))
+}
+
 pub fn slide_with(
     position: Vec2,
     displacement: Vec2,
@@ -602,12 +609,14 @@ pub fn slide_with(
     for _ in 0..steps {
         let next = p + Vec2::new(step.x, 0.0);
         if walkable_with(next, woodland)
+            && well_step(p, next)
             && expansion.is_none_or(|e| crate::expansion::can_step(p, next, e))
         {
             p = next;
         }
         let next = p + Vec2::new(0.0, step.y);
         if walkable_with(next, woodland)
+            && well_step(p, next)
             && expansion.is_none_or(|e| crate::expansion::can_step(p, next, e))
         {
             p = next;

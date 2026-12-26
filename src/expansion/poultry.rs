@@ -167,7 +167,8 @@ impl Expansion {
                 })
             })
             .find(|p| {
-                p.safe(self)
+                !super::water::reserved(p.centre, RADIUS)
+                    && p.safe(self)
                     && Route::plan_avoiding(TRADE_WORK, p.map(crate::poultry::REST), |q| {
                         blocks(q, self)
                     })
