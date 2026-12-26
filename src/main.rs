@@ -30,6 +30,7 @@ mod performance;
 mod poultry;
 mod poultry_visual;
 mod presentation;
+mod remote_farm;
 mod rendering;
 mod resident;
 mod session;
