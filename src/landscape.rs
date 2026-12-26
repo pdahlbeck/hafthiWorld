@@ -10,6 +10,11 @@ use bevy::{
 pub const WATER_LEVEL: f32 = -0.38;
 pub const MIN: Vec2 = Vec2::new(-60., -80.);
 pub const MAX: Vec2 = Vec2::new(60., 28.);
+/// The old origin stays fixed: all saved local tree IDs, paths and geometry use it.
+pub const INLAND_MIN: f32 = -320.;
+const INLAND_CHUNK: f32 = 24.;
+const INLAND_ROWS: u32 = 10;
+const INLAND_COLUMNS: u32 = 5;
 // Small clusters, different distances from water and long stretches of bare shore.
 type RaukSite = (f32, f32, coast::Rauk, Vec3, f32);
 const RAUKS: [RaukSite; 6] = [
@@ -74,7 +79,13 @@ pub fn height(p: Vec2) -> f32 {
         + 1.5 * (p.x * 0.073 + p.y * 0.046).sin()
         + 1.1 * (p.y * 0.13 - p.x * 0.029).cos()
         + 0.35 * (p.x * 0.37 + p.y * 0.22).sin();
-    0.2 + hinterland * hills.max(0.) * smooth(1.8, 9., -d)
+    let original = 0.2 + hinterland * hills.max(0.) * smooth(1.8, 9., -d);
+    if p.y > crate::remote_farm::CENTER.y + 15. {
+        return original;
+    }
+    // Flatten only the new remote yard, with a continuous grassy verge.
+    let yard = 1. - smooth(8., 15., p.distance(crate::remote_farm::CENTER));
+    original.lerp(crate::remote_farm::YARD_HEIGHT, yard)
 }
 pub fn normal(p: Vec2) -> Vec3 {
     let e = 0.03;
@@ -86,9 +97,16 @@ pub fn normal(p: Vec2) -> Vec3 {
     .normalize()
 }
 pub fn dry(p: Vec2) -> bool {
-    p.is_finite() && p.x > MIN.x + 1. && p.x < MAX.x - 1. && p.y > MIN.y + 1. && height(p) > 0.03
+    p.is_finite()
+        && p.x > MIN.x + 1.
+        && p.x < MAX.x - 1.
+        && p.y > INLAND_MIN + 1.
+        && height(p) > 0.03
 }
 pub fn chunk(origin: Vec2, steps: u32) -> Mesh {
+    sized_chunk(origin, 12., steps)
+}
+fn sized_chunk(origin: Vec2, size: f32, steps: u32) -> Mesh {
     let mut points = Vec::new();
     let mut normals = Vec::new();
     let mut uv = Vec::new();
@@ -96,7 +114,7 @@ pub fn chunk(origin: Vec2, steps: u32) -> Mesh {
     let mut indices = Vec::new();
     for z in 0..=steps {
         for x in 0..=steps {
-            let p = origin + Vec2::new(x as f32, z as f32) * (12. / steps as f32);
+            let p = origin + Vec2::new(x as f32, z as f32) * (size / steps as f32);
             let h = height(p);
             let n = normal(p);
             points.push([p.x, h, p.y]);
@@ -151,6 +169,9 @@ pub fn tree_blocks(p: Vec2) -> bool {
 }
 
 pub fn tree_blocks_with(p: Vec2, woods: Option<&crate::woodland::Woodland>) -> bool {
+    if p.y < MIN.y {
+        return false;
+    }
     (0..TREE_COUNT).any(|i| {
         let (q, h) = tree(i as u32);
         let growth = woods.and_then(|w| w.growth(i)).unwrap_or(1.0);
@@ -353,6 +374,30 @@ pub fn spawn(
             ground_entities.push(entity);
         }
     }
+    // Twice the tile width/steps preserves the old sample spacing on every
+    // shared edge, while limiting new draw entities to fifty cullable tiles.
+    for iz in 0..INLAND_ROWS {
+        for ix in 0..INLAND_COLUMNS {
+            let origin = Vec2::new(
+                MIN.x + ix as f32 * INLAND_CHUNK,
+                INLAND_MIN + iz as f32 * INLAND_CHUNK,
+            );
+            let steps = if quality == VisualQuality::High {
+                48
+            } else {
+                24
+            };
+            let entity = commands
+                .spawn((
+                    Mesh3d(meshes.add(sized_chunk(origin, INLAND_CHUNK, steps))),
+                    MeshMaterial3d(soil.clone()),
+                    Transform::default(),
+                    Name::new("Inland height field chunk"),
+                ))
+                .id();
+            ground_entities.push(entity);
+        }
+    }
     let stone = materials.add(coast::material(server, "limestone"));
     let rock = coast::rock(901);
     stone_walls(commands, meshes, stone.clone(), &rock);
@@ -500,6 +545,30 @@ pub fn spawn(
             Transform::from_xyz(p.x, base, p.y).with_scale(Vec3::splat(h)),
         ));
     }
+    // Separate scenic trees: never reuse or extend the saved forestry ledger.
+    for (i, p, h) in crate::remote_farm::trees() {
+        commands.spawn((
+            Mesh3d(trunk.clone()),
+            MeshMaterial3d(bark.clone()),
+            trunk_transform(p, h, 1.),
+            Name::new("Inland scenic trunk"),
+        ));
+        let broadleaf = i % 3 == 0;
+        commands.spawn((
+            Mesh3d(if broadleaf {
+                crown_variants[i % 5].clone()
+            } else {
+                pine_crowns[i % 5].clone()
+            }),
+            MeshMaterial3d(if broadleaf {
+                leaves.clone()
+            } else {
+                pine_material.clone()
+            }),
+            Transform::from_xyz(p.x, height(p), p.y).with_scale(Vec3::splat(h)),
+            Name::new("Inland scenic crown"),
+        ));
+    }
     // Low shrubs bridge the formerly bare foreground and distant woodland.
     let bush = meshes.add(crown);
     for i in 0..140 {
@@ -617,6 +686,39 @@ mod tests {
             }
         }
         assert!(RAUKS.windows(2).any(|pair| pair[1].0 - pair[0].0 > 15.));
+    }
+    #[test]
+    fn new_tiles_meet_original_tiles_at_both_qualities() {
+        use bevy::mesh::VertexAttributeValues::Float32x3;
+        assert_eq!(INLAND_MIN + INLAND_ROWS as f32 * INLAND_CHUNK, MIN.y);
+        assert_eq!(MIN.x + INLAND_COLUMNS as f32 * INLAND_CHUNK, MAX.x);
+        for steps in [12usize, 24] {
+            let outer = sized_chunk(
+                Vec2::new(MIN.x, MIN.y - INLAND_CHUNK),
+                INLAND_CHUNK,
+                (steps * 2) as u32,
+            );
+            let near = chunk(MIN, steps as u32);
+            let next = chunk(MIN + Vec2::X * 12., steps as u32);
+            for attribute in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL] {
+                let Some(Float32x3(a)) = outer.attribute(attribute) else {
+                    panic!("inland attribute")
+                };
+                let Some(Float32x3(b)) = near.attribute(attribute) else {
+                    panic!("near attribute")
+                };
+                let Some(Float32x3(c)) = next.attribute(attribute) else {
+                    panic!("next attribute")
+                };
+                let start = 2 * steps * (2 * steps + 1);
+                assert_eq!(&a[start..start + steps + 1], &b[..steps + 1]);
+                assert_eq!(&a[start + steps..start + 2 * steps + 1], &c[..steps + 1]);
+            }
+        }
+        assert!(dry(Vec2::new(0., -200.)));
+        assert!(!dry(Vec2::new(0., INLAND_MIN)));
+        assert!(!dry(Vec2::new(70., -200.)));
+        assert_eq!(TREE_COUNT, 180);
     }
     #[test]
     fn normals_are_finite_and_chunk_edges_match() {

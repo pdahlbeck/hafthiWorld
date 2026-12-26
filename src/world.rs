@@ -120,6 +120,7 @@ fn setup(
         *quality,
         &server,
     );
+    crate::remote_farm::spawn(&mut commands, &mut meshes, &mut materials, &server);
     spawn_pines(
         &mut commands,
         &mut meshes,
@@ -568,6 +569,7 @@ pub fn walkable(p: Vec2) -> bool {
 }
 fn walkable_with(p: Vec2, woodland: Option<&crate::woodland::Woodland>) -> bool {
     inside_shore(p)
+        && !crate::remote_farm::blocks(p)
         && !crate::homestead::blocks(p)
         && !match woodland {
             Some(woods) => crate::landscape::tree_blocks_with(p, Some(woods)),

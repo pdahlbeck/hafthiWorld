@@ -35,6 +35,8 @@ pub struct CameraRig {
     pub captured: bool,
     pub(crate) was_captured: bool,
     strategy: StrategyView,
+    remote_return: Option<StrategyView>,
+    remote_walk_return: Option<(Vec2, f32, f32)>,
     position: Vec2,
     yaw: f32,
     pitch: f32,
@@ -51,6 +53,8 @@ impl Default for CameraRig {
                 distance: 32.0,
                 focus: Vec3::new(0., 0., 1.5),
             },
+            remote_return: None,
+            remote_walk_return: None,
             position: Vec2::new(-2.5, 6.5),
             yaw: 0.0,
             pitch: -0.25,
@@ -64,6 +68,34 @@ impl CameraRig {
             CameraMode::FirstPerson => CameraMode::Strategy,
         };
         self.captured = self.mode == CameraMode::FirstPerson;
+    }
+    /// Camera-only shortcut. Neither the walking position nor any resident moves.
+    fn toggle_far_view(&mut self) {
+        if let Some(previous) = self.remote_return.take() {
+            self.strategy = previous;
+        } else {
+            self.remote_return = Some(self.strategy.clone());
+            let p = crate::remote_farm::CENTER;
+            self.strategy = StrategyView {
+                yaw: 0.30,
+                pitch: 0.70,
+                distance: 23.,
+                focus: Vec3::new(p.x, crate::landscape::height(p), p.y),
+            };
+        }
+    }
+    /// Optional observer viewpoint, not a journey by a simulated resident.
+    fn toggle_far_walk_view(&mut self) {
+        if let Some((position, yaw, pitch)) = self.remote_walk_return.take() {
+            self.position = position;
+            self.yaw = yaw;
+            self.pitch = pitch;
+        } else {
+            self.remote_walk_return = Some((self.position, self.yaw, self.pitch));
+            self.position = crate::remote_farm::APPROACH;
+            self.yaw = 0.;
+            self.pitch = 0.;
+        }
     }
     fn transform(&self) -> Transform {
         match self.mode {
@@ -180,9 +212,15 @@ fn controls(
         {
             rig.captured = true;
         }
+        if rig.mode == CameraMode::FirstPerson && input.keys.just_pressed(KeyCode::F10) {
+            rig.toggle_far_walk_view();
+        }
         let dt = input.time.delta_secs().min(0.1);
         match rig.mode {
             CameraMode::Strategy => {
+                if input.keys.just_pressed(KeyCode::F10) {
+                    rig.toggle_far_view();
+                }
                 let s = &mut rig.strategy;
                 s.yaw += axis(&input.keys, KeyCode::KeyD, KeyCode::KeyA) * dt;
                 s.pitch += axis(&input.keys, KeyCode::KeyW, KeyCode::KeyS) * dt * 0.7;
@@ -192,10 +230,25 @@ fn controls(
                 }
                 s.distance += axis(&input.keys, KeyCode::KeyE, KeyCode::KeyQ) * dt * 12.0
                     - input.scroll.delta.y * 2.0;
-                s.focus.x += axis(&input.keys, KeyCode::ArrowRight, KeyCode::ArrowLeft) * dt * 5.0;
-                s.focus.z -= axis(&input.keys, KeyCode::ArrowUp, KeyCode::ArrowDown) * dt * 5.0;
+                let pan = if input.keys.pressed(KeyCode::ShiftLeft) {
+                    25.
+                } else {
+                    5.
+                };
+                let delta = Vec2::new(
+                    axis(&input.keys, KeyCode::ArrowRight, KeyCode::ArrowLeft),
+                    -axis(&input.keys, KeyCode::ArrowUp, KeyCode::ArrowDown),
+                ) * dt
+                    * pan;
+                s.focus.x += delta.x;
+                s.focus.z += delta.y;
                 s.focus.x = s.focus.x.clamp(-45.0, 45.0);
-                s.focus.z = s.focus.z.clamp(-65.0, 14.0);
+                s.focus.z = s.focus.z.clamp(crate::landscape::INLAND_MIN + 15., 14.0);
+                if delta != Vec2::ZERO {
+                    let p = s.focus.xz();
+                    s.focus.y =
+                        crate::landscape::height(p) * crate::landscape::smooth(65., 80., -p.y);
+                }
                 s.pitch = s.pitch.clamp(0.15, 1.3);
                 s.distance = s.distance.clamp(6.0, 90.0);
             }
@@ -235,6 +288,29 @@ fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn distant_view_returns_exactly_and_keeps_walking_position() {
+        let mut rig = CameraRig::default();
+        let initial = rig.strategy.clone();
+        let walking = rig.position;
+        rig.toggle_far_view();
+        assert_eq!(rig.strategy.focus.xz(), crate::remote_farm::CENTER);
+        assert!(rig.strategy.distance < 38.);
+        let remote = rig.transform();
+        rig.toggle();
+        assert_eq!(rig.position, walking);
+        let previous = rig.transform();
+        rig.toggle_far_walk_view();
+        assert_eq!(rig.position, crate::remote_farm::APPROACH);
+        assert!(world::walkable(rig.position));
+        rig.toggle_far_walk_view();
+        assert_eq!(rig.transform(), previous);
+        rig.toggle();
+        assert_eq!(rig.transform(), remote);
+        rig.toggle_far_view();
+        assert_eq!(rig.strategy, initial);
+        assert_eq!(rig.position, walking);
+    }
     #[test]
     fn round_trip_preserves_strategy_and_ground_positions() {
         let mut rig = CameraRig::default();

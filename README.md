@@ -274,7 +274,8 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | F5 / F9 | Save / load session | Same controls, also with mouse released |
 | W/A/S/D | Orbit | Walk |
 | Q/E or mouse wheel | Zoom | — |
-| Arrow keys | Pan | — |
+| Arrow keys / Shift+arrows | Pan / fast pan | — |
+| F10 | Show Lind farm / return (camera only) | Visit its observer viewpoint / return (camera only) |
 | Hold right mouse + drag | Orbit | — |
 | Mouse movement | — | Look while captured |
 | Left Shift | — | Run |
@@ -299,6 +300,8 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | Escape | Quit gracefully | Release mouse; press again to return to strategy |
 
 The default HUD is compact. Press **F2** for the full counters used in the older smoke checks below. Clicking a resident, the house or a visible boat in strategy opens its inspector; tree selection and production keys retain their existing meaning.
+
+The contiguous landscape now extends inland from the original -80 m boundary to -320 m, increasing the terrain footprint from 12,960 m² to 41,760 m². **F10** in strategy shows the independent Lind farm (about 220 m from the founder's home); press again to return to the exact previous strategy pose. Pan there normally, or walk the same land in first person. In first person F10 also visits a safe observer viewpoint by the farm and returns to the previous walking pose; this does not move any resident or affect the future journey duration. Click its thatched farmhouse to inspect its independent site ID and distance. This is the map and geographic foundation for future journeys and exchange, not yet inhabited autonomous farm economics, taxation, or conflict. No player household slot or goods are created. The new groves are scenic, not part of the 180 saved harvestable tree IDs. The previous coastline, all local coordinates, terrain sample spacing and saved work state remain unchanged. The separate farm setting takes artistic inspiration from [Fjäle in Ala](https://www.gotland-fieldschool.com/research/fj%C3%A4le.html); it is not an archaeological reconstruction.
 
 The first visit spawns at a safe meadow position. Later visits retain the walking position and look direction. Strategy focus, orbit angle and zoom survive first-person visits. Walking stays on the meadow and slides around the house and limestone footprint. Losing window focus releases the mouse; returning to the window requires a click to resume navigation. Releasing the mouse or changing camera mode does not pause simulation. Close the window to quit from either mode.
 
@@ -428,7 +431,7 @@ Screenshots: [waiting supply order](docs/screenshots/household-supply-order.png)
 
 The small clearing now has a faceted limestone shore, opaque Baltic color bands and broken animated wave lines, wind-blown batched grass, a background pine group, a timber building with boards/door/gables/pitched roof, distance haze and warm late-afternoon sunlight. Terrain stays flat at the worker paths; camera walking follows the same irregular shore mesh with a dry-land setback and trunk clearance. House/limestone collision and all authored logistics routes remain in place. Decorative vegetation does not create harvestable resources.
 
-**T** pauses the presentation sun; **Y** advances three hours so dawn, dusk and night can be inspected without waiting. New sessions begin at 10:00. One full visual day lasts 60 minutes of unclamped game time, giving 20 minutes before sunset. Night uses an artistic cool directional light and ambient floor matched to the camera exposure so paths, people and the coast remain visible. This clock changes lighting/sky/haze only; it does not change the economy or reset when switching cameras. See [visual references and interpretation limits](docs/visual-references.md), [strategy screenshot](docs/screenshots/milestone3-strategy.png) and [first-person screenshot](docs/screenshots/milestone3-first-person.png). The world remains a small stylized diorama; this does not implement the eventual 2×2 km map, weather. The separate gameplay calendar below adds a first seasonal simulation.
+**T** pauses the presentation sun; **Y** advances three hours so dawn, dusk and night can be inspected without waiting. New sessions begin at 10:00. One full visual day lasts 60 minutes of unclamped game time, giving 20 minutes before sunset. Night uses an artistic cool directional light and ambient floor matched to the camera exposure so paths, people and the coast remain visible. This clock changes lighting/sky/haze only; it does not change the economy or reset when switching cameras. See [visual references and interpretation limits](docs/visual-references.md), [strategy screenshot](docs/screenshots/milestone3-strategy.png) and [first-person screenshot](docs/screenshots/milestone3-first-person.png). The inland extension is a first step beyond the small stylized diorama; it does not yet implement the eventual 2×2 km map or weather. The separate gameplay calendar below adds a first seasonal simulation.
 
 ```sh
 cargo run --release --locked -- --quality high

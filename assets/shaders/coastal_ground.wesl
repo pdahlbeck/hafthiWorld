@@ -55,7 +55,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let branch_wear = wear.gba * paths_enabled.xyz;
     let extra = vec4<f32>(layer1.gba, layer2.r) * paths_enabled_extra;
     let previous_imprint = max(max(wear.r, branch_wear.x),max(branch_wear.y,max(branch_wear.z,layer1.r*paths_enabled.w)));
-    let imprint = max(previous_imprint,max(max(extra.x,extra.y),max(max(extra.z,extra.w),layer2.g*paths_enabled_last)));
+    // Do not stretch the local path mask over the new inland landscape.
+    let within_path_bounds = world.y >= -80.0;
+    let imprint = select(0.0,max(previous_imprint,max(max(extra.x,extra.y),max(max(extra.z,extra.w),layer2.g*paths_enabled_last))),within_path_bounds);
     let grit = terrain_noise(world*13.0);
     let tamped = terrain_noise(world*2.7)*0.72 + grit*0.28;
     let earth = mix(vec3<f32>(0.122,0.091,0.051),vec3<f32>(0.263,0.196,0.117),tamped);

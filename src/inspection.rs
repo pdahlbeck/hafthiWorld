@@ -419,6 +419,7 @@ pub enum Subject {
     Home,
     Resident(u32),
     Boat,
+    RemoteFarm(u32),
 }
 #[derive(Resource)]
 pub struct Inspection {
@@ -450,9 +451,13 @@ impl Inspection {
                     .map(Subject::Resident)
                     .or(Some(Subject::Boat))
             }
-            Some(Subject::Boat | Subject::NewHome | Subject::Timber | Subject::Expansion(_)) => {
-                None
-            }
+            Some(
+                Subject::Boat
+                | Subject::NewHome
+                | Subject::Timber
+                | Subject::Expansion(_)
+                | Subject::RemoteFarm(_),
+            ) => None,
         };
     }
     fn panel_height(&self) -> f32 {
@@ -649,7 +654,11 @@ fn input(
         if first_person
             && !matches!(
                 subject,
-                Subject::Resident(_) | Subject::Home | Subject::NewHome | Subject::Expansion(_)
+                Subject::Resident(_)
+                    | Subject::Home
+                    | Subject::NewHome
+                    | Subject::Expansion(_)
+                    | Subject::RemoteFarm(_)
             )
         {
             return;
@@ -786,6 +795,14 @@ fn pick_subject<'a>(
             }
         }
     }
+    if let Some(distance) = ray_box(
+        origin,
+        direction,
+        crate::remote_farm::inspect_center(),
+        crate::remote_farm::inspect_half(),
+    ) {
+        hits.push((Subject::RemoteFarm(crate::remote_farm::ID), distance));
+    }
     if s.voyage.visible() {
         let p = s.voyage.position();
         if let Some(distance) = ray_box(
@@ -800,6 +817,19 @@ fn pick_subject<'a>(
     let hit = hits.into_iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
     if crate::orders::pick_tree_hit(origin, direction, s)
         .is_some_and(|(_, distance)| distance <= hit.1)
+    {
+        return None;
+    }
+    if matches!(hit.0, Subject::RemoteFarm(_))
+        && crate::remote_farm::trees().any(|(_, p, h)| {
+            ray_box(
+                origin,
+                direction,
+                Vec3::new(p.x, crate::landscape::height(p) + h * 0.5, p.y),
+                Vec3::new(h * 0.20, h * 0.5, h * 0.20),
+            )
+            .is_some_and(|distance| distance < hit.1)
+        })
     {
         return None;
     }
@@ -1001,6 +1031,18 @@ fn append_deeds(text: &mut String, person: Option<&crate::people::Person>) {
 
 fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String {
     match subject {
+        Subject::RemoteFarm(id) => {
+            if id == crate::remote_farm::ID {
+                format!(
+                    "{}\nIndependent inland farm | Site {}\n{:.0} m from your first home\nNot a player household.\nJourneys and exchanges not yet available.",
+                    crate::remote_farm::NAME,
+                    id,
+                    crate::remote_farm::CENTER.distance(Vec2::new(2., 0.))
+                )
+            } else {
+                "Unknown inland site".into()
+            }
+        }
         Subject::Timber => {
             format!(
                 "TIMBER PLANNING\nPriority: {}\nStored {}/{} | unreserved {}\nWoodland: {}\nBuild reserve {} | winter deficit {}\n\nPlot 1: {}\nPlot 2: {}\nPlot 3: {}\n\nZ: start/stop woodland\nM: priority | X: plant\nF: harvest a planted plot\nGrowth pauses in winter.",
@@ -2134,6 +2176,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn same_remote_site_is_picked_from_overhead_and_ground() {
+        let s = Settlement::default();
+        let p = crate::remote_farm::CENTER;
+        let site = Subject::RemoteFarm(crate::remote_farm::ID);
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, 30., p.y),
+                Vec3::NEG_Y,
+                &s,
+                std::iter::empty()
+            ),
+            Some(site)
+        );
+        let approach = crate::remote_farm::APPROACH;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(
+                    approach.x,
+                    crate::landscape::height(approach) + 1.65,
+                    approach.y
+                ),
+                Vec3::NEG_Z,
+                &s,
+                std::iter::empty()
+            ),
+            Some(site)
+        );
+        assert!(description(site, &s, &[]).contains("Independent"));
+        assert!(household_links(site, &s, &[]).is_empty());
+    }
     #[test]
     fn picks_nearest_live_subject_without_selecting_through_house_or_tree() {
         let mut s = Settlement::default();

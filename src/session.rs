@@ -2616,6 +2616,27 @@ mod tests {
     }
 
     #[test]
+    fn expanded_landscape_does_not_change_old_simulation_snapshots() {
+        let old = if let Ok(path) = std::env::var("INLAND_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            seven_home_smithy_fixture()
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        game.world_mut()
+            .resource_mut::<crate::inspection::Inspection>()
+            .subject = Some(crate::inspection::Subject::RemoteFarm(
+            crate::remote_farm::ID,
+        ));
+        game.update();
+        assert_eq!(bytes(&mut game), old);
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), old);
+    }
+    #[test]
     fn eight_occupied_homes_unlock_distinct_game_equipment_without_consuming_tools() {
         use crate::{
             expansion::Phase, inspection::activate_resident_chore, people::DeedKind,
