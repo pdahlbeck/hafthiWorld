@@ -455,11 +455,11 @@ impl Supplies {
             && home.id == id
             && !home.supply_ordered
             && !home.hearth.ordered
-            && home.milk_used == 0
             && home
                 .fish_used
                 .saturating_add(home.game_used)
                 .saturating_add(home.eggs_used)
+                .saturating_add(home.milk_used)
                 <= home.food_used
             && (0.0..=crate::household::RATION_SECONDS).contains(&home.next_use())
             && (0.0..=crate::hearth::FUEL_SECONDS).contains(&home.hearth.next_use())
@@ -482,6 +482,11 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                 .iter_mut()
                 .find(|p| super::id_for(p.slot) == home.id)
                 .and_then(|p| p.flock.as_mut());
+            let dairy = s
+                .expansion
+                .herds
+                .iter_mut()
+                .find(|h| super::id_for(h.slot) == home.id);
             if let Some(field) = &mut f.field {
                 use crate::farming::GRAIN_UNITS;
                 field.farm.grow((dt - winter).max(0.0));
@@ -496,6 +501,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.expansion.skiffs,
                     &mut s.expansion.hunters,
                     poultry,
+                    dairy,
                 );
                 field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
                 s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
@@ -508,6 +514,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.expansion.skiffs,
                     &mut s.expansion.hunters,
                     poultry,
+                    dairy,
                 );
             }
             home.hearth.advance(winter, home.id, &mut s.logs);
@@ -525,6 +532,7 @@ pub(crate) fn cargo(expansion: &Expansion) -> impl Iterator<Item = Cargo> + '_ {
         .chain(expansion.smithy_cargo())
         .chain(expansion.poultry_cargo())
         .chain(expansion.pasture_cargo())
+        .chain(expansion.herd_cargo())
 }
 
 pub(crate) fn carrier(expansion: &Expansion, item: Cargo) -> Option<Vec2> {
@@ -610,7 +618,9 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.water_holds_bucket(id)
+    expansion.herd_holds_bucket(id)
+        || expansion.herd_carries_log(id)
+        || expansion.water_holds_bucket(id)
         || expansion.pasture_carrying(id)
         || expansion.poultry_carrying(id)
         || expansion.smithy_carrying(id)

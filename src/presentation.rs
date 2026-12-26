@@ -504,6 +504,7 @@ fn sync_logs(
                 | LogLocation::EquipmentTrade
                 | LogLocation::PoultryTrade(_)
                 | LogLocation::SheepTrade(_)
+                | LogLocation::CowTrade(_)
                 | LogLocation::BoothShelf
                 | LogLocation::Burned(_)
         ) {

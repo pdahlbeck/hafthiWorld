@@ -56,9 +56,11 @@ enum ResidentAction {
     ShearOwn,
     FishBuiltBoat,
     FetchWater,
+    AcquireCow,
+    MilkOwnCow,
 }
 impl ResidentAction {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 32] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -89,6 +91,8 @@ impl ResidentAction {
         Self::ShearOwn,
         Self::FishBuiltBoat,
         Self::FetchWater,
+        Self::AcquireCow,
+        Self::MilkOwnCow,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -122,6 +126,8 @@ impl ResidentAction {
             Self::ShearOwn => "Shear own sheep",
             Self::FishBuiltBoat => "Fish with built boat / pause",
             Self::FetchWater => "Fetch water",
+            Self::AcquireCow => "Acquire cow",
+            Self::MilkOwnCow => "Milk own cow",
         }
     }
 
@@ -137,6 +143,12 @@ impl ResidentAction {
         }
         if s.expansion.local_child(id).is_some() {
             return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::AcquireCow {
+            return s.expansion.can_order_cow(id);
+        }
+        if self == Self::MilkOwnCow {
+            return s.expansion.can_order_milk(id);
         }
         if self == Self::FetchWater {
             return s.expansion.can_order_water(id);
@@ -225,6 +237,9 @@ impl ResidentAction {
         if !self.allowed(id, s, worker) {
             return;
         }
+        if self != Self::MilkOwnCow {
+            s.expansion.cancel_queued_milk(id);
+        }
         if self != Self::FetchWater {
             s.expansion.cancel_queued_water(id);
         }
@@ -312,6 +327,16 @@ impl ResidentAction {
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
                     }
+                    Self::AcquireCow if s.expansion.order_cow(id) => {
+                        "Cow ordered; the selected adult will pay real surplus timber and lead it to the household pasture."
+                    }
+                    Self::AcquireCow => {
+                        "No clear cow pasture or the household already has a cow ordered."
+                    }
+                    Self::MilkOwnCow if s.expansion.order_milk(id) => {
+                        "Own milking queued; the selected adult waits for a ready cow and pantry room."
+                    }
+                    Self::MilkOwnCow => "Own cow is already ordered for milking.",
                     Self::FetchWater if s.expansion.order_water(id) => {
                         "Water trip queued; the resident will fetch an empty bucket and bring it home filled."
                     }
@@ -1152,6 +1177,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
+            if let Some(h) = s.expansion.local_herd(slot) {
+                if h.owned() {
+                    let _ = write!(
+                        details,
+                        "\nOwn cow: {} milk in pantry | {} delivered",
+                        h.pantry(),
+                        h.delivered
+                    );
+                } else {
+                    details.push_str("\nCow ordered");
+                }
+            }
             if let Some(h) = s.expansion.water_home(slot) {
                 let _ = write!(
                     details,
@@ -1783,6 +1820,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if let Some(inventory) = s.expansion.equipment_inventory(id) {
         let _ = write!(text, "\n{inventory}");
+    }
+    if let Some(status) = s.expansion.herd_status(id) {
+        if !s.expansion.herd_active(id) {
+            let _ = write!(text, "\n{status}");
+        }
     }
     if let Some(status) = s.expansion.water_status(id) {
         let _ = write!(text, "\n{status}");

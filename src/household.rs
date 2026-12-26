@@ -93,7 +93,16 @@ impl Household {
         hunt: Option<&mut crate::hunting::Hunt>,
         fresh: Option<&mut crate::fishing::FreshCatch>,
     ) {
-        self.advance_food_with_hunts(seconds, grain, fish, poultry, dairy, hunt, fresh, &mut []);
+        self.advance_food_with_hunts(
+            seconds,
+            grain,
+            fish,
+            poultry,
+            dairy.map(|d| d as &mut dyn crate::dairy::MilkPantry),
+            hunt,
+            fresh,
+            &mut [],
+        );
     }
     pub(crate) fn advance_food_with_hunts(
         &mut self,
@@ -101,7 +110,7 @@ impl Household {
         grain: &mut [GrainLocation],
         fish: &mut [crate::fishing::FishLocation],
         poultry: Option<&mut crate::poultry::Poultry>,
-        dairy: Option<&mut crate::dairy::Dairy>,
+        dairy: Option<&mut dyn crate::dairy::MilkPantry>,
         hunt: Option<&mut crate::hunting::Hunt>,
         fresh: Option<&mut crate::fishing::FreshCatch>,
         named: &mut [&mut crate::hunting::Hunt],
