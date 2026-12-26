@@ -1,15 +1,20 @@
 //! Independent inland site, separate from player farm slots and all save IDs.
 //! This is the geographical foundation: later journeys and economy use this site.
 use crate::{landscape, world::noise};
-use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
+use bevy::prelude::*;
 
 pub const ID: u32 = 1;
 pub const NAME: &str = "Lind farm";
 pub const CENTER: Vec2 = Vec2::new(11., -220.);
 pub const YARD_HEIGHT: f32 = 3.;
 pub const APPROACH: Vec2 = Vec2::new(11., -215.);
+pub const VIEWPOINT: Vec2 = Vec2::new(11., -210.);
+const FENCE: [(Vec2, Vec2, u32); 2] = [
+    (Vec2::new(5., -226.), Vec2::new(5.3, -215.8), 13),
+    (Vec2::new(5.3, -215.8), Vec2::new(8.3, -215.4), 4),
+];
 pub const HALF: Vec2 = Vec2::new(2.1, 3.2);
-const GROVES: [Vec2; 8] = [
+const GROVES: [Vec2; 10] = [
     Vec2::new(-34., -108.),
     Vec2::new(35., -113.),
     Vec2::new(-26., -155.),
@@ -18,6 +23,8 @@ const GROVES: [Vec2; 8] = [
     Vec2::new(38., -241.),
     Vec2::new(-24., -278.),
     Vec2::new(19., -296.),
+    Vec2::new(-8., -232.),
+    Vec2::new(29., -210.),
 ];
 
 // A winding clearing between the groves, rather than a straight forest row.
@@ -33,7 +40,7 @@ fn grove_tree(grove: usize, i: usize) -> Option<(usize, Vec2, f32)> {
     let p = GROVES[grove] + Vec2::new(angle.cos(), angle.sin()) * r;
     (p.x.abs() < 56.
         && p.y > landscape::INLAND_MIN + 4.
-        && p.distance(CENTER) > 18.
+        && p.distance(CENTER) > 13.
         && (p.x - trail_x(p.y)).abs() > 5.)
         .then_some((n, p, 3.8 + noise(seed + 2) * 4.))
 }
@@ -48,6 +55,12 @@ pub fn blocks(p: Vec2) -> bool {
     if d.x < HALF.x && d.y < HALF.y {
         return true;
     }
+    if FENCE
+        .iter()
+        .any(|(a, b, _)| landscape::distance_to_segment(p, *a, *b) < 0.20)
+    {
+        return true;
+    }
     GROVES.iter().enumerate().any(|(g, q)| {
         p.distance_squared(*q) < 16.0_f32.powi(2)
             && (0..14)
@@ -60,42 +73,6 @@ pub fn inspect_center() -> Vec3 {
 }
 pub fn inspect_half() -> Vec3 {
     Vec3::new(HALF.x, 1.85, HALF.y)
-}
-
-// A bank of compacted earth follows the shared height field. No stored stock
-// or harvest credit is attached to scenery.
-fn track() -> Mesh {
-    let mut pos = Vec::new();
-    let mut uv = Vec::new();
-    let mut normals = Vec::new();
-    let mut colors = Vec::new();
-    for i in 0..=270 {
-        let z = -80. - i as f32 * 0.5;
-        let x = trail_x(z);
-        let width = 0.46 + 0.15 * (z * 0.61).sin();
-        for sign in [-1., 1.] {
-            let p = Vec2::new(x + sign * width, z);
-            pos.push([p.x, landscape::height(p) + 0.04, p.y]);
-            uv.push([(sign + 1.) * 0.5, i as f32 * 0.3]);
-            normals.push(landscape::normal(p).to_array());
-            let tone = 0.76 + 0.22 * noise(79000 + i);
-            colors.push([tone, tone, tone, 1.]);
-        }
-    }
-    let mut indices = Vec::new();
-    for i in 0..270u32 {
-        let a = i * 2;
-        indices.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
-    }
-    Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(bevy::mesh::Indices::U32(indices))
 }
 
 #[derive(Component)]
@@ -134,7 +111,11 @@ pub fn spawn(
         perceptual_roughness: 1.,
         ..default()
     });
-    let dim = materials.add(Color::srgb(0.10, 0.075, 0.045));
+    let door = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.38, 0.27, 0.18),
+        ..crate::coast::material(server, "wood")
+    });
+    let dim = materials.add(Color::srgb(0.14, 0.095, 0.055));
     let mut part = |p: Vec3, size: Vec3, material: Handle<StandardMaterial>| {
         commands.spawn((
             Mesh3d(cube.clone()),
@@ -175,7 +156,20 @@ pub fn spawn(
             clay.clone(),
         );
     }
-    part(Vec3::new(0., 1.02, 2.92), Vec3::new(1.04, 1.8, 0.10), dim);
+    // Distinct weathered boards, with a narrow seam and a wooden latch.
+    for i in 0..5 {
+        let x = -0.42 + i as f32 * 0.21;
+        part(
+            Vec3::new(x, 1.14, 2.95),
+            Vec3::new(0.204, 1.96, 0.12),
+            door.clone(),
+        );
+    }
+    part(
+        Vec3::new(0.27, 1.05, 3.04),
+        Vec3::new(0.32, 0.09, 0.08),
+        dim,
+    );
     for x in [-0.58, 0.58] {
         part(
             Vec3::new(x, 1.21, 3.04),
@@ -189,10 +183,11 @@ pub fn spawn(
         wood.clone(),
     );
     // Stacked tapering boards close both gables under the bowed roof.
+    // Close the gable with slightly inset overlapping boards.
     for z in [-2.96, 2.96] {
         for i in 0..8 {
             let y = 2.27 + i as f32 * 0.145;
-            let w = (3.5 * (3.52 - y) / 1.25).max(0.25);
+            let w = (3.25 * (3.46 - y) / 1.25).max(0.18);
             part(Vec3::new(0., y, z), Vec3::new(w, 0.16, 0.13), wood.clone());
         }
     }
@@ -204,19 +199,45 @@ pub fn spawn(
             ChildOf(root),
         ));
     }
-    let path_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.32, 0.255, 0.15),
+    let fence = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
         perceptual_roughness: 1.,
-        cull_mode: None,
         ..default()
     });
     commands.spawn((
-        Name::new("Inland foot track"),
-        Mesh3d(meshes.add(track())),
-        MeshMaterial3d(path_mat),
+        Name::new("Inland woven yard edge"),
+        Mesh3d(meshes.add(crate::art::wattle(&FENCE))),
+        MeshMaterial3d(fence),
         Transform::default(),
-        bevy::light::NotShadowCaster,
     ));
+    let grass = meshes.add(crate::world::grass_mesh());
+    let meadow = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.65, 0.72, 0.53),
+        cull_mode: None,
+        double_sided: true,
+        perceptual_roughness: 1.,
+        ..default()
+    });
+    for i in 0..55 {
+        let seed = 81200 + i * 4;
+        let angle = noise(seed) * std::f32::consts::TAU;
+        let p = CENTER + Vec2::new(angle.cos(), angle.sin()) * (5.0 + noise(seed + 1) * 9.);
+        if (p.x - trail_x(p.y)).abs() < 1.0 && p.y > CENTER.y || blocks(p) {
+            continue;
+        }
+        let scale = 0.6 + noise(seed + 2) * 0.45;
+        commands.spawn((
+            Mesh3d(grass.clone()),
+            MeshMaterial3d(meadow.clone()),
+            Transform::from_xyz(p.x, landscape::height(p), p.y)
+                .with_rotation(Quat::from_rotation_y(
+                    noise(seed + 3) * std::f32::consts::TAU,
+                ))
+                .with_scale(Vec3::splat(scale)),
+            crate::world::SeasonalSurface::Grass,
+            bevy::light::NotShadowCaster,
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +278,9 @@ mod tests {
         assert!(stopped.distance(p) > 1.);
         assert!(!crate::world::walkable(CENTER));
         assert!(crate::world::walkable(APPROACH));
+        assert!(crate::world::walkable(VIEWPOINT));
+        for (a, b, _) in FENCE {
+            assert!(!crate::world::walkable((a + b) * 0.5));
+        }
     }
 }

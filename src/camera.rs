@@ -78,8 +78,8 @@ impl CameraRig {
             let p = crate::remote_farm::CENTER;
             self.strategy = StrategyView {
                 yaw: 0.30,
-                pitch: 0.70,
-                distance: 23.,
+                pitch: 0.68,
+                distance: 32.,
                 focus: Vec3::new(p.x, crate::landscape::height(p), p.y),
             };
         }
@@ -92,7 +92,7 @@ impl CameraRig {
             self.pitch = pitch;
         } else {
             self.remote_walk_return = Some((self.position, self.yaw, self.pitch));
-            self.position = crate::remote_farm::APPROACH;
+            self.position = crate::remote_farm::VIEWPOINT;
             self.yaw = 0.;
             self.pitch = 0.;
         }
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(rig.position, walking);
         let previous = rig.transform();
         rig.toggle_far_walk_view();
-        assert_eq!(rig.position, crate::remote_farm::APPROACH);
+        assert_eq!(rig.position, crate::remote_farm::VIEWPOINT);
         assert!(world::walkable(rig.position));
         rig.toggle_far_walk_view();
         assert_eq!(rig.transform(), previous);
