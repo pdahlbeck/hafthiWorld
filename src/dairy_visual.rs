@@ -8,9 +8,13 @@ use bevy::prelude::*;
 pub struct DairyVisualPlugin;
 impl Plugin for DairyVisualPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, sync);
+        app.add_systems(Startup, setup)
+            .add_systems(Update, (sync, sync_local));
     }
 }
+
+#[derive(Component)]
+struct HerdSite(usize);
 
 #[derive(Component)]
 enum Piece {
@@ -86,111 +90,116 @@ fn setup(
     let hoops = mat(&cylinder, Color::srgb(0.26, 0.18, 0.13));
     let pat = mat(&ball, Color::srgb(0.39, 0.23, 0.19));
 
-    for i in 0..COWS {
+    for (site, i) in (0..COWS)
+        .map(|i| (None, i))
+        .chain((0..crate::expansion::SITES.len()).map(|slot| (Some(slot), slot % 2)))
+    {
         let (body, darker) = if i == 0 {
             (&auburn, &chestnut)
         } else {
             (&cream, &shoulder)
         };
-        commands
-            .spawn((Piece::Cow(i), Visibility::Hidden, Transform::default()))
-            .with_children(|cow| {
-                cow.spawn(body.at(Vec3::new(0., 0.88, -0.05), Vec3::new(0.37, 0.38, 0.71)));
-                cow.spawn(body.at(Vec3::new(0., 0.91, 0.43), Vec3::new(0.30, 0.39, 0.32)));
-                cow.spawn(darker.at(Vec3::new(0., 0.9, -0.47), Vec3::new(0.31, 0.34, 0.37)));
-                cow.spawn(nose.at(Vec3::new(0., 0.57, -0.32), Vec3::new(0.143, 0.105, 0.17)));
-                for side in [-1., 1.] {
-                    for fore in [-1., 1.] {
-                        cow.spawn((
-                            Piece::Leg(i, side, fore),
-                            Transform::default(),
-                            Visibility::Inherited,
-                        ))
-                        .with_children(|leg| {
-                            leg.spawn(
-                                darker.at(Vec3::new(0., -0.155, 0.), Vec3::new(0.098, 0.22, 0.093)),
-                            );
-                            leg.spawn(
-                                body.at(
-                                    Vec3::new(0., -0.393, 0.02),
-                                    Vec3::new(0.052, 0.155, 0.058),
-                                ),
-                            );
-                            leg.spawn(
-                                dark.at(
-                                    Vec3::new(0., -0.507, 0.04),
-                                    Vec3::new(0.067, 0.066, 0.086),
-                                ),
-                            );
-                        });
+        let mut root = commands.spawn((Piece::Cow(i), Visibility::Hidden, Transform::default()));
+        if let Some(slot) = site {
+            root.insert((
+                HerdSite(slot),
+                Name::new(format!("Farmstead {} cow", crate::expansion::id_for(slot))),
+            ));
+        }
+        root.with_children(|cow| {
+            cow.spawn(body.at(Vec3::new(0., 0.88, -0.05), Vec3::new(0.37, 0.38, 0.71)));
+            cow.spawn(body.at(Vec3::new(0., 0.91, 0.43), Vec3::new(0.30, 0.39, 0.32)));
+            cow.spawn(darker.at(Vec3::new(0., 0.9, -0.47), Vec3::new(0.31, 0.34, 0.37)));
+            cow.spawn(nose.at(Vec3::new(0., 0.57, -0.32), Vec3::new(0.143, 0.105, 0.17)));
+            for side in [-1., 1.] {
+                for fore in [-1., 1.] {
+                    let mut leg = cow.spawn((
+                        Piece::Leg(i, side, fore),
+                        Transform::default(),
+                        Visibility::Inherited,
+                    ));
+                    if let Some(slot) = site {
+                        leg.insert(HerdSite(slot));
                     }
-                    if i == 1 {
-                        cow.spawn(
-                            pat.moved(
-                                Transform::from_xyz(side * 0.326, 0.96, -0.02)
-                                    .with_scale(Vec3::new(0.06, 0.16, 0.25))
-                                    .with_rotation(Quat::from_rotation_x(side * 0.29)),
-                            ),
+                    leg.with_children(|leg| {
+                        leg.spawn(
+                            darker.at(Vec3::new(0., -0.155, 0.), Vec3::new(0.098, 0.22, 0.093)),
                         );
-                    }
+                        leg.spawn(
+                            body.at(Vec3::new(0., -0.393, 0.02), Vec3::new(0.052, 0.155, 0.058)),
+                        );
+                        leg.spawn(
+                            dark.at(Vec3::new(0., -0.507, 0.04), Vec3::new(0.067, 0.066, 0.086)),
+                        );
+                    });
                 }
-                cow.spawn((Piece::Head(i), Transform::default(), Visibility::Inherited))
-                    .with_children(|head| {
-                        head.spawn(darker.moved(shaped(
-                            0.,
-                            0.03,
-                            0.16,
-                            Vec3::new(0.20, 0.28, 0.33),
-                            -0.35,
-                        )));
-                        head.spawn(body.moved(shaped(
-                            0.,
-                            0.069,
-                            0.43,
-                            Vec3::new(0.168, 0.173, 0.22),
-                            0.44,
-                        )));
-                        head.spawn(
-                            slate.at(Vec3::new(0., -0.04, 0.594), Vec3::new(0.143, 0.079, 0.107)),
-                        );
-                        head.spawn(
-                            nose.at(Vec3::new(0., -0.021, 0.661), Vec3::new(0.107, 0.056, 0.041)),
-                        );
-                        for side in [-1., 1.] {
-                            head.spawn(dark.at(
-                                Vec3::new(side * 0.143, 0.109, 0.48),
-                                Vec3::new(0.026, 0.021, 0.019),
-                            ));
-                            head.spawn(
-                                darker.moved(
-                                    Transform::from_xyz(side * 0.193, 0.138, 0.36)
-                                        .with_scale(Vec3::new(0.096, 0.044, 0.045))
-                                        .with_rotation(Quat::from_rotation_y(side * 0.16)),
-                                ),
-                            );
-                            head.spawn(
-                                horns.moved(
-                                    Transform::from_xyz(side * 0.136, 0.237, 0.39)
-                                        .with_scale(Vec3::new(0.047, 0.158, 0.047))
-                                        .with_rotation(Quat::from_rotation_z(-side * 0.57)),
-                                ),
-                            );
-                        }
-                    });
-                cow.spawn((Piece::Tail(i), Transform::default(), Visibility::Inherited))
-                    .with_children(|tail| {
-                        tail.spawn(body.moved(shaped(
-                            0.,
-                            -0.22,
-                            -0.02,
-                            Vec3::new(0.032, 0.24, 0.035),
-                            0.10,
-                        )));
-                        tail.spawn(
-                            darker.at(Vec3::new(0., -0.43, -0.055), Vec3::new(0.049, 0.082, 0.047)),
-                        );
-                    });
+                if i == 1 {
+                    cow.spawn(
+                        pat.moved(
+                            Transform::from_xyz(side * 0.326, 0.96, -0.02)
+                                .with_scale(Vec3::new(0.06, 0.16, 0.25))
+                                .with_rotation(Quat::from_rotation_x(side * 0.29)),
+                        ),
+                    );
+                }
+            }
+            let mut head = cow.spawn((Piece::Head(i), Transform::default(), Visibility::Inherited));
+            if let Some(slot) = site {
+                head.insert(HerdSite(slot));
+            }
+            head.with_children(|head| {
+                head.spawn(darker.moved(shaped(
+                    0.,
+                    0.03,
+                    0.16,
+                    Vec3::new(0.20, 0.28, 0.33),
+                    -0.35,
+                )));
+                head.spawn(body.moved(shaped(
+                    0.,
+                    0.069,
+                    0.43,
+                    Vec3::new(0.168, 0.173, 0.22),
+                    0.44,
+                )));
+                head.spawn(slate.at(Vec3::new(0., -0.04, 0.594), Vec3::new(0.143, 0.079, 0.107)));
+                head.spawn(nose.at(Vec3::new(0., -0.021, 0.661), Vec3::new(0.107, 0.056, 0.041)));
+                for side in [-1., 1.] {
+                    head.spawn(dark.at(
+                        Vec3::new(side * 0.143, 0.109, 0.48),
+                        Vec3::new(0.026, 0.021, 0.019),
+                    ));
+                    head.spawn(
+                        darker.moved(
+                            Transform::from_xyz(side * 0.193, 0.138, 0.36)
+                                .with_scale(Vec3::new(0.096, 0.044, 0.045))
+                                .with_rotation(Quat::from_rotation_y(side * 0.16)),
+                        ),
+                    );
+                    head.spawn(
+                        horns.moved(
+                            Transform::from_xyz(side * 0.136, 0.237, 0.39)
+                                .with_scale(Vec3::new(0.047, 0.158, 0.047))
+                                .with_rotation(Quat::from_rotation_z(-side * 0.57)),
+                        ),
+                    );
+                }
             });
+            let mut tail = cow.spawn((Piece::Tail(i), Transform::default(), Visibility::Inherited));
+            if let Some(slot) = site {
+                tail.insert(HerdSite(slot));
+            }
+            tail.with_children(|tail| {
+                tail.spawn(body.moved(shaped(
+                    0.,
+                    -0.22,
+                    -0.02,
+                    Vec3::new(0.032, 0.24, 0.035),
+                    0.10,
+                )));
+                tail.spawn(darker.at(Vec3::new(0., -0.43, -0.055), Vec3::new(0.049, 0.082, 0.047)));
+            });
+        });
     }
 
     commands
@@ -280,43 +289,63 @@ fn setup(
         .collect();
     let handle = meshes.add(crate::art::tube(&handle_points, 0.012));
     let handle_shape = Shape(handle, trim.1.clone());
-    for id in 0..SLOTS {
-        commands
-            .spawn((Piece::Vessel(id), Transform::default(), Visibility::Hidden))
-            .with_children(|bucket| {
-                // Dark interior above a narrow milk surface; the vessel is the same entity
-                // while empty, filled beside the cow, carried, and left on the shelf.
-                bucket.spawn(wood.at(Vec3::new(0., 0.125, 0.), Vec3::new(0.131, 0.25, 0.131)));
-                for y in [0.043, 0.219] {
-                    bucket.spawn(hoops.at(Vec3::new(0., y, 0.), Vec3::new(0.139, 0.023, 0.139)));
-                }
-                bucket.spawn(dark.at(Vec3::new(0., 0.252, 0.), Vec3::new(0.117, 0.008, 0.117)));
-                bucket.spawn((
-                    Piece::Liquid(id),
-                    Visibility::Hidden,
-                    pale_milk.at(Vec3::new(0., 0.257, 0.), Vec3::new(0.102, 0.006, 0.102)),
-                ));
-                bucket.spawn(handle_shape.moved(Transform::default()));
-            });
+    for (site, id) in (0..SLOTS).map(|id| (None, id)).chain(
+        (0..crate::expansion::SITES.len())
+            .flat_map(|slot| (0..crate::expansion::herds::VESSELS).map(move |id| (Some(slot), id))),
+    ) {
+        let mut root =
+            commands.spawn((Piece::Vessel(id), Transform::default(), Visibility::Hidden));
+        if let Some(slot) = site {
+            root.insert((
+                HerdSite(slot),
+                Name::new(format!(
+                    "Farmstead {} milk vessel {}",
+                    crate::expansion::id_for(slot),
+                    id + 1
+                )),
+            ));
+        }
+        root.with_children(|bucket| {
+            // Dark interior above a narrow milk surface; the vessel is the same entity
+            // while empty, filled beside the cow, carried, and left on the shelf.
+            bucket.spawn(wood.at(Vec3::new(0., 0.125, 0.), Vec3::new(0.131, 0.25, 0.131)));
+            for y in [0.043, 0.219] {
+                bucket.spawn(hoops.at(Vec3::new(0., y, 0.), Vec3::new(0.139, 0.023, 0.139)));
+            }
+            bucket.spawn(dark.at(Vec3::new(0., 0.252, 0.), Vec3::new(0.117, 0.008, 0.117)));
+            let mut liquid = bucket.spawn((
+                Piece::Liquid(id),
+                Visibility::Hidden,
+                pale_milk.at(Vec3::new(0., 0.257, 0.), Vec3::new(0.102, 0.006, 0.102)),
+            ));
+            if let Some(slot) = site {
+                liquid.insert(HerdSite(slot));
+            }
+            bucket.spawn(handle_shape.moved(Transform::default()));
+        });
     }
-    commands
-        .spawn((
+    for site in std::iter::once(None).chain((0..crate::expansion::SITES.len()).map(Some)) {
+        let mut root = commands.spawn((
             Piece::Shelf,
             Transform::from_translation(land(SHELF)),
             Visibility::Hidden,
-        ))
-        .with_children(|shelf| {
+        ));
+        if let Some(slot) = site {
+            root.insert(HerdSite(slot));
+        }
+        root.with_children(|shelf| {
             shelf.spawn(trim.at(Vec3::new(0., 0.19, 0.), Vec3::new(0.67, 0.085, 0.34)));
             for x in [-0.25, 0.25] {
                 shelf.spawn(trim.at(Vec3::new(x, 0.078, 0.), Vec3::new(0.08, 0.18, 0.27)));
             }
         });
+    }
 }
 
 fn sync(
     settlement: Res<Settlement>,
     clock: Res<SimulationClock>,
-    mut pieces: Query<(&Piece, &mut Visibility, &mut Transform)>,
+    mut pieces: Query<(&Piece, &mut Visibility, &mut Transform), Without<HerdSite>>,
 ) {
     let Some(d) = &settlement.dairy else {
         for (piece, mut vis, _) in &mut pieces {
@@ -432,6 +461,83 @@ fn sync(
     }
 }
 
+fn sync_local(
+    settlement: Res<Settlement>,
+    clock: Res<SimulationClock>,
+    mut pieces: Query<(&Piece, &HerdSite, &mut Visibility, &mut Transform)>,
+) {
+    for (piece, site, mut visibility, mut tr) in &mut pieces {
+        let Some(h) = settlement.expansion.local_herd(site.0) else {
+            *visibility = Visibility::Hidden;
+            continue;
+        };
+        let cow = h.cow();
+        let show = match *piece {
+            Piece::Cow(_) => {
+                if let Some(p) = cow {
+                    *tr = Transform::from_translation(land(p.position))
+                        .with_rotation(Quat::from_rotation_y(p.yaw));
+                    true
+                } else {
+                    false
+                }
+            }
+            Piece::Head(_) => {
+                if let Some(p) = cow {
+                    *tr = Transform::from_xyz(0., 1.02, 0.49)
+                        .with_rotation(Quat::from_rotation_x(0.22 + 0.73 * p.lower_head));
+                    true
+                } else {
+                    false
+                }
+            }
+            Piece::Leg(_, side, fore) => {
+                if let Some(p) = cow {
+                    *tr = Transform::from_xyz(side * 0.21, 0.56, fore * 0.42)
+                        .with_rotation(Quat::from_rotation_x(side * fore * p.step));
+                    true
+                } else {
+                    false
+                }
+            }
+            Piece::Tail(_) => {
+                if cow.is_some() {
+                    *tr =
+                        Transform::from_xyz(0., 1.07, -0.73).with_rotation(Quat::from_rotation_z(
+                            (clock.0 as f32 * 1.6 + site.0 as f32 * 2.).sin() * 0.16,
+                        ));
+                    true
+                } else {
+                    false
+                }
+            }
+            Piece::Vessel(i) => {
+                if let Some((pose, _)) = h.vessel_pose(i) {
+                    *tr = pose;
+                    true
+                } else {
+                    false
+                }
+            }
+            Piece::Liquid(i) => h.vessel_pose(i).is_some_and(|(_, full)| full),
+            Piece::Shelf => {
+                if h.owned() {
+                    *tr = Transform::from_translation(land(h.shelf()));
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        *visibility = if show {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,13 +565,13 @@ mod tests {
         };
         let vessel = app
             .world_mut()
-            .query::<(Entity, &Piece)>()
+            .query_filtered::<(Entity, &Piece), Without<HerdSite>>()
             .iter(app.world())
             .find_map(|(e, p)| matches!(p, Piece::Vessel(0)).then_some(e))
             .unwrap();
         let milk_mesh = app
             .world_mut()
-            .query::<(Entity, &Piece)>()
+            .query_filtered::<(Entity, &Piece), Without<HerdSite>>()
             .iter(app.world())
             .find_map(|(e, p)| matches!(p, Piece::Liquid(0)).then_some(e))
             .unwrap();

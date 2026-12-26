@@ -1,6 +1,7 @@
 //! Occasional visitors ask for independent farmsteads and build them with real shared timber.
 pub(crate) mod fields;
 mod foresters;
+pub(crate) mod herds;
 mod hunters;
 pub(crate) mod pastures;
 pub(crate) mod poultry;
@@ -165,6 +166,8 @@ pub struct Expansion {
     pastures: Vec<pastures::Pasture>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     water: Vec<water::WaterHome>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    herds: Vec<herds::Herd>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -412,6 +415,7 @@ impl Expansion {
         self.claim_skiffs();
         self.claim_hunts(s, seconds);
         self.claim_foresters(s);
+        self.claim_herds(s);
         self.claim_water(s);
         let active: Vec<u32> = self
             .residents()
@@ -452,6 +456,7 @@ impl Expansion {
                         + self.skiff_food(id_for(*slot))
                         + self.hunt_food(id_for(*slot))
                         + self.egg_food(id_for(*slot))
+                        + self.milk_food(id_for(*slot))
                         == 0
                     && f.field
                         .as_ref()
@@ -469,6 +474,7 @@ impl Expansion {
                 self.skiff_food(id_for(slot))
                     + self.hunt_food(id_for(slot))
                     + self.egg_food(id_for(slot))
+                    + self.milk_food(id_for(slot))
             })
             .collect();
         let mut left = None;
@@ -593,6 +599,7 @@ impl Expansion {
         self.advance_foresters(s, seconds);
         self.advance_poultry(s, seconds);
         self.advance_pastures(s, seconds);
+        self.advance_herds(s, seconds);
         self.advance_water(s, seconds);
     }
 
@@ -846,7 +853,8 @@ pub fn advance(s: &mut Settlement, seconds: f64) {
 }
 
 pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
-    expansion.pasture_carries_log(id)
+    expansion.herd_carries_log(id)
+        || expansion.pasture_carries_log(id)
         || expansion.poultry_carries_log(id)
         || expansion.smithy_carries_log(id)
         || expansion.workshop_carries_log(id)
@@ -866,6 +874,9 @@ pub(crate) fn carries_log(expansion: &Expansion, id: u32) -> bool {
 const PARTNER_SCALE: f32 = 0.72;
 
 pub(crate) fn fuel_carrier(expansion: &Expansion, log: usize) -> Option<(Vec2, f32, f32)> {
+    if let Some(pose) = expansion.herd_carrier(log) {
+        return Some(pose);
+    }
     if let Some(pose) = expansion.pasture_carrier(log) {
         return Some(pose);
     }
@@ -924,6 +935,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.herd_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.water_pose(id) {
         return Some(pose);

@@ -151,6 +151,20 @@ pub struct CowPose {
     pub lower_head: f32,
 }
 
+// Both founding and local dairies feed the same household ration clock.
+pub(crate) trait MilkPantry {
+    fn pantry(&self) -> usize;
+    fn eat(&mut self, limit: u64) -> u64;
+}
+impl MilkPantry for Dairy {
+    fn pantry(&self) -> usize {
+        Dairy::pantry(self)
+    }
+    fn eat(&mut self, limit: u64) -> u64 {
+        Dairy::eat(self, limit)
+    }
+}
+
 impl Dairy {
     pub fn order_trip(&mut self) -> bool {
         !std::mem::replace(&mut self.manual_trip, true)

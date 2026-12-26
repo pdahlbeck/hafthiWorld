@@ -109,6 +109,7 @@ impl Snapshot {
             || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_pastures(s)
             || !s.expansion.valid_water()
+            || !s.expansion.valid_herds(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
             || !s.valid_booth_support(&self.workers)
@@ -2614,6 +2615,340 @@ mod tests {
             Some("Tools: 3/3 trays stored")
         );
         bytes(&mut game)
+    }
+
+    #[test]
+    fn old_water_and_animal_farms_buy_cows_and_feed_their_own_homes() {
+        use crate::{
+            dairy::Milk, expansion::herds::VESSELS, inspection::activate_resident_chore,
+            people::DeedKind, simulation::LogLocation as L,
+        };
+        let old = if let Ok(path) = std::env::var("COW_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            ten_house_fixture()
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let b = Snapshot::decode(&old).unwrap();
+        let initial = b.settlement.clone();
+        // Reservation-only check: multiple additional pastures may coexist
+        // with the actual older hens/sheep and fixed well, without granting cows.
+        let mut planned = initial.expansion.clone();
+        for slot in 0..planned.families.len() {
+            let id = planned.member_ids(slot)[0];
+            if planned.can_order_cow(id) {
+                assert!(
+                    planned.order_cow(id),
+                    "no independent cow site for farm {}",
+                    slot + 3
+                );
+            }
+        }
+        let a = b.settlement.expansion.member_ids(0);
+        let c = b.settlement.expansion.member_ids(3);
+        assert!(b.settlement.expansion.local_herd(0).is_none());
+        let old_paid: Vec<_> = b
+            .settlement
+            .logs
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                matches!(
+                    l,
+                    L::PoultryTrade(_) | L::SheepTrade(_) | L::MetalTrade | L::EquipmentTrade
+                )
+            })
+            .map(|(i, l)| (i, *l))
+            .collect();
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!activate_resident_chore(&mut game, a[2], "Acquire cow"));
+        assert!(activate_resident_chore(&mut game, a[0], "Acquire cow"));
+        assert!(activate_resident_chore(&mut game, c[0], "Acquire cow"));
+        assert!(!activate_resident_chore(&mut game, a[1], "Acquire cow"));
+        let queued = bytes(&mut game);
+        assert!(game.world().resource::<Settlement>().count(L::CowTrade(3)) == 0);
+        // The real post-well winter save has only one stored log left.
+        // Replenish actual surplus, never fabricate a payment or take a reserve.
+        game.world_mut().resource_mut::<Session>().paused = false;
+        if game.world().resource::<Settlement>().stored() < 8 {
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .toggle_woodland();
+        }
+        let mut leading = None;
+        let mut settling = None;
+        for i in 0..4500 {
+            game.update();
+            if game.world().resource::<Settlement>().stored() >= 8 {
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .stop_woodland();
+            }
+            let s = game.world().resource::<Settlement>();
+            if i % 20 == 0 {
+                assert!(s.expansion.valid_herds(s));
+            }
+            let h0 = s.expansion.local_herd(0).unwrap();
+            let lead = h0.cow().is_some() && !h0.owned();
+            let at_yard =
+                s.expansion.herd_status(a[0]) == Some("Settling the cow at its new grazing patch");
+            let ready = [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_herd(slot).is_some_and(|h| h.owned()))
+                && !s.expansion.herd_active(a[0])
+                && !s.expansion.herd_active(c[0]);
+            if (at_yard && settling.is_none()) || (lead && leading.is_none()) {
+                assert_eq!(s.count(L::CowTrade(3)), 1);
+                let data = bytes(&mut game);
+                if at_yard && settling.is_none() {
+                    settling = Some(data.clone());
+                }
+                if lead && leading.is_none() {
+                    leading = Some(data);
+                }
+            }
+            if ready {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        let settling = settling.expect("paid cow actually walks into its first patch");
+        let leading = leading.expect("real paid cow led by named adult");
+        let s = game.world().resource::<Settlement>();
+        assert!(s.expansion.valid_herds(s));
+        for (slot, actor) in [(0, a[0]), (3, c[0])] {
+            let h = s.expansion.local_herd(slot).unwrap();
+            assert!(h.owned());
+            assert_eq!(s.count(L::CowTrade(crate::expansion::id_for(slot))), 1);
+            assert_eq!(
+                s.people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredCow)
+                    .count(),
+                1
+            );
+        }
+        assert!(old_paid.iter().all(|(i, l)| s.logs.get(*i) == Some(l)));
+        let ready = bytes(&mut game);
+        let mut restored = smithy_app();
+        Snapshot::decode(&leading)
+            .unwrap()
+            .restore(restored.world_mut());
+        restored.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut restored), leading);
+        Snapshot::decode(&settling)
+            .unwrap()
+            .restore(restored.world_mut());
+        restored.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut restored), settling);
+
+        // A cow grazes with real stopped and moving phases, not an idle spin.
+        let mut grazing = smithy_app();
+        Snapshot::decode(&ready)
+            .unwrap()
+            .restore(grazing.world_mut());
+        grazing.world_mut().resource_mut::<Session>().paused = false;
+        let start = grazing
+            .world()
+            .resource::<Settlement>()
+            .expansion
+            .local_herd(0)
+            .unwrap()
+            .cow()
+            .unwrap()
+            .position;
+        let mut moved = false;
+        let mut grazed = false;
+        for _ in 0..320 {
+            grazing.update();
+            let s = grazing.world().resource::<Settlement>();
+            let cow = s.expansion.local_herd(0).unwrap().cow().unwrap();
+            moved |= cow.position.distance(start) > 0.5;
+            grazed |= cow.lower_head > 0.4 && cow.step == 0.;
+        }
+        assert!(moved && grazed);
+
+        Snapshot::decode(&ready).unwrap().restore(game.world_mut());
+        assert!(!activate_resident_chore(&mut game, a[2], "Milk own cow"));
+        assert!(activate_resident_chore(&mut game, a[1], "Milk own cow"));
+        assert!(activate_resident_chore(&mut game, c[1], "Milk own cow"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut mid = None;
+        let mut held = None;
+        for i in 0..1600 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if i % 20 == 0 {
+                assert!(s.expansion.valid_herds(s));
+            }
+            let h = s.expansion.local_herd(0).unwrap();
+            if crate::settlers::pose(s, a[1]).unwrap().activity == "Milking the household cow" {
+                let p = h.cow().unwrap();
+                assert_eq!(p.step, 0.);
+                if let Some(q) = held {
+                    assert_eq!(p.position, q);
+                } else {
+                    held = Some(p.position);
+                }
+            }
+            let carried = h.milk.contains(&Milk::Carried(0)) && h.delivered == 0;
+            let done = [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_herd(slot).unwrap().delivered == 1)
+                && !s.expansion.herd_active(a[1])
+                && !s.expansion.herd_active(c[1]);
+            if carried && mid.is_none() {
+                assert_eq!(h.pantry(), 0);
+                assert!(h.vessel_pose(0).is_some_and(|(_, full)| full));
+                mid = Some(bytes(&mut game));
+            }
+            if done {
+                break;
+            }
+        }
+        assert!(held.is_some());
+        let mid = mid.expect("same full milk vessel is carried");
+        let s = game.world().resource::<Settlement>();
+        for (slot, actor) in [(0, a[1]), (3, c[1])] {
+            let h = s.expansion.local_herd(slot).unwrap();
+            assert_eq!(h.produced, 1);
+            assert_eq!(h.delivered, 1);
+            assert_eq!(h.used + h.pantry() as u64, 1);
+            assert_eq!(
+                s.people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::BroughtOwnMilk)
+                    .count(),
+                1
+            );
+        }
+        let delivered = bytes(&mut game);
+        Snapshot::decode(&mid)
+            .unwrap()
+            .restore(restored.world_mut());
+        restored.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut restored), mid);
+        assert!(activate_resident_chore(&mut restored, a[1], "Fetch water"));
+        assert!(
+            restored
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .herd_active(a[1])
+        );
+        restored.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..1000 {
+            restored.update();
+            if restored
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .local_herd(0)
+                .unwrap()
+                .delivered
+                == 1
+            {
+                break;
+            }
+        }
+        assert_eq!(
+            restored
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .local_herd(0)
+                .unwrap()
+                .delivered,
+            1
+        );
+
+        // Own milk is consumed by the existing single household ration clock.
+        for _ in 0..1800 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_herd(slot).unwrap().used == 1)
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        for slot in [0, 3] {
+            let h = s.expansion.local_herd(slot).unwrap();
+            assert_eq!(h.used, 1);
+            assert_eq!(h.pantry(), 0);
+            assert_eq!(
+                crate::expansion::stores(&s.expansion, crate::expansion::id_for(slot))
+                    .unwrap()
+                    .milk_used,
+                1
+            );
+        }
+        assert!(old_paid.iter().all(|(i, l)| s.logs.get(*i) == Some(l)));
+        for slot in 0..initial.expansion.families.len() {
+            if let Some(before) = initial.expansion.water_home(slot) {
+                let after = s
+                    .expansion
+                    .water_home(slot)
+                    .expect("old well ledger retained");
+                assert!(after.delivered >= before.delivered && after.used >= before.used);
+            }
+        }
+        let consumed = bytes(&mut game);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        for _ in 0..2200 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_herd(slot).unwrap().produced > 1)
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        for slot in [0, 3] {
+            let h = s.expansion.local_herd(slot).unwrap();
+            assert!(h.produced > 1);
+            assert!(h.pantry() <= VESSELS);
+        }
+        assert!(s.expansion.valid_herds(s) && s.expansion.valid_water());
+        let renewed = bytes(&mut game);
+        let snap = Snapshot::decode(&ready).unwrap();
+        let mut bad = serde_json::to_value(&snap.settlement).unwrap();
+        bad["expansion"]["herds"][0]["payment"] = bad["expansion"]["herds"][1]["payment"].clone();
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_herds(&bad));
+        if let Ok(dir) = std::env::var("COW_FIXTURES") {
+            for (file, payload) in [
+                ("old.json", old),
+                ("queued.json", queued),
+                ("leading.json", leading),
+                ("settling.json", settling),
+                ("ready.json", ready),
+                ("milk.json", mid),
+                ("delivered.json", delivered),
+                ("consumed.json", consumed),
+                ("renewed.json", renewed),
+            ] {
+                std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
+        }
     }
 
     #[test]
