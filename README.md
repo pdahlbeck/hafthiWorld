@@ -1054,3 +1054,9 @@ This is deliberately abstract game inventory, not a reconstruction of weapon
 manufacture, weapon statistics or combat. Equipment issue and expeditions
 are later gameplay stages. Older saves retain their actual goods without
 receiving free equipment.
+
+### Village well and household water
+
+A shared limestone well with timber windlass stands north-east of the first longhouse. Click it in strategy or first person to inspect drawn water, trips and the waiting queue. With **F8** household routines enabled, established migrant farmstead partners fetch water on their own when there is room in their own two-bucket store. Each named woman walks with an empty wooden vessel to her distinct waiting place, waits for the shared well, fills it and brings the same vessel home. Select a partner in her resident menu and choose **Fetch water** to request a trip even with routines off; current jobs and filled buckets finish before switching. Children and visiting families cannot place this order. The first two founding homes' water chores are not yet integrated.
+
+Each filled bucket is a separate reusable vessel. A household consumes one stored bucket every 38 simulation seconds after its first delivery; shortages are recorded separately and do not yet change the food ration or health model. This is a fictional division of everyday chores and an abstract water economy, not a reconstruction of historical gender roles or the exact well at Fröjel. Older saves have no recorded past water deliveries or missed water. The optional new ledger starts on actual trips, resumes a carried bucket across save/load and both cameras, and does not change older food, tool, timber or livestock stocks. New route searches avoid the well; the camera can leave its footprint if standing there in an older view. Reference for artistic interpretation: [Fröjel excavations](https://www.gotland-fieldschool.com/research/fr%C3%B6jel.html).

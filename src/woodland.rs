@@ -157,7 +157,13 @@ impl Route {
     }
 
     pub fn plan_avoiding(from: Vec2, to: Vec2, blocked: impl Fn(Vec2) -> bool) -> Option<Self> {
-        let open = |p| walkable(p) && !blocked(p);
+        let already_inside = crate::expansion::water::footprint(from);
+        let open = |p| {
+            walkable(p)
+                && !blocked(p)
+                && (!crate::expansion::water::footprint(p)
+                    || (already_inside && p.distance(from) < 1.4))
+        };
         if clear(from, to, &open) {
             return Some(Self(vec![to.to_array()]));
         }

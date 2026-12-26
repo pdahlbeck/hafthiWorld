@@ -179,6 +179,10 @@ impl Supplies {
         self.leg == Leg::Home
     }
 
+    pub(super) fn manual_partner_pending(&self) -> bool {
+        self.manual_partner && self.manual.is_some()
+    }
+
     pub(super) fn partner_away(&self) -> bool {
         self.partner.is_some()
     }
@@ -606,7 +610,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.pasture_carrying(id)
+    expansion.water_holds_bucket(id)
+        || expansion.pasture_carrying(id)
         || expansion.poultry_carrying(id)
         || expansion.smithy_carrying(id)
         || expansion.hunt_carrying(id)

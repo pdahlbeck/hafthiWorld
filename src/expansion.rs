@@ -9,6 +9,7 @@ mod skiffs;
 mod skills;
 mod smithy;
 mod supplies;
+pub(crate) mod water;
 pub(crate) mod workshops;
 pub(crate) use smithy::install as install_smithy;
 pub(crate) use supplies::SupplyOrder;
@@ -162,6 +163,8 @@ pub struct Expansion {
     local_poultry: Vec<poultry::LocalPoultry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pastures: Vec<pastures::Pasture>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    water: Vec<water::WaterHome>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -409,6 +412,7 @@ impl Expansion {
         self.claim_skiffs();
         self.claim_hunts(s, seconds);
         self.claim_foresters(s);
+        self.claim_water(s);
         let active: Vec<u32> = self
             .residents()
             .filter(|&id| {
@@ -589,6 +593,7 @@ impl Expansion {
         self.advance_foresters(s, seconds);
         self.advance_poultry(s, seconds);
         self.advance_pastures(s, seconds);
+        self.advance_water(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -919,6 +924,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.water_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.pasture_pose(id) {
         return Some(pose);
@@ -2195,6 +2203,25 @@ mod tests {
             .remove(&crate::settlers::HOME_TWO_BORN.to_string())
             .unwrap();
         assert_eq!(birth["birth_year"], 2);
+        // F8 now also enables water fetching. The only new personal history
+        // permitted by this existing food/fuel test is a real first delivery
+        // by each original partner; all identity and earlier deeds stay exact.
+        for slot in 0..2 {
+            let id = s.expansion.member_ids(slot)[1];
+            let h = s
+                .expansion
+                .water_home(slot)
+                .expect("automatic water record");
+            assert!(h.delivered > 0);
+            let person = &mut final_roster[id.to_string()];
+            let deeds = person["deeds"].as_array_mut().expect("water deed");
+            let before = deeds.len();
+            deeds.retain(|d| d["kind"] != "BroughtWaterHome");
+            assert_eq!(before, deeds.len() + 1);
+            if deeds.is_empty() {
+                person.as_object_mut().unwrap().remove("deeds");
+            }
+        }
         assert_eq!(final_roster, serde_json::to_value(&residents).unwrap());
     }
 }

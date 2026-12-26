@@ -42,6 +42,7 @@ mod surfaces;
 mod terrain_material;
 mod trade;
 mod water;
+mod well_visual;
 mod woodland;
 mod world;
 use bevy::prelude::*;
@@ -110,6 +111,7 @@ fn main() -> AppExit {
         .add_plugins((
             poultry_visual::PoultryVisualPlugin,
             settlers::SettlerPlugin,
+            well_visual::WellVisualPlugin,
             dairy_visual::DairyVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,

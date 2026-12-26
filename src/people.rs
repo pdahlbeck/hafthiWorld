@@ -29,6 +29,7 @@ pub enum DeedKind {
     AcquiredHens,
     AcquiredSheep,
     StoredOwnWool,
+    BroughtWaterHome,
 }
 impl DeedKind {
     pub fn label(self) -> &'static str {
@@ -55,6 +56,7 @@ impl DeedKind {
             Self::AcquiredHens => "Brought two hens to the family farmstead",
             Self::AcquiredSheep => "Brought two sheep to the family farmstead",
             Self::StoredOwnWool => "Sheared and stored the family flock’s wool",
+            Self::BroughtWaterHome => "Brought the first well water home",
         }
     }
 }

@@ -655,6 +655,7 @@ fn sync(
                             .salting_motion(id)
                             .or_else(|| s.expansion.workshop_elapsed(id))
                             .or_else(|| s.expansion.pasture_motion(id))
+                            .or_else(|| s.expansion.water_motion(id))
                     {
                         -0.85 + (t * 6. + side).sin() * 0.21
                     } else {
