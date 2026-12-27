@@ -482,11 +482,9 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                 .iter_mut()
                 .find(|p| super::id_for(p.slot) == home.id)
                 .and_then(|p| p.flock.as_mut());
-            let dairy = s
-                .expansion
-                .herds
-                .iter_mut()
-                .find(|h| super::id_for(h.slot) == home.id);
+            let dairy = s.expansion.herds.iter_mut().find(|h| {
+                h.species == super::herds::Species::Cow && super::id_for(h.slot) == home.id
+            });
             if let Some(field) = &mut f.field {
                 use crate::farming::GRAIN_UNITS;
                 field.farm.grow((dt - winter).max(0.0));
