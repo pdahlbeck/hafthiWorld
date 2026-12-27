@@ -163,6 +163,22 @@ fn setup(
 fn axis(keys: &ButtonInput<KeyCode>, positive: KeyCode, negative: KeyCode) -> f32 {
     f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
 }
+/// Keep precise selection in the farmyard and automatically cover more
+/// ground in the empty inland corridor. This is purely observer movement.
+fn pan_speed(focus: Vec2, boosted: bool) -> f32 {
+    // All ten coastal farmsteads fit inside this near-village strip.
+    let away_from_village = crate::landscape::smooth(18., 58., -focus.y);
+    // Slow down again on approach to the independent farmhouse so it
+    // remains easy to inspect the people and objects instead of overshooting.
+    let away_from_lind =
+        crate::landscape::smooth(12., 36., focus.distance(crate::remote_farm::CENTER));
+    let travel = away_from_village * away_from_lind;
+    if boosted {
+        25. + 55. * travel
+    } else {
+        5. + 35. * travel
+    }
+}
 #[derive(bevy::ecs::system::SystemParam)]
 struct CameraControls<'w> {
     keys: Res<'w, ButtonInput<KeyCode>>,
@@ -230,15 +246,18 @@ fn controls(
                 }
                 s.distance += axis(&input.keys, KeyCode::KeyE, KeyCode::KeyQ) * dt * 12.0
                     - input.scroll.delta.y * 2.0;
-                let pan = if input.keys.pressed(KeyCode::ShiftLeft) {
-                    25.
-                } else {
-                    5.
-                };
+                let boosted = input.keys.pressed(KeyCode::ShiftLeft)
+                    || input.keys.pressed(KeyCode::ShiftRight);
+                let pan = pan_speed(s.focus.xz(), boosted);
+                // Pan uses elapsed view time (up to 250ms), not fixed
+                // simulation time or the more tightly capped orbit delta.
+                let pan_dt = input.time.delta_secs().min(0.25);
                 let delta = Vec2::new(
                     axis(&input.keys, KeyCode::ArrowRight, KeyCode::ArrowLeft),
                     -axis(&input.keys, KeyCode::ArrowUp, KeyCode::ArrowDown),
-                ) * dt
+                )
+                .normalize_or_zero()
+                    * pan_dt
                     * pan;
                 s.focus.x += delta.x;
                 s.focus.z += delta.y;
@@ -288,6 +307,89 @@ fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pan_accelerates_inland_but_slows_at_both_yards() {
+        let home = Vec2::new(0., 1.5);
+        let far = crate::remote_farm::CENTER;
+        assert_eq!(pan_speed(home, false), 5.);
+        assert_eq!(pan_speed(home, true), 25.);
+        assert_eq!(pan_speed(Vec2::new(0., -100.), false), 40.);
+        assert_eq!(pan_speed(Vec2::new(0., -100.), true), 80.);
+        assert_eq!(pan_speed(far, false), 5.);
+        assert_eq!(pan_speed(far, true), 25.);
+        let mid = pan_speed(Vec2::new(0., -37.), false);
+        assert!(mid > 5. && mid < 40.);
+        assert!(
+            pan_speed(far + Vec2::Y * 23., false) > 5.
+                && pan_speed(far + Vec2::Y * 23., false) < 40.
+        );
+    }
+    #[test]
+    fn held_arrow_reaches_lind_much_faster_without_advancing_the_world() {
+        use std::time::Duration;
+        let mut app = App::new();
+        app.init_resource::<CameraRig>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseMotion>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .insert_resource(Time::<()>::default())
+            .insert_resource(crate::simulation::Settlement::playable())
+            .insert_resource(crate::simulation::SimulationClock(0.))
+            .add_message::<AppExit>()
+            .add_systems(Update, controls);
+        app.world_mut().spawn((
+            Window {
+                focused: true,
+                ..default()
+            },
+            CursorOptions::default(),
+            PrimaryWindow,
+        ));
+        let before =
+            serde_json::to_value(app.world().resource::<crate::simulation::Settlement>()).unwrap();
+        let walking = app.world().resource::<CameraRig>().position;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ArrowUp);
+        let mut elapsed = 0.;
+        let mut first_second = None;
+        for i in 0..400 {
+            app.world_mut()
+                .resource_mut::<Time<()>>()
+                .advance_by(Duration::from_millis(50));
+            app.update();
+            elapsed += 0.05;
+            let position = app.world().resource::<CameraRig>().strategy.focus.z;
+            if i == 19 {
+                first_second = Some(position);
+            }
+            if position <= crate::remote_farm::APPROACH.y {
+                break;
+            }
+        }
+        assert!((first_second.unwrap() + 3.5).abs() < 0.01);
+        // Old constant 5 m/s took 43.3s for the same camera distance.
+        assert!(elapsed < 15., "actual arrow travel took {elapsed}s");
+        let p = app.world().resource::<CameraRig>().strategy.focus;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ArrowUp);
+        app.update();
+        assert_eq!(app.world().resource::<CameraRig>().strategy.focus, p);
+        assert_eq!(app.world().resource::<CameraRig>().position, walking);
+        assert_eq!(
+            serde_json::to_value(app.world().resource::<crate::simulation::Settlement>()).unwrap(),
+            before
+        );
+        assert_eq!(
+            app.world()
+                .resource::<crate::simulation::SimulationClock>()
+                .0,
+            0.
+        );
+        println!("Held arrow reached Lind approach in {elapsed:.2}s (old 43.3s)");
+    }
     #[test]
     fn distant_view_returns_exactly_and_keeps_walking_position() {
         let mut rig = CameraRig::default();
