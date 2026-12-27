@@ -391,7 +391,11 @@ fn drive_graph(
                 Clip::Walk
             } else if settlement.expansion.forestry_felling(id) {
                 Clip::Work
-            } else if settlement.expansion.salting_motion(id).is_some()
+            } else if settlement
+                .remote_family
+                .as_ref()
+                .is_some_and(|f| f.field_motion(id))
+                || settlement.expansion.salting_motion(id).is_some()
                 || settlement.expansion.workshop_motion(id)
             {
                 Clip::Table
@@ -518,6 +522,28 @@ fn contact_ik(
 ) {
     for character in &characters {
         if let Some(id) = character.yard {
+            if settlement
+                .remote_family
+                .as_ref()
+                .is_some_and(|f| f.carrying(id))
+            {
+                if let Some(actor) = current_world(character.actor, &transforms, &parents) {
+                    for (i, chain) in character.arms.iter().enumerate() {
+                        let side = if i == 0 { 1. } else { -1. };
+                        if let Some(chain) = chain {
+                            solve_chain(
+                                *chain,
+                                actor.transform_point3(Vec3::new(side * 0.13, 0.97, 0.33)),
+                                actor.transform_point3(Vec3::new(side * 0.38, 0.82, 0.1)),
+                                1.,
+                                &mut transforms,
+                                &parents,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             if settlement.expansion.skiff_afloat(id) {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     let rotation = actor.to_scale_rotation_translation().1;

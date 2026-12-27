@@ -109,6 +109,9 @@ impl Snapshot {
             || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_pastures(s)
             || !s.expansion.valid_water()
+            || s.remote_family
+                .as_ref()
+                .is_some_and(|f| !f.valid(s.calendar.year))
             || !s.expansion.valid_herds(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
@@ -3189,6 +3192,93 @@ mod tests {
         }
     }
 
+    #[test]
+    fn independent_lind_family_works_with_player_routines_off_and_survives_reload() {
+        use crate::{
+            farming::GrainLocation,
+            inspection::{Inspection, Subject},
+            remote_farm::family::{GROWER, MEMBERS},
+        };
+        let old = if let Ok(path) = std::env::var("LIND_OLD_SAVE") {
+            std::fs::read(path).unwrap()
+        } else {
+            ten_house_fixture()
+        };
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        // The fallback is a newly generated save on this version, the real previous
+        // main fixture has no independent state at all until simulation resumes.
+        let prior_harvests = before.remote_family.as_ref().map_or(0, |f| f.farm.harvests);
+        let identities = before.additional_residents().collect::<Vec<_>>();
+        let export = |name: &str, data: &[u8]| {
+            if let Ok(folder) = std::env::var("LIND_FIXTURES") {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        };
+        export("old", &old);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        let mut delivered = None;
+        for _ in 0..11000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let f = s.remote_family.as_ref().unwrap();
+            assert!(f.valid(s.calendar.year), "{f:?}");
+            assert!(MEMBERS.iter().all(
+                |id| s.people.get(*id).is_none() && !s.additional_residents().any(|p| p == *id)
+            ));
+            if f.farm.harvests > prior_harvests
+                && f.carrying(GROWER)
+                && f.farm.count(GrainLocation::Carried) == 1
+                && carried.is_none()
+            {
+                carried = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let f = s.remote_family.as_ref().unwrap();
+            if f.farm.harvests > prior_harvests && f.pantry() >= 2 && carried.is_some() {
+                delivered = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carried.expect("real grain transport");
+        let delivered = delivered.expect("real pantry delivery");
+        export("carried", &carried);
+        export("delivered", &delivered);
+        Snapshot::decode(&carried)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.world_mut().resource_mut::<Inspection>().subject =
+            Some(Subject::RemoteResident(GROWER));
+        game.update();
+        assert_eq!(bytes(&mut game), carried);
+        assert!(!crate::inspection::activate_resident_chore(
+            &mut game,
+            GROWER,
+            "Cut timber / pause"
+        ));
+        Snapshot::decode(&delivered)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), delivered);
+        let after = Snapshot::decode(&delivered).unwrap().settlement;
+        assert!(identities.iter().all(|id| after.people.get(*id).is_some()));
+        assert_eq!(after.flock.wool, before.flock.wool);
+        assert_eq!(after.barter.salt, before.barter.salt);
+        assert!(after.remote_family.as_ref().unwrap().pantry() >= 2);
+    }
     #[test]
     fn expanded_landscape_does_not_change_old_simulation_snapshots() {
         let old = if let Ok(path) = std::env::var("INLAND_OLD_SAVE") {

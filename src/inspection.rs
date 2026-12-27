@@ -460,6 +460,7 @@ pub enum Subject {
     Resident(u32),
     Boat,
     RemoteFarm(u32),
+    RemoteResident(u32),
     Well,
 }
 #[derive(Resource)]
@@ -498,6 +499,7 @@ impl Inspection {
                 | Subject::Timber
                 | Subject::Expansion(_)
                 | Subject::RemoteFarm(_)
+                | Subject::RemoteResident(_)
                 | Subject::Well,
             ) => None,
         };
@@ -701,6 +703,7 @@ fn input(
                     | Subject::NewHome
                     | Subject::Expansion(_)
                     | Subject::RemoteFarm(_)
+                    | Subject::RemoteResident(_)
                     | Subject::Well
             )
         {
@@ -847,6 +850,21 @@ fn pick_subject<'a>(
     ) {
         hits.push((Subject::Well, distance));
     }
+    if let Some(f) = &s.remote_family {
+        for id in crate::remote_farm::family::MEMBERS {
+            let pose = f.pose(id).expect("independent resident");
+            let p = pose.position;
+            let half = pose.scale * 0.78;
+            if let Some(distance) = ray_box(
+                origin,
+                direction,
+                Vec3::new(p.x, crate::landscape::height(p) + half, p.y),
+                Vec3::new(0.30, half, 0.30),
+            ) {
+                hits.push((Subject::RemoteResident(id), distance));
+            }
+        }
+    }
     if let Some(distance) = ray_box(
         origin,
         direction,
@@ -872,7 +890,7 @@ fn pick_subject<'a>(
     {
         return None;
     }
-    if matches!(hit.0, Subject::RemoteFarm(_))
+    if matches!(hit.0, Subject::RemoteFarm(_) | Subject::RemoteResident(_))
         && crate::remote_farm::trees().any(|(_, p, h)| {
             ray_box(
                 origin,
@@ -1091,16 +1109,51 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             )
         }
         Subject::RemoteFarm(id) => {
-            if id == crate::remote_farm::ID {
+            if id != crate::remote_farm::ID {
+                return "Unknown inland site".into();
+            }
+            let header = format!(
+                "{}\nIndependent farm | Site {}\n{:.0} m from your first home",
+                crate::remote_farm::NAME,
+                id,
+                crate::remote_farm::CENTER.distance(Vec2::new(2., 0.))
+            );
+            if let Some(f) = &s.remote_family {
                 format!(
-                    "{}\nIndependent inland farm | Site {}\n{:.0} m from your first home\nNot a player household.\nJourneys and exchanges not yet available.",
-                    crate::remote_farm::NAME,
-                    id,
-                    crate::remote_farm::CENTER.distance(Vec2::new(2., 0.))
+                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nNot a player household.\nJourneys not yet available.",
+                    f.farm.phase.label(),
+                    f.farm.harvests,
+                    f.pantry(),
+                    f.meals,
+                    f.missed
                 )
             } else {
-                "Unknown inland site".into()
+                format!(
+                    "{header}\nNot a player household.\nFamily becomes active when time resumes.\nJourneys not yet available."
+                )
             }
+        }
+        Subject::RemoteResident(id) => {
+            use crate::remote_farm::family::{CHILD, GROWER, PARTNER, name};
+            let Some(f) = &s.remote_family else {
+                return "Independent resident not yet active".into();
+            };
+            let Some(pose) = f.pose(id) else {
+                return "Unknown independent resident".into();
+            };
+            let kin = match id {
+                GROWER => "Spouse: Sigrid | Child: Yrsa",
+                PARTNER => "Spouse: Torsten | Child: Yrsa",
+                CHILD => "Parents: Torsten and Sigrid",
+                _ => "",
+            };
+            format!(
+                "{} (#{id})\nAge: {} | Lind farm\n{kin}\nNow: {}\nOwn household pantry: {} sacks\nIndependent resident. No player orders.",
+                name(id).unwrap_or("Unknown"),
+                f.age(id, s.calendar.year),
+                pose.activity,
+                f.pantry()
+            )
         }
         Subject::Timber => {
             format!(
@@ -1980,6 +2033,23 @@ fn household_links(
     s: &Settlement,
     workers: &[&Worker],
 ) -> Vec<(String, Subject)> {
+    if let Subject::RemoteResident(_) = subject {
+        return vec![(
+            "Back to Lind farm".into(),
+            Subject::RemoteFarm(crate::remote_farm::ID),
+        )];
+    }
+    if matches!(subject, Subject::RemoteFarm(crate::remote_farm::ID)) && s.remote_family.is_some() {
+        return crate::remote_farm::family::MEMBERS
+            .into_iter()
+            .map(|id| {
+                (
+                    crate::remote_farm::family::name(id).unwrap().into(),
+                    Subject::RemoteResident(id),
+                )
+            })
+            .collect();
+    }
     if let Subject::Resident(id) = subject {
         return resident_home(s, id, workers.iter().copied().find(|w| w.id == id))
             .and_then(|home| {
@@ -2320,6 +2390,49 @@ mod tests {
         assert!(description(site, &s, &[]).contains("Independent"));
         assert!(household_links(site, &s, &[]).is_empty());
     }
+    #[test]
+    fn independent_residents_are_clickable_but_have_no_player_chores() {
+        use crate::remote_farm::family::{Family, GROWER, MEMBERS};
+        let s = Settlement {
+            remote_family: Some(Family::new(1)),
+            ..Settlement::default()
+        };
+        let farm = Subject::RemoteFarm(crate::remote_farm::ID);
+        let f = s.remote_family.as_ref().unwrap();
+        let links = household_links(farm, &s, &[]);
+        assert_eq!(links.len(), 3);
+        for id in MEMBERS {
+            let pose = f.pose(id).unwrap();
+            let p = pose.position;
+            let target = Subject::RemoteResident(id);
+            assert_eq!(
+                pick_subject(
+                    Vec3::new(p.x, 30., p.y),
+                    Vec3::NEG_Y,
+                    &s,
+                    std::iter::empty()
+                ),
+                Some(target)
+            );
+            assert!(description(target, &s, &[]).contains("No player orders"));
+            assert_eq!(
+                household_links(target, &s, &[]),
+                vec![("Back to Lind farm".into(), farm)]
+            );
+            assert!(!ResidentAction::Woodland.allowed(id, &s, None));
+        }
+        let p = f.pose(GROWER).unwrap().position;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, crate::landscape::height(p) + 0.8, p.y + 1.5),
+                Vec3::NEG_Z,
+                &s,
+                std::iter::empty()
+            ),
+            Some(Subject::RemoteResident(GROWER))
+        );
+    }
+
     #[test]
     fn picks_nearest_live_subject_without_selecting_through_house_or_tree() {
         let mut s = Settlement::default();
