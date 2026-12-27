@@ -685,7 +685,7 @@ fn hud(
         for (mut text, mut font) in &mut texts {
             font.font_size = px(16).into();
             text.0 = format!(
-                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: distant farm | G: farmstead | Z: woodland | M: timber\n{}",
+                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: Lind | Strategy arrows: fast inland | G: farmstead | Z: woodland | M: timber\n{}",
                 if rig.mode == CameraMode::Strategy {
                     "STRATEGY"
                 } else {
@@ -750,7 +750,7 @@ fn hud(
         "not ordered"
     };
     let controls = if rig.mode == CameraMode::Strategy {
-        "WASD orbit | Q/E zoom | Shift+Arrows fast pan | F10 distant farm | Click tree / 1-3 select | F harvest | B build | O sow | R reap | C shear | H home | V seeds | J barter | K fuel | P fish | L salt | N helper | U boat | G farmstead | Tab walk | Esc quit"
+        "WASD orbit | Q/E zoom | Arrows auto-fast inland | Shift faster | F10 distant farm | Click tree / 1-3 select | F harvest | B build | O sow | R reap | C shear | H home | V seeds | J barter | K fuel | P fish | L salt | N helper | U boat | G farmstead | Tab walk | Esc quit"
     } else if rig.captured {
         "WASD walk | Mouse look | F10 distant viewpoint | 1-3 select | F harvest | B build | O sow | R reap | C shear | H home | V seeds | J barter | K fuel | P fish | L salt | N helper | U boat | G farmstead | Tab strategy | Esc release mouse"
     } else {
