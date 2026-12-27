@@ -176,6 +176,7 @@ impl Herd {
                 p.position.distance(self.map(PIG_PATCHES[3].at)) < 0.005 && p.step == 0.
             })
     }
+    #[cfg(test)]
     pub fn pig_yard(&self) -> Vec2 {
         self.centre
     }
@@ -191,7 +192,11 @@ impl Herd {
                     + f64::from(PIG_PATCHES[k].at.distance(PIG_PATCHES[k + 1].at) / 0.52)
             })
             .sum::<f64>();
-        (clock >= elapsed + 2.).then(|| self.map(PIG_PATCHES[i].at))
+        (clock >= elapsed + 2.).then(|| {
+            let at = PIG_PATCHES[i].at;
+            let previous = PIG_PATCHES[(i + PIG_PATCHES.len() - 1) % PIG_PATCHES.len()].at;
+            self.map(at + (at - previous).normalize_or_zero() * 0.49)
+        })
     }
     fn animal_pose(&self) -> Option<CowPose> {
         if self.leg == Leg::Lead {
@@ -320,6 +325,10 @@ impl Herd {
         };
         self.turn < 4
             && self.centre.distance(door(self.slot)) <= 16.
+            && (self.species != Species::Pig
+                || (self.centre.distance(TRADE_WORK) > r + 3.2
+                    && self.centre.distance(STOCKPILE) > r + 1.8
+                    && self.centre.y < crate::landscape::shoreline(self.centre.x) - r - 1.2))
             && !super::water::reserved(self.centre, r)
             && !e.herds.iter().any(|q| {
                 !(q.slot == self.slot && q.species == self.species)

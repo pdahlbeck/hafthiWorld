@@ -1869,14 +1869,23 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             let _ = write!(text, " ({reason})");
         }
     }
+    let mut owned_animals = Vec::new();
     if let Some(status) = s.expansion.pasture_status(id) {
         if !s.expansion.pasture_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own pasture ready" {
+                owned_animals.push("sheep");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
     }
     if let Some(status) = s.expansion.poultry_status(id) {
         if !s.expansion.poultry_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own hen yard ready" {
+                owned_animals.push("hens");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
     }
     if let Some(status) = s.expansion.smithy_status(id) {
@@ -1895,13 +1904,24 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if let Some(status) = s.expansion.herd_status(id) {
         if !s.expansion.herd_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own cow pasture ready" {
+                owned_animals.push("cow");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
     }
     if let Some(status) = s.expansion.pig_status(id) {
         if !s.expansion.herd_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own pig forages and rests" {
+                owned_animals.push("pig");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
+    }
+    if !owned_animals.is_empty() {
+        let _ = write!(text, "\nOwn animals: {}", owned_animals.join(", "));
     }
     if let Some(status) = s.expansion.water_status(id) {
         let _ = write!(text, "\n{status}");

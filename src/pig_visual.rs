@@ -39,7 +39,6 @@ fn setup(
 ) {
     let ball = meshes.add(Sphere::new(1.).mesh().uv(18, 12));
     let cone = meshes.add(Cone::new(1., 1.));
-    let flat = meshes.add(crate::art::softened_box(Vec3::ONE, 0.07));
     let mut mat = |mesh: &Handle<Mesh>, color| {
         Shape(
             mesh.clone(),
@@ -61,7 +60,7 @@ fn setup(
     let eyes = mat(&ball, Color::srgb(0.065, 0.045, 0.035));
     let ear = mat(&cone, Color::srgb(0.41, 0.27, 0.21));
     let bristle = mat(&cone, Color::srgb(0.15, 0.105, 0.08));
-    let dirt = mat(&flat, Color::srgb(0.35, 0.24, 0.14));
+    let dirt = mat(&ball, Color::srgb(0.37, 0.275, 0.17));
     for slot in 0..crate::expansion::SITES.len() {
         let coat = &coats[slot % coats.len()];
         commands
@@ -257,15 +256,15 @@ fn sync(s: Res<Settlement>, mut parts: Query<(&PigPart, &mut Transform, &mut Vis
                     *visible = Visibility::Hidden;
                     continue;
                 };
-                *t = Transform::from_xyz(at.x, crate::landscape::height(at) + 0.014, at.y)
+                *t = Transform::from_xyz(at.x, crate::landscape::height(at) + 0.008, at.y)
                     .with_rotation(Quat::from_rotation_arc(
                         Vec3::Y,
                         crate::landscape::normal(at),
                     ))
                     .with_scale(Vec3::new(
-                        0.72 + i as f32 * 0.1,
-                        0.025,
-                        0.47 + i as f32 * 0.08,
+                        0.37 + i as f32 * 0.035,
+                        0.014,
+                        0.25 + i as f32 * 0.027,
                     ));
             }
         }
