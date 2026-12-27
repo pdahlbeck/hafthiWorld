@@ -27,6 +27,7 @@ mod motion;
 mod orders;
 mod people;
 mod performance;
+mod pig_visual;
 mod poultry;
 mod poultry_visual;
 mod presentation;
@@ -113,6 +114,7 @@ fn main() -> AppExit {
             settlers::SettlerPlugin,
             well_visual::WellVisualPlugin,
             dairy_visual::DairyVisualPlugin,
+            pig_visual::PigVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,
             rendering::CoastalRendererPlugin,

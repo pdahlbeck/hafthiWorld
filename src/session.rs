@@ -2621,6 +2621,252 @@ mod tests {
     }
 
     #[test]
+    fn old_lind_and_dairy_village_acquires_paid_pigs_without_crossing_milk_ledgers() {
+        use crate::{
+            dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("PIG_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |path| std::fs::read(path).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let a = before.expansion.member_ids(0);
+        let b = before.expansion.member_ids(3);
+        // All eligible farms can reserve distinct sites around existing animals.
+        let mut planned = before.expansion.clone();
+        for slot in 0..planned.families.len() {
+            let id = planned.member_ids(slot)[0];
+            if planned.can_order_pig(id) {
+                assert!(planned.order_pig(id), "no pig yard for farm {}", slot + 3);
+            }
+        }
+        let paid: Vec<_> = before
+            .logs
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                matches!(
+                    l,
+                    L::CowTrade(_)
+                        | L::SheepTrade(_)
+                        | L::PoultryTrade(_)
+                        | L::MetalTrade
+                        | L::EquipmentTrade
+                )
+            })
+            .map(|(i, l)| (i, *l))
+            .collect();
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!activate_resident_chore(&mut game, a[2], "Acquire pig"));
+        assert!(activate_resident_chore(&mut game, a[0], "Acquire pig"));
+        assert!(activate_resident_chore(&mut game, b[0], "Acquire pig"));
+        assert!(!activate_resident_chore(&mut game, a[1], "Acquire pig"));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .local_pig(0)
+                .unwrap()
+                .pig()
+                .is_none()
+        );
+        assert_eq!(
+            game.world().resource::<Settlement>().count(L::PigTrade(3)),
+            0
+        );
+        // Fallback new save also exercises the reverse order: a pig before a cow
+        // in the same vector, with neither animal duplicating an adult.
+        if before.expansion.local_herd(0).is_none() {
+            assert!(activate_resident_chore(&mut game, a[0], "Acquire cow"));
+        }
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        if game.world().resource::<Settlement>().stored() < 8 {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+        }
+        let mut leading = None;
+        let mut settling = None;
+        for i in 0..6000 {
+            game.update();
+            if game.world().resource::<Settlement>().stored() >= 8 {
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .stop_woodland();
+            }
+            let s = game.world().resource::<Settlement>();
+            if i % 20 == 0 {
+                assert!(s.expansion.valid_herds(s));
+            }
+            let h = s.expansion.local_pig(0).unwrap();
+            let lead = h.pig().is_some() && !h.owned();
+            let settle =
+                s.expansion.pig_status(a[0]) == Some("Settling the pig at its own rooting ground");
+            if lead && leading.is_none() {
+                assert_eq!(s.count(L::PigTrade(3)), 1);
+                leading = Some(bytes(&mut game));
+            }
+            if settle && settling.is_none() {
+                settling = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_pig(slot).is_some_and(|h| h.owned()))
+                && s.expansion.local_herd(0).is_some_and(|h| h.owned())
+                && !s.expansion.herd_active(a[0])
+                && !s.expansion.herd_active(b[0])
+            {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        let leading = leading.expect("real paid pig led from the booth");
+        let settling = settling.expect("pig walks into the yard rather than teleporting");
+        let ready = bytes(&mut game);
+        let r = Snapshot::decode(&ready).unwrap();
+        let s = &r.settlement;
+        for (slot, actor) in [(0, a[0]), (3, b[0])] {
+            let h = s.expansion.local_pig(slot).unwrap();
+            assert!(h.owned());
+            assert_eq!(s.count(L::PigTrade(crate::expansion::id_for(slot))), 1);
+            assert_eq!(h.milk, [Milk::Empty; 2]);
+            assert_eq!(
+                s.people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredPig)
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            s.expansion
+                .local_pig(0)
+                .unwrap()
+                .pig_yard()
+                .distance(s.expansion.local_pig(3).unwrap().pig_yard())
+                >= 4.2
+        );
+        assert!(paid.iter().all(|(i, l)| s.logs.get(*i) == Some(l)));
+        assert_eq!(s.flock.wool, before.flock.wool);
+        assert_eq!(s.barter.salt, before.barter.salt);
+        if let Some(f) = &before.remote_family {
+            let next = s.remote_family.as_ref().unwrap();
+            assert_eq!(next.established_year, f.established_year);
+            assert!(next.farm.harvests >= f.farm.harvests);
+        }
+        for snapshot in [&leading, &settling, &ready] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        // Rooting, moving and resting all visible and occur without F8.
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let begin = r
+            .settlement
+            .expansion
+            .local_pig(0)
+            .unwrap()
+            .pig()
+            .unwrap()
+            .position;
+        let mut rooted = None;
+        let mut resting = None;
+        let mut moved = false;
+        for _ in 0..1300 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let h = s.expansion.local_pig(0).unwrap();
+            let p = h.pig().unwrap();
+            moved |= p.position.distance(begin) > 0.5;
+            if p.lower_head > 0.45 && h.pig_rooted_ground(0).is_some() && rooted.is_none() {
+                rooted = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.local_pig(0).unwrap().pig_resting() && resting.is_none() {
+                resting = Some(bytes(&mut game));
+            }
+            if moved && rooted.is_some() && resting.is_some() {
+                break;
+            }
+        }
+        assert!(moved);
+        let rooted = rooted.expect("pig roots at a real patch");
+        let resting = resting.expect("pig rests between foraging");
+        // Now milk the cow (even if its row follows the pig in the vector).
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let before_milk = game
+            .world()
+            .resource::<Settlement>()
+            .expansion
+            .local_herd(0)
+            .unwrap()
+            .produced;
+        let used_before = game
+            .world()
+            .resource::<Settlement>()
+            .expansion
+            .local_herd(0)
+            .unwrap()
+            .used;
+        assert!(activate_resident_chore(&mut game, a[1], "Milk own cow"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let h = s.expansion.local_herd(0).unwrap();
+            if h.produced > before_milk && h.used > used_before && !s.expansion.herd_active(a[1]) {
+                break;
+            }
+        }
+        let final_save = bytes(&mut game);
+        let result = Snapshot::decode(&final_save).unwrap();
+        let s = &result.settlement;
+        assert!(s.expansion.local_herd(0).unwrap().produced > before_milk);
+        assert!(s.expansion.local_herd(0).unwrap().used > used_before);
+        assert_eq!(s.expansion.local_pig(0).unwrap().used, 0);
+        assert!(s.expansion.valid_herds(s));
+        let mut bad = serde_json::to_value(s).unwrap();
+        let herds = bad["expansion"]["herds"].as_array_mut().unwrap();
+        let pig = herds.iter_mut().find(|h| h["species"] == "Pig").unwrap();
+        pig["milk"][0] = serde_json::json!({"Pantry":0});
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_herds(&bad));
+        if let Ok(folder) = std::env::var("PIG_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("leading", leading),
+                ("settling", settling),
+                ("ready", ready),
+                ("rooting", rooted),
+                ("resting", resting),
+                ("final", final_save),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn old_water_and_animal_farms_buy_cows_and_feed_their_own_homes() {
         use crate::{
             dairy::Milk, expansion::herds::VESSELS, inspection::activate_resident_chore,

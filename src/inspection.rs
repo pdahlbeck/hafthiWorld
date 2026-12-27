@@ -57,10 +57,11 @@ enum ResidentAction {
     FishBuiltBoat,
     FetchWater,
     AcquireCow,
+    AcquirePig,
     MilkOwnCow,
 }
 impl ResidentAction {
-    const ALL: [Self; 32] = [
+    const ALL: [Self; 33] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -92,6 +93,7 @@ impl ResidentAction {
         Self::FishBuiltBoat,
         Self::FetchWater,
         Self::AcquireCow,
+        Self::AcquirePig,
         Self::MilkOwnCow,
     ];
     fn label(self) -> &'static str {
@@ -127,6 +129,7 @@ impl ResidentAction {
             Self::FishBuiltBoat => "Fish with built boat / pause",
             Self::FetchWater => "Fetch water",
             Self::AcquireCow => "Acquire cow",
+            Self::AcquirePig => "Acquire pig",
             Self::MilkOwnCow => "Milk own cow",
         }
     }
@@ -143,6 +146,9 @@ impl ResidentAction {
         }
         if s.expansion.local_child(id).is_some() {
             return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::AcquirePig {
+            return s.expansion.can_order_pig(id);
         }
         if self == Self::AcquireCow {
             return s.expansion.can_order_cow(id);
@@ -326,6 +332,12 @@ impl ResidentAction {
                     }
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
+                    }
+                    Self::AcquirePig if s.expansion.order_pig(id) => {
+                        "Pig ordered; the selected adult will pay real surplus timber and lead it to its own rooting yard."
+                    }
+                    Self::AcquirePig => {
+                        "No clear pig yard or the household already has a pig ordered."
                     }
                     Self::AcquireCow if s.expansion.order_cow(id) => {
                         "Cow ordered; the selected adult will pay real surplus timber and lead it to the household pasture."
@@ -1242,6 +1254,13 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     details.push_str("\nCow ordered");
                 }
             }
+            if let Some(h) = s.expansion.local_pig(slot) {
+                details.push_str(if h.owned() {
+                    "\nOwn pig: foraging in yard"
+                } else {
+                    "\nPig ordered"
+                });
+            }
             if let Some(h) = s.expansion.water_home(slot) {
                 let _ = write!(
                     details,
@@ -1850,14 +1869,23 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             let _ = write!(text, " ({reason})");
         }
     }
+    let mut owned_animals = Vec::new();
     if let Some(status) = s.expansion.pasture_status(id) {
         if !s.expansion.pasture_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own pasture ready" {
+                owned_animals.push("sheep");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
     }
     if let Some(status) = s.expansion.poultry_status(id) {
         if !s.expansion.poultry_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own hen yard ready" {
+                owned_animals.push("hens");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
     }
     if let Some(status) = s.expansion.smithy_status(id) {
@@ -1876,8 +1904,24 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if let Some(status) = s.expansion.herd_status(id) {
         if !s.expansion.herd_active(id) {
-            let _ = write!(text, "\n{status}");
+            if status == "Own cow pasture ready" {
+                owned_animals.push("cow");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
         }
+    }
+    if let Some(status) = s.expansion.pig_status(id) {
+        if !s.expansion.herd_active(id) {
+            if status == "Own pig forages and rests" {
+                owned_animals.push("pig");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
+        }
+    }
+    if !owned_animals.is_empty() {
+        let _ = write!(text, "\nOwn animals: {}", owned_animals.join(", "));
     }
     if let Some(status) = s.expansion.water_status(id) {
         let _ = write!(text, "\n{status}");
