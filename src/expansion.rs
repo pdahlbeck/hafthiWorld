@@ -3,6 +3,7 @@ pub(crate) mod fields;
 mod foresters;
 pub(crate) mod herds;
 mod hunters;
+pub(crate) mod journey;
 pub(crate) mod pastures;
 pub(crate) mod poultry;
 pub(crate) mod salting;
@@ -168,6 +169,8 @@ pub struct Expansion {
     water: Vec<water::WaterHome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     herds: Vec<herds::Herd>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) journey: Option<journey::Journey>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -408,6 +411,7 @@ impl Expansion {
                 self.arrive(&mut s.people, s.calendar.year);
             }
         }
+        self.claim_journey(s);
         self.claim_poultry(s);
         self.claim_pastures(s);
         self.claim_smithy(s);
@@ -479,6 +483,10 @@ impl Expansion {
             .collect();
         let mut left = None;
         let salter = self.salter_id();
+        let gift_slot = self
+            .journey
+            .as_ref()
+            .and_then(journey::Journey::queued_slot);
         for (slot, f) in self.families.iter_mut().enumerate() {
             let home_id = id_for(slot);
             match f.phase {
@@ -562,7 +570,15 @@ impl Expansion {
                         let working = supplies.idle()
                             && (field.activity().is_some()
                                 || !supplies.ready_manual(s, own_food, partner_available))
-                            && field.work(f, slot, seconds, s, grower, &obstacle);
+                            && field.work(
+                                f,
+                                slot,
+                                seconds,
+                                s,
+                                grower,
+                                gift_slot == Some(slot),
+                                &obstacle,
+                            );
                         f.field = Some(field);
                         working
                     } else {
@@ -601,6 +617,7 @@ impl Expansion {
         self.advance_pastures(s, seconds);
         self.advance_herds(s, seconds);
         self.advance_water(s, seconds);
+        self.advance_journey(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -935,6 +952,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.gift_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.herd_pose(id) {
         return Some(pose);

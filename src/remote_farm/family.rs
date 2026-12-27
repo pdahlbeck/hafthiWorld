@@ -1,4 +1,4 @@
-//! A small independent household. Nothing here is allocated from player stores.
+//! A small independent household. Own crop and received physical gifts have separate ledgers.
 use crate::{
     calendar::Calendar,
     farming::{CropPhase, Farm, GRAIN_UNITS, GrainLocation as Grain, SeedLocation as Seed},
@@ -14,6 +14,7 @@ pub const MEMBERS: [u32; 3] = [GROWER, PARTNER, CHILD];
 const HOME: u32 = 1001;
 const DOOR: Vec2 = Vec2::new(11.9, -215.9);
 const SHELF: Vec2 = Vec2::new(13.6, -215.8);
+pub const GIFT_ACCESS: Vec2 = Vec2::new(14.55, -215.25);
 const SHELF_ACCESS: Vec2 = Vec2::new(13.6, -215.25);
 const FIELD: Vec2 = Vec2::new(16., -216.5);
 const WORK: Vec2 = Vec2::new(15.7, -215.45);
@@ -54,6 +55,8 @@ pub struct Family {
     meal_clock: f64,
     pub meals: u64,
     pub missed: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gifts: Vec<crate::expansion::journey::Gift>,
 }
 
 pub fn name(id: u32) -> Option<&'static str> {
@@ -79,9 +82,16 @@ impl Family {
             meal_clock: 0.,
             meals: 0,
             missed: 0,
+            gifts: Vec::new(),
         }
     }
 
+    pub fn gift_stock(&self) -> usize {
+        self.gifts.iter().filter(|g| !g.eaten).count()
+    }
+    pub fn gift_meals(&self) -> usize {
+        self.gifts.iter().filter(|g| g.eaten).count()
+    }
     pub fn pantry(&self) -> usize {
         self.farm.count(Grain::Home(HOME))
     }
@@ -189,7 +199,9 @@ impl Family {
         self.meal_clock += dt;
         while self.meal_clock >= MEAL_SECONDS {
             self.meal_clock -= MEAL_SECONDS;
-            if let Some(g) = self
+            if let Some(gift) = self.gifts.iter_mut().find(|g| !g.eaten) {
+                gift.eaten = true;
+            } else if let Some(g) = self
                 .farm
                 .grain
                 .iter_mut()
@@ -306,7 +318,11 @@ impl Family {
             && f.grain.iter().enumerate().all(|(i, g)| match g {
                 Grain::Home(id) | Grain::Consumed(id) => *id == HOME,
                 Grain::Carried => self.job == Job::Haul(i),
-                Grain::Stored | Grain::Brewing(_) | Grain::Brewed(_) => false,
+                Grain::Stored
+                | Grain::Brewing(_)
+                | Grain::Brewed(_)
+                | Grain::GiftCarried(_)
+                | Grain::Gifted(_) => false,
                 _ => true,
             })
             && self.meals
@@ -363,6 +379,7 @@ enum Part {
     Crop,
     Seed,
     Sack(usize),
+    Gift,
 }
 #[derive(Resource)]
 struct Colors {
@@ -433,7 +450,10 @@ fn setup(
     ));
     let sack = meshes.add(crate::art::grain_sack());
     let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
-    for part in (0..GRAIN_UNITS).map(Part::Sack).chain([Part::Seed]) {
+    for part in (0..GRAIN_UNITS)
+        .map(Part::Sack)
+        .chain([Part::Seed, Part::Gift])
+    {
         commands.spawn((
             Name::new("Lind household grain"),
             Mesh3d(sack.clone()),
@@ -482,6 +502,7 @@ fn sync(
                 Seed::Carried => Some((held, 0.96)),
                 Seed::Sown => None,
             },
+            Part::Gift => (f.gift_stock() > 0).then_some((SHELF + Vec2::X * 0.95, 0.14)),
             Part::Sack(i) => match f.farm.grain[i] {
                 Grain::Ground => Some((ground_sack(i), 0.13)),
                 Grain::Carried => Some((held, 0.96)),

@@ -616,7 +616,8 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 }
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
-    expansion.herd_holds_bucket(id)
+    expansion.gift_carrying(id)
+        || expansion.herd_holds_bucket(id)
         || expansion.herd_carries_log(id)
         || expansion.water_holds_bucket(id)
         || expansion.pasture_carrying(id)
