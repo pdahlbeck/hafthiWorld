@@ -114,6 +114,8 @@ pub struct Settlement {
     pub dairy: Option<crate::dairy::Dairy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hunt: Option<crate::hunting::Hunt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_family: Option<crate::remote_farm::family::Family>,
 }
 impl Default for Settlement {
     fn default() -> Self {
@@ -142,6 +144,7 @@ impl Default for Settlement {
             poultry: None,
             dairy: None,
             hunt: None,
+            remote_family: None,
         }
     }
 }
@@ -228,6 +231,12 @@ impl Settlement {
         let growth_seconds = self.calendar.advance(seconds);
         self.advance_first_birth(previous_year);
         self.farm.grow(growth_seconds);
+        if seconds > 0.0 && seconds.is_finite() {
+            let family = self
+                .remote_family
+                .get_or_insert_with(|| crate::remote_farm::family::Family::new(self.calendar.year));
+            family.advance(seconds, growth_seconds, &self.calendar);
+        }
         self.forestry.advance(growth_seconds, &mut self.trees);
         self.household.hearth.advance(
             (seconds - growth_seconds).max(0.0),

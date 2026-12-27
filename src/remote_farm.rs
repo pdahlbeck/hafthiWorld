@@ -1,5 +1,6 @@
 //! Independent inland site, separate from player farm slots and all save IDs.
-//! This is the geographical foundation: later journeys and economy use this site.
+//! Geography, with a separate independent population and food ledger.
+pub mod family;
 use crate::{landscape, world::noise};
 use bevy::prelude::*;
 
@@ -222,7 +223,10 @@ pub fn spawn(
         let seed = 81200 + i * 4;
         let angle = noise(seed) * std::f32::consts::TAU;
         let p = CENTER + Vec2::new(angle.cos(), angle.sin()) * (5.0 + noise(seed + 1) * 9.);
-        if (p.x - trail_x(p.y)).abs() < 1.0 && p.y > CENTER.y || blocks(p) {
+        if (p.x - trail_x(p.y)).abs() < 1.0 && p.y > CENTER.y
+            || blocks(p)
+            || (p.x > 12.8 && p.x < 17.4 && p.y > -217.5 && p.y < -214.9)
+        {
             continue;
         }
         let scale = 0.6 + noise(seed + 2) * 0.45;
