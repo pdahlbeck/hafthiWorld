@@ -59,9 +59,11 @@ enum ResidentAction {
     AcquireCow,
     AcquirePig,
     MilkOwnCow,
+    DonateFood,
+    CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 33] = [
+    const ALL: [Self; 35] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -95,6 +97,8 @@ impl ResidentAction {
         Self::AcquireCow,
         Self::AcquirePig,
         Self::MilkOwnCow,
+        Self::DonateFood,
+        Self::CancelGift,
     ];
     fn label(self) -> &'static str {
         match self {
@@ -131,6 +135,8 @@ impl ResidentAction {
             Self::AcquireCow => "Acquire cow",
             Self::AcquirePig => "Acquire pig",
             Self::MilkOwnCow => "Milk own cow",
+            Self::DonateFood => "Donate food to Lind",
+            Self::CancelGift => "Cancel queued gift",
         }
     }
 
@@ -146,6 +152,12 @@ impl ResidentAction {
         }
         if s.expansion.local_child(id).is_some() {
             return matches!(self, Self::CollectEgg | Self::FeedHens);
+        }
+        if self == Self::DonateFood {
+            return s.expansion.can_order_gift(id, s);
+        }
+        if self == Self::CancelGift {
+            return s.expansion.can_cancel_gift(id);
         }
         if self == Self::AcquirePig {
             return s.expansion.can_order_pig(id);
@@ -333,6 +345,14 @@ impl ResidentAction {
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
                     }
+                    Self::DonateFood if s.expansion.order_gift(id) => {
+                        "Food gift queued: needs two own grain sacks and a free adult. They will walk to Lind and back."
+                    }
+                    Self::DonateFood => "A gift is already queued or away.",
+                    Self::CancelGift if s.expansion.cancel_gift(id) => {
+                        "Queued food gift cancelled. No grain was taken."
+                    }
+                    Self::CancelGift => "The gift has already started travelling.",
                     Self::AcquirePig if s.expansion.order_pig(id) => {
                         "Pig ordered; the selected adult will pay real surplus timber and lead it to its own rooting yard."
                     }
@@ -473,6 +493,7 @@ pub enum Subject {
     Boat,
     RemoteFarm(u32),
     RemoteResident(u32),
+    GiftDonors(usize),
     Well,
 }
 #[derive(Resource)]
@@ -512,6 +533,7 @@ impl Inspection {
                 | Subject::Expansion(_)
                 | Subject::RemoteFarm(_)
                 | Subject::RemoteResident(_)
+                | Subject::GiftDonors(_)
                 | Subject::Well,
             ) => None,
         };
@@ -1132,19 +1154,26 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             );
             if let Some(f) = &s.remote_family {
                 format!(
-                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nNot a player household.\nJourneys not yet available.",
+                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}",
                     f.farm.phase.label(),
                     f.farm.harvests,
                     f.pantry(),
+                    f.gift_stock(),
+                    f.gift_meals(),
                     f.meals,
-                    f.missed
+                    f.missed,
+                    s.expansion.journey_summary(s)
                 )
             } else {
                 format!(
-                    "{header}\nNot a player household.\nFamily becomes active when time resumes.\nJourneys not yet available."
+                    "{header}\nNot a player household.\nFamily becomes active when time resumes."
                 )
             }
         }
+        Subject::GiftDonors(page) => format!(
+            "DONATE FOOD TO LIND\nChoose a named adult (page {}).\nThen select Donate food to Lind.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThis is a real journey, not F10.",
+            page + 1
+        ),
         Subject::RemoteResident(id) => {
             use crate::remote_farm::family::{CHILD, GROWER, PARTNER, name};
             let Some(f) = &s.remote_family else {
@@ -1923,6 +1952,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     if !owned_animals.is_empty() {
         let _ = write!(text, "\nOwn animals: {}", owned_animals.join(", "));
     }
+    if let Some(status) = s.expansion.gift_status(id, s) {
+        let _ = write!(text, "\n{status}");
+    }
     if let Some(status) = s.expansion.water_status(id) {
         let _ = write!(text, "\n{status}");
     }
@@ -2084,7 +2116,7 @@ fn household_links(
         )];
     }
     if matches!(subject, Subject::RemoteFarm(crate::remote_farm::ID)) && s.remote_family.is_some() {
-        return crate::remote_farm::family::MEMBERS
+        let mut links: Vec<_> = crate::remote_farm::family::MEMBERS
             .into_iter()
             .map(|id| {
                 (
@@ -2093,6 +2125,43 @@ fn household_links(
                 )
             })
             .collect();
+        if s.expansion
+            .residents()
+            .any(|id| s.expansion.can_order_gift(id, s))
+        {
+            links.push(("Donate food".into(), Subject::GiftDonors(0)));
+        }
+        return links;
+    }
+    if let Subject::GiftDonors(page) = subject {
+        let eligible: Vec<_> = s
+            .expansion
+            .residents()
+            .filter(|&id| s.expansion.can_order_gift(id, s))
+            .collect();
+        let pages = eligible.len().div_ceil(4).max(1);
+        let page = page % pages;
+        let mut choices = eligible
+            .into_iter()
+            .skip(page * 4)
+            .take(4)
+            .filter_map(|id| {
+                s.people
+                    .get(id)
+                    .map(|p| (p.name.clone(), Subject::Resident(id)))
+            })
+            .collect::<Vec<_>>();
+        if pages > 1 {
+            choices.push((
+                "More donors".into(),
+                Subject::GiftDonors((page + 1) % pages),
+            ));
+        }
+        choices.push((
+            "Back to Lind".into(),
+            Subject::RemoteFarm(crate::remote_farm::ID),
+        ));
+        return choices;
     }
     if let Subject::Resident(id) = subject {
         return resident_home(s, id, workers.iter().copied().find(|w| w.id == id))

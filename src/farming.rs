@@ -44,6 +44,8 @@ pub enum GrainLocation {
     Consumed(u32),
     Brewing(u32),
     Brewed(u32),
+    GiftCarried(u32),
+    Gifted(u32),
     SavedSeed,
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
@@ -101,6 +103,7 @@ impl Farm {
                 GrainLocation::Unproduced
                     | GrainLocation::Consumed(_)
                     | GrainLocation::Brewed(_)
+                    | GrainLocation::Gifted(_)
                     | GrainLocation::SavedSeed
             )
         })
@@ -304,6 +307,8 @@ fn sync(
                     | GrainLocation::Consumed(_)
                     | GrainLocation::Brewing(_)
                     | GrainLocation::Brewed(_)
+                    | GrainLocation::GiftCarried(_)
+                    | GrainLocation::Gifted(_)
                     | GrainLocation::SavedSeed => {
                         *visible = Visibility::Hidden;
                         continue;

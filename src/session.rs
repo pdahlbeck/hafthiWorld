@@ -112,6 +112,7 @@ impl Snapshot {
             || s.remote_family
                 .as_ref()
                 .is_some_and(|f| !f.valid(s.calendar.year))
+            || !s.expansion.valid_journey(s)
             || !s.expansion.valid_herds(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
@@ -2618,6 +2619,281 @@ mod tests {
             Some("Tools: 3/3 trays stored")
         );
         bytes(&mut game)
+    }
+
+    #[test]
+    fn actual_named_food_gift_walks_to_lind_and_returns_without_duplicating_food_or_actor() {
+        use crate::{
+            farming::{CropPhase, GrainLocation as G},
+            inspection::activate_resident_chore,
+            people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("JOURNEY_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let [grower, donor, child] = before.expansion.member_ids(0);
+        let paid: Vec<_> = before
+            .logs
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                matches!(
+                    l,
+                    L::CowTrade(_)
+                        | L::PigTrade(_)
+                        | L::SheepTrade(_)
+                        | L::PoultryTrade(_)
+                        | L::EquipmentTrade
+                        | L::MetalTrade
+                )
+            })
+            .map(|(i, l)| (i, *l))
+            .collect();
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!activate_resident_chore(
+            &mut game,
+            child,
+            "Donate food to Lind"
+        ));
+        assert!(!activate_resident_chore(
+            &mut game,
+            crate::remote_farm::family::GROWER,
+            "Donate food to Lind"
+        ));
+        assert!(activate_resident_chore(
+            &mut game,
+            donor,
+            "Donate food to Lind"
+        ));
+        assert!(!activate_resident_chore(
+            &mut game,
+            grower,
+            "Donate food to Lind"
+        ));
+        assert!(activate_resident_chore(
+            &mut game,
+            donor,
+            "Cancel queued gift"
+        ));
+        assert!(activate_resident_chore(
+            &mut game,
+            donor,
+            "Donate food to Lind"
+        ));
+        let queued = bytes(&mut game);
+        // F8 creates the field in spring on an authentic older save, then
+        // manual orders complete the real harvest. No grain is fabricated.
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..8000 {
+            game.update();
+            if game.world().resource::<Settlement>().expansion.families[0]
+                .field
+                .as_ref()
+                .is_some_and(|f| matches!(f.farm.phase, CropPhase::Growing | CropPhase::Ripe))
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        assert!(
+            s.expansion.families[0]
+                .field
+                .as_ref()
+                .is_some_and(|f| matches!(f.farm.phase, CropPhase::Growing | CropPhase::Ripe))
+        );
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(activate_resident_chore(
+            &mut game,
+            grower,
+            "Harvest own field"
+        ));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut outbound = None;
+        let mut middle = None;
+        let mut delivered = None;
+        let mut eaten = None;
+        let mut returned = None;
+        let mut yard = None;
+        let mut start_time = 0.;
+        let mut picked_source = None;
+        for i in 0..14000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if i % 50 == 0 {
+                assert!(s.expansion.valid_journey(s));
+            }
+            if let Some(j) = &s.expansion.journey {
+                if s.expansion.gift_active(donor) {
+                    let actual = crate::settlers::pose(s, donor).unwrap();
+                    assert_eq!(actual.position, j.position);
+                    assert!(crate::world::walkable(j.position));
+                    let current = serde_json::to_value(&s.expansion.families[0].yard).unwrap();
+                    if yard.is_none() {
+                        yard = Some(current.clone());
+                        start_time = j.elapsed;
+                    } else {
+                        assert_eq!(yard.as_ref(), Some(&current));
+                    }
+                }
+                if s.expansion.gift_carrying(donor) && outbound.is_none() {
+                    let source = j.source.unwrap();
+                    assert_eq!(
+                        s.expansion.families[0].field.as_ref().unwrap().farm.grain[source.index],
+                        G::GiftCarried(donor)
+                    );
+                    assert_eq!(s.remote_family.as_ref().unwrap().gifts.len(), 0);
+                    picked_source = Some(source);
+                    outbound = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                let j = s.expansion.journey.as_ref().unwrap();
+                if s.expansion.gift_carrying(donor) && j.position.y < -145. && middle.is_none() {
+                    assert!(j.elapsed > 100.);
+                    middle = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                if s.remote_family.as_ref().unwrap().gift_stock() == 1 && delivered.is_none() {
+                    let r = s.remote_family.as_ref().unwrap();
+                    assert_eq!(r.gifts.len(), 1);
+                    assert_eq!(r.gifts[0].source, picked_source.unwrap());
+                    assert!(r.gifts[0].outbound_seconds > 150.);
+                    assert!(!s.expansion.gift_carrying(donor));
+                    assert_eq!(
+                        s.expansion.families[0].field.as_ref().unwrap().farm.grain
+                            [r.gifts[0].source.index],
+                        G::Gifted(3)
+                    );
+                    delivered = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                if s.remote_family.as_ref().unwrap().gift_meals() == 1 && eaten.is_none() {
+                    eaten = Some(bytes(&mut game));
+                }
+            } else if delivered.is_some() {
+                returned = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let outbound = outbound.expect("actual gift collected");
+        let middle = middle.expect("actual halfway trail");
+        let delivered = delivered.expect("actual arrival and gift deposited");
+        let eaten = eaten.expect("independent household ate the actual gift");
+        let returned = returned.expect("same named resident walked home");
+        let dep = Snapshot::decode(&outbound).unwrap();
+        let arr = Snapshot::decode(&delivered).unwrap();
+        let end = Snapshot::decode(&returned).unwrap();
+        let g = end
+            .settlement
+            .remote_family
+            .as_ref()
+            .unwrap()
+            .gifts
+            .first()
+            .unwrap();
+        assert!(start_time < 1.);
+        assert!(arr.seconds - dep.seconds > 145.);
+        assert!(end.seconds - arr.seconds > 150.);
+        assert!(g.eaten);
+        assert!(end.settlement.expansion.valid_journey(&end.settlement));
+        assert_eq!(
+            end.settlement
+                .people
+                .get(donor)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::DeliveredFoodGift)
+                .count(),
+            1
+        );
+        assert!(
+            paid.iter()
+                .all(|(i, l)| end.settlement.logs.get(*i) == Some(l))
+        );
+        assert_eq!(end.settlement.flock.wool, before.flock.wool);
+        assert_eq!(end.settlement.barter.salt, before.barter.salt);
+        for b in [&outbound, &middle, &delivered, &eaten, &returned] {
+            Snapshot::decode(b).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *b);
+        }
+        let mut bad = serde_json::to_value(&end.settlement).unwrap();
+        let copy = bad["remote_family"]["gifts"][0].clone();
+        bad["remote_family"]["gifts"]
+            .as_array_mut()
+            .unwrap()
+            .push(copy);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_journey(&bad));
+        let mut bad = serde_json::to_value(&Snapshot::decode(&middle).unwrap().settlement).unwrap();
+        bad["expansion"]["journey"]["position"] = serde_json::json!([11., -215.]);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(
+            !bad.expansion.valid_journey(&bad),
+            "cannot skip the physical trail"
+        );
+        // A second gift uses a newly harvested sack. F8 must actually
+        // gather surplus rather than waiting forever at the ordinary one-ration target.
+        assert!(activate_resident_chore(
+            &mut game,
+            grower,
+            "Donate food to Lind"
+        ));
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..18000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.journey.is_none() && s.remote_family.as_ref().unwrap().gifts.len() == 2 {
+                break;
+            }
+        }
+        let repeated = bytes(&mut game);
+        let rep = Snapshot::decode(&repeated).unwrap();
+        let gifts = &rep.settlement.remote_family.as_ref().unwrap().gifts;
+        assert_eq!(gifts.len(), 2);
+        assert!(gifts[0].eaten && gifts[1].eaten);
+        assert_eq!(gifts[1].donor, grower);
+        assert!(gifts[1].source.harvest > gifts[0].source.harvest);
+        assert!(rep.settlement.expansion.valid_journey(&rep.settlement));
+        if let Ok(folder) = std::env::var("JOURNEY_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("outbound", outbound),
+                ("middle", middle),
+                ("delivered", delivered),
+                ("eaten", eaten),
+                ("returned", returned),
+                ("repeated", repeated),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+        println!(
+            "Actual gift travel: {:.1}s outbound, {:.1}s return",
+            arr.seconds - dep.seconds,
+            end.seconds - arr.seconds
+        );
     }
 
     #[test]

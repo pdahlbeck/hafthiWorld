@@ -526,6 +526,7 @@ fn contact_ik(
                 .remote_family
                 .as_ref()
                 .is_some_and(|f| f.carrying(id))
+                || settlement.expansion.gift_carrying(id)
             {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     for (i, chain) in character.arms.iter().enumerate() {
