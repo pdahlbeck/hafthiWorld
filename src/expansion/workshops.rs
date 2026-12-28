@@ -285,6 +285,7 @@ impl Expansion {
     }
     pub(super) fn other_specialist_active(&self, id: u32) -> bool {
         self.gift_active(id)
+            || self.visit_active(id)
             || self.herd_active(id)
             || self.pasture_active(id)
             || self.poultry_active(id)
