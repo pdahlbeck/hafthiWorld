@@ -22,7 +22,7 @@ const PANEL_HEIGHT: f32 = 356.0;
 const HOUSEHOLD_PANEL_HEIGHT: f32 = 460.0;
 const EXPANSION_PANEL_HEIGHT: f32 = 535.0;
 const HOUSEHOLD_LINKS: usize = 6;
-pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 236.0;
+pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 270.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
@@ -60,13 +60,14 @@ enum ResidentAction {
     AcquireCow,
     AcquirePig,
     AcquireGoat,
+    AcquireGeese,
     MilkOwnGoat,
     MilkOwnCow,
     DonateFood,
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 37] = [
+    const ALL: [Self; 38] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -100,6 +101,7 @@ impl ResidentAction {
         Self::AcquireCow,
         Self::AcquirePig,
         Self::AcquireGoat,
+        Self::AcquireGeese,
         Self::MilkOwnGoat,
         Self::MilkOwnCow,
         Self::DonateFood,
@@ -140,6 +142,7 @@ impl ResidentAction {
             Self::AcquireCow => "Acquire cow",
             Self::AcquirePig => "Acquire pig",
             Self::AcquireGoat => "Acquire goat",
+            Self::AcquireGeese => "Acquire geese",
             Self::MilkOwnGoat => "Milk own goat",
             Self::MilkOwnCow => "Milk own cow",
             Self::DonateFood => "Donate food to Lind",
@@ -165,6 +168,9 @@ impl ResidentAction {
         }
         if self == Self::CancelGift {
             return s.expansion.can_cancel_gift(id);
+        }
+        if self == Self::AcquireGeese {
+            return s.expansion.can_order_geese(id);
         }
         if self == Self::AcquireGoat {
             return s.expansion.can_order_goat(id);
@@ -366,6 +372,10 @@ impl ResidentAction {
                         "Queued food gift cancelled. No grain was taken."
                     }
                     Self::CancelGift => "The gift has already started travelling.",
+                    Self::AcquireGeese if s.expansion.order_geese(id) => {
+                        "Geese ordered; the selected adult will pay real surplus timber and lead two birds to their own yard."
+                    }
+                    Self::AcquireGeese => "No clear goose yard or geese are already ordered.",
                     Self::AcquireGoat if s.expansion.order_goat(id) => {
                         "Goat ordered; the selected adult will pay real surplus timber and lead it to a browsing yard."
                     }
@@ -1375,6 +1385,13 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     details.push_str("\nGoat ordered");
                 }
             }
+            if let Some(h) = s.expansion.local_geese(slot) {
+                details.push_str(if h.owned() {
+                    "\nOwn geese: two foraging birds"
+                } else {
+                    "\nGeese ordered"
+                });
+            }
             if let Some(h) = s.expansion.water_home(slot) {
                 let _ = write!(
                     details,
@@ -2038,6 +2055,15 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         if !s.expansion.herd_active(id) {
             if status == "Own goat browses and grazes" {
                 owned_animals.push("goat");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
+        }
+    }
+    if let Some(status) = s.expansion.goose_status(id) {
+        if !s.expansion.herd_active(id) {
+            if status == "Own geese forage and rest" {
+                owned_animals.push("geese");
             } else {
                 let _ = write!(text, "\n{status}");
             }

@@ -476,7 +476,7 @@ fn sync_local(
         let Some(h) = (match site.1 {
             Species::Cow => settlement.expansion.local_herd(site.0),
             Species::Goat => settlement.expansion.local_goat(site.0),
-            Species::Pig => None,
+            Species::Pig | Species::Goose => None,
         }) else {
             *visibility = Visibility::Hidden;
             continue;
