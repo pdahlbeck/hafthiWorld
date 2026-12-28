@@ -1236,7 +1236,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "VISIT LIND FARM\nSelect 2–4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\nA peaceful visit; no food or equipment changes hands.\nThey are unavailable for chores until home.",
+                "VISIT LIND FARM\nSelect 2-4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\nA peaceful visit; no food or equipment changes hands.\nThey are unavailable for chores until home.",
                 page + 1,
                 ids.len(),
                 names
@@ -2257,7 +2257,7 @@ fn household_links(
                 let selected = picked.contains(&id);
                 (selected || picked.len() < 4).then(|| {
                     (
-                        format!("{} {}", if selected { "−" } else { "+" }, p.name),
+                        format!("{} {}", if selected { "-" } else { "+" }, p.name),
                         Subject::ToggleVisit(id, page),
                     )
                 })
