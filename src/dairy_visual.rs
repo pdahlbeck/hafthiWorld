@@ -14,7 +14,12 @@ impl Plugin for DairyVisualPlugin {
 }
 
 #[derive(Component)]
-struct HerdSite(usize);
+struct HerdSite(usize, crate::expansion::herds::Species);
+use crate::expansion::herds::Species;
+fn dairy_sites() -> impl Iterator<Item = (usize, Species)> {
+    (0..crate::expansion::SITES.len())
+        .flat_map(|slot| [(slot, Species::Cow), (slot, Species::Goat)])
+}
 
 #[derive(Component)]
 enum Piece {
@@ -102,7 +107,7 @@ fn setup(
         let mut root = commands.spawn((Piece::Cow(i), Visibility::Hidden, Transform::default()));
         if let Some(slot) = site {
             root.insert((
-                HerdSite(slot),
+                HerdSite(slot, Species::Cow),
                 Name::new(format!("Farmstead {} cow", crate::expansion::id_for(slot))),
             ));
         }
@@ -119,7 +124,7 @@ fn setup(
                         Visibility::Inherited,
                     ));
                     if let Some(slot) = site {
-                        leg.insert(HerdSite(slot));
+                        leg.insert(HerdSite(slot, Species::Cow));
                     }
                     leg.with_children(|leg| {
                         leg.spawn(
@@ -145,7 +150,7 @@ fn setup(
             }
             let mut head = cow.spawn((Piece::Head(i), Transform::default(), Visibility::Inherited));
             if let Some(slot) = site {
-                head.insert(HerdSite(slot));
+                head.insert(HerdSite(slot, Species::Cow));
             }
             head.with_children(|head| {
                 head.spawn(darker.moved(shaped(
@@ -187,7 +192,7 @@ fn setup(
             });
             let mut tail = cow.spawn((Piece::Tail(i), Transform::default(), Visibility::Inherited));
             if let Some(slot) = site {
-                tail.insert(HerdSite(slot));
+                tail.insert(HerdSite(slot, Species::Cow));
             }
             tail.with_children(|tail| {
                 tail.spawn(body.moved(shaped(
@@ -290,17 +295,18 @@ fn setup(
     let handle = meshes.add(crate::art::tube(&handle_points, 0.012));
     let handle_shape = Shape(handle, trim.1.clone());
     for (site, id) in (0..SLOTS).map(|id| (None, id)).chain(
-        (0..crate::expansion::SITES.len())
-            .flat_map(|slot| (0..crate::expansion::herds::VESSELS).map(move |id| (Some(slot), id))),
+        dairy_sites()
+            .flat_map(|site| (0..crate::expansion::herds::VESSELS).map(move |id| (Some(site), id))),
     ) {
         let mut root =
             commands.spawn((Piece::Vessel(id), Transform::default(), Visibility::Hidden));
-        if let Some(slot) = site {
+        if let Some((slot, species)) = site {
             root.insert((
-                HerdSite(slot),
+                HerdSite(slot, species),
                 Name::new(format!(
-                    "Farmstead {} milk vessel {}",
+                    "Farmstead {} {:?} milk vessel {}",
                     crate::expansion::id_for(slot),
+                    species,
                     id + 1
                 )),
             ));
@@ -318,20 +324,20 @@ fn setup(
                 Visibility::Hidden,
                 pale_milk.at(Vec3::new(0., 0.257, 0.), Vec3::new(0.102, 0.006, 0.102)),
             ));
-            if let Some(slot) = site {
-                liquid.insert(HerdSite(slot));
+            if let Some((slot, species)) = site {
+                liquid.insert(HerdSite(slot, species));
             }
             bucket.spawn(handle_shape.moved(Transform::default()));
         });
     }
-    for site in std::iter::once(None).chain((0..crate::expansion::SITES.len()).map(Some)) {
+    for site in std::iter::once(None).chain(dairy_sites().map(Some)) {
         let mut root = commands.spawn((
             Piece::Shelf,
             Transform::from_translation(land(SHELF)),
             Visibility::Hidden,
         ));
-        if let Some(slot) = site {
-            root.insert(HerdSite(slot));
+        if let Some((slot, species)) = site {
+            root.insert(HerdSite(slot, species));
         }
         root.with_children(|shelf| {
             shelf.spawn(trim.at(Vec3::new(0., 0.19, 0.), Vec3::new(0.67, 0.085, 0.34)));
@@ -467,7 +473,11 @@ fn sync_local(
     mut pieces: Query<(&Piece, &HerdSite, &mut Visibility, &mut Transform)>,
 ) {
     for (piece, site, mut visibility, mut tr) in &mut pieces {
-        let Some(h) = settlement.expansion.local_herd(site.0) else {
+        let Some(h) = (match site.1 {
+            Species::Cow => settlement.expansion.local_herd(site.0),
+            Species::Goat => settlement.expansion.local_goat(site.0),
+            Species::Pig => None,
+        }) else {
             *visibility = Visibility::Hidden;
             continue;
         };

@@ -2897,6 +2897,278 @@ mod tests {
     }
 
     #[test]
+    fn old_lind_village_acquires_goats_and_consumes_both_dairy_stocks() {
+        use crate::{
+            dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("GOAT_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let a = before.expansion.member_ids(0);
+        let b = before.expansion.member_ids(3);
+        let mut planned = before.expansion.clone();
+        for slot in 0..planned.families.len() {
+            let id = planned.member_ids(slot)[0];
+            if planned.can_order_goat(id) {
+                assert!(planned.order_goat(id), "no goat yard for farm {}", slot + 3);
+            }
+        }
+        let paid: Vec<_> = before
+            .logs
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                matches!(
+                    l,
+                    L::CowTrade(_)
+                        | L::PigTrade(_)
+                        | L::SheepTrade(_)
+                        | L::PoultryTrade(_)
+                        | L::MetalTrade
+                        | L::EquipmentTrade
+                )
+            })
+            .map(|(i, l)| (i, *l))
+            .collect();
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!activate_resident_chore(&mut game, a[2], "Acquire goat"));
+        assert!(activate_resident_chore(&mut game, a[0], "Acquire goat"));
+        assert!(activate_resident_chore(&mut game, b[0], "Acquire goat"));
+        assert!(!activate_resident_chore(&mut game, a[1], "Acquire goat"));
+        assert!(!activate_resident_chore(&mut game, a[1], "Milk own goat"));
+        if before.expansion.local_herd(0).is_none() {
+            assert!(activate_resident_chore(&mut game, a[0], "Acquire cow"));
+        }
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        if game.world().resource::<Settlement>().stored() < 8 {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+        }
+        let mut leading = None;
+        let mut settling = None;
+        for i in 0..7000 {
+            game.update();
+            if game.world().resource::<Settlement>().stored() >= 8 {
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .stop_woodland();
+            }
+            let s = game.world().resource::<Settlement>();
+            if i % 20 == 0 {
+                assert!(s.expansion.valid_herds(s));
+            }
+            let h = s.expansion.local_goat(0).unwrap();
+            if h.goat().is_some() && !h.owned() && leading.is_none() {
+                assert_eq!(s.count(L::GoatTrade(3)), 1);
+                leading = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.goat_status(a[0]) == Some("Settling the goat at its own browsing ground")
+                && settling.is_none()
+            {
+                settling = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_goat(slot).is_some_and(|h| h.owned()))
+                && s.expansion.local_herd(0).is_some_and(|h| h.owned())
+                && !s.expansion.herd_active(a[0])
+                && !s.expansion.herd_active(b[0])
+            {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        let leading = leading.expect("real goat payment");
+        let settling = settling.expect("physical goat settling");
+        let ready = bytes(&mut game);
+        let r = Snapshot::decode(&ready).unwrap();
+        for (slot, actor) in [(0, a[0]), (3, b[0])] {
+            let h = r.settlement.expansion.local_goat(slot).unwrap();
+            assert!(h.owned());
+            assert_eq!(
+                r.settlement
+                    .count(L::GoatTrade(crate::expansion::id_for(slot))),
+                1
+            );
+            assert_eq!(h.milk, [Milk::Empty; 2]);
+            assert_eq!(
+                r.settlement
+                    .people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredGoat)
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            paid.iter()
+                .all(|(i, l)| r.settlement.logs.get(*i) == Some(l))
+        );
+        assert_eq!(r.settlement.flock.wool, before.flock.wool);
+        assert_eq!(r.settlement.barter.salt, before.barter.salt);
+        for snapshot in [&leading, &settling, &ready] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let start = r
+            .settlement
+            .expansion
+            .local_goat(0)
+            .unwrap()
+            .goat()
+            .unwrap()
+            .position;
+        let mut moved = false;
+        let mut browsing = None;
+        for _ in 0..900 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let h = s.expansion.local_goat(0).unwrap();
+            moved |= h.goat().unwrap().position.distance(start) > 0.5;
+            if h.goat_browsing_high() && browsing.is_none() {
+                browsing = Some(bytes(&mut game));
+            }
+            if moved && browsing.is_some() {
+                break;
+            }
+        }
+        assert!(moved);
+        let browsing = browsing.expect("goat browses at different heights");
+        // Both actual dairy stocks feed one ration clock. Queue different people
+        // for distinct animals in the same home, not two copies of a worker.
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let old_cow_used = game
+            .world()
+            .resource::<Settlement>()
+            .expansion
+            .local_herd(0)
+            .unwrap()
+            .used;
+        assert!(activate_resident_chore(&mut game, a[1], "Milk own goat"));
+        assert!(activate_resident_chore(&mut game, a[0], "Milk own cow"));
+        assert!(activate_resident_chore(&mut game, b[1], "Milk own goat"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut milk = None;
+        let mut delivered = None;
+        for _ in 0..3500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let h = s.expansion.local_goat(0).unwrap();
+            if h.milk.contains(&Milk::Carried(0)) && milk.is_none() {
+                milk = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.local_goat(0).unwrap().delivered > 0 && delivered.is_none() {
+                delivered = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.local_goat(0).unwrap().used > 0
+                && s.expansion.local_goat(3).unwrap().used > 0
+                && s.expansion.local_herd(0).unwrap().used > old_cow_used
+                && !s.expansion.herd_active(a[0])
+                && !s.expansion.herd_active(a[1])
+                && !s.expansion.herd_active(b[1])
+            {
+                break;
+            }
+        }
+        let milk = milk.expect("real carried goat milk");
+        let delivered = delivered.expect("real delivered goat milk");
+        let consumed = bytes(&mut game);
+        let snap = Snapshot::decode(&consumed).unwrap();
+        let s = &snap.settlement;
+        assert!(s.expansion.local_goat(0).unwrap().used > 0);
+        assert!(s.expansion.local_goat(3).unwrap().used > 0);
+        assert!(s.expansion.local_herd(0).unwrap().used > old_cow_used);
+        assert!(s.expansion.valid_herds(s));
+        let h = s.expansion.local_goat(0).unwrap();
+        let cow = s.expansion.local_herd(0).unwrap();
+        assert_eq!(
+            crate::expansion::stores(&s.expansion, 3).unwrap().milk_used,
+            h.used + cow.used
+        );
+        assert!(h.shelf().distance(cow.shelf()) > 0.8);
+        if let Some(pig) = s.expansion.local_pig(0) {
+            assert_eq!(pig.used, 0);
+        }
+        for snapshot in [&milk, &delivered, &consumed] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        let mut bad = serde_json::to_value(s).unwrap();
+        let goat = bad["expansion"]["herds"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|h| h["species"] == "Goat")
+            .unwrap();
+        goat["used"] = serde_json::json!(123);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_herds(&bad));
+        // Real recurring automatic milking in each household, not free output.
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let old_produced = h.produced;
+        for _ in 0..3500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.local_goat(0).unwrap().produced > old_produced {
+                break;
+            }
+        }
+        let renewed = bytes(&mut game);
+        let s = Snapshot::decode(&renewed).unwrap().settlement;
+        assert!(s.expansion.local_goat(0).unwrap().produced > old_produced);
+        if let Ok(folder) = std::env::var("GOAT_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("leading", leading),
+                ("settling", settling),
+                ("ready", ready),
+                ("browsing", browsing),
+                ("milk", milk),
+                ("delivered", delivered),
+                ("consumed", consumed),
+                ("renewed", renewed),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn old_lind_and_dairy_village_acquires_paid_pigs_without_crossing_milk_ledgers() {
         use crate::{
             dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
