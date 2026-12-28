@@ -20,6 +20,7 @@ const PANEL_WIDTH: f32 = 330.0;
 const PANEL_TOP: f32 = 20.0;
 const PANEL_HEIGHT: f32 = 356.0;
 const HOUSEHOLD_PANEL_HEIGHT: f32 = 460.0;
+const EXPANSION_PANEL_HEIGHT: f32 = 535.0;
 const HOUSEHOLD_LINKS: usize = 6;
 pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 236.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
@@ -561,9 +562,8 @@ impl Inspection {
     fn panel_height(&self) -> f32 {
         match self.subject {
             Some(Subject::Resident(_)) => RESIDENT_PANEL_HEIGHT,
-            Some(Subject::Home | Subject::NewHome | Subject::Expansion(_)) => {
-                HOUSEHOLD_PANEL_HEIGHT
-            }
+            Some(Subject::Home | Subject::NewHome) => HOUSEHOLD_PANEL_HEIGHT,
+            Some(Subject::Expansion(_)) => EXPANSION_PANEL_HEIGHT,
             _ => PANEL_HEIGHT,
         }
     }
@@ -2080,6 +2080,9 @@ fn refresh(
         };
     }
     for mut node in &mut navigation {
+        // Keep the resident's back link in the header, clear of the growing
+        // chore grid. The navigation can wrap without hiding the link.
+        node.padding.right = if resident { px(216) } else { px(0) };
         node.display = if rig.mode == CameraMode::Strategy || !rig.captured {
             Display::Flex
         } else {
@@ -2272,7 +2275,8 @@ fn refresh_household_links(
             PositionType::Relative
         };
         node.right = if resident { px(12) } else { Val::Auto };
-        node.bottom = if resident { px(12) } else { Val::Auto };
+        node.top = if resident { px(12) } else { Val::Auto };
+        node.bottom = Val::Auto;
         node.display = if choices.is_empty() {
             Display::None
         } else {
