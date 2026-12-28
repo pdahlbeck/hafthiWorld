@@ -16,6 +16,7 @@ mod fishing_boat;
 mod footpaths;
 mod forestry;
 mod goat_visual;
+mod goose_visual;
 mod grazing;
 mod hearth;
 mod homestead;
@@ -117,6 +118,7 @@ fn main() -> AppExit {
             dairy_visual::DairyVisualPlugin,
             pig_visual::PigVisualPlugin,
             goat_visual::GoatVisualPlugin,
+            goose_visual::GooseVisualPlugin,
             homestead::HomesteadPlugin,
             resident::ResidentPlugin,
             rendering::CoastalRendererPlugin,

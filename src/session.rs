@@ -3131,6 +3131,199 @@ mod tests {
     }
 
     #[test]
+    fn old_village_acquires_two_paid_goose_flocks_with_independent_motion() {
+        use crate::{
+            dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("GOOSE_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        // The entire ten-home layout can reserve independent goose yards even
+        // with earlier livestock and workshops already present.
+        let mut planned = before.expansion.clone();
+        for slot in 0..planned.families.len() {
+            let id = planned.member_ids(slot)[0];
+            if planned.can_order_geese(id) {
+                assert!(
+                    planned.order_geese(id),
+                    "no goose yard at farm {}",
+                    slot + 3
+                );
+            }
+        }
+        let a = before.expansion.member_ids(0);
+        let b = before.expansion.member_ids(3);
+        // Prefer the same lead adults, including an adult on an older
+        // active group journey: their purchase waits until real return.
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!activate_resident_chore(&mut game, a[2], "Acquire geese"));
+        assert!(activate_resident_chore(&mut game, a[0], "Acquire geese"));
+        assert!(activate_resident_chore(&mut game, b[0], "Acquire geese"));
+        assert!(!activate_resident_chore(&mut game, a[1], "Acquire geese"));
+        let queued = bytes(&mut game);
+        let qs = Snapshot::decode(&queued).unwrap().settlement;
+        for slot in [0, 3] {
+            let h = qs.expansion.local_geese(slot).unwrap();
+            assert!(h.goose(0).is_none() && h.goose(1).is_none());
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut leading = None;
+        let mut settling = None;
+        let mut prev = None;
+        let mut moved = [false; 2];
+        let mut pecked = [false; 2];
+        for i in 0..14000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.stored() < 5 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            } else if s.stored() >= 8 {
+                s.stop_woodland();
+            }
+            if i % 20 == 0 {
+                assert!(s.expansion.valid_herds(&s), "herds invalid at {i}");
+                assert!(s.expansion.valid_visit(&s), "visit invalid at {i}");
+            }
+            assert!(!(s.expansion.visit_active(a[0]) && s.expansion.herd_active(a[0])));
+            let h = s.expansion.local_geese(0).unwrap();
+            if h.goose(0).is_some() && !h.owned() && leading.is_none() {
+                assert_eq!(s.count(L::GooseTrade(3)), 1);
+                drop(s);
+                leading = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.goose_status(a[0]) == Some("Settling both geese in their own yard")
+                && settling.is_none()
+            {
+                settling = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let h = s.expansion.local_geese(0).unwrap();
+            if h.owned() {
+                let p = [h.goose(0).unwrap(), h.goose(1).unwrap()];
+                assert!(p[0].position.distance(p[1].position) >= 0.70);
+                if let Some(last) = prev {
+                    let last: [Vec2; 2] = last;
+                    for k in 0..2 {
+                        let delta = p[k].position.distance(last[k]);
+                        assert!(delta < 0.09, "bird {k} jumped {delta}");
+                        moved[k] |= delta > 0.01;
+                        pecked[k] |= p[k].lower_head > 0.65 && p[k].step == 0.;
+                    }
+                }
+                prev = Some([p[0].position, p[1].position]);
+            }
+            if [0, 3]
+                .into_iter()
+                .all(|slot| s.expansion.local_geese(slot).is_some_and(|h| h.owned()))
+                && !s.expansion.herd_active(a[0])
+                && !s.expansion.herd_active(b[0])
+                && s.expansion.visit.is_none()
+                && moved == [true; 2]
+                && pecked == [true; 2]
+            {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        let leading = leading.expect("real goose payment");
+        let settling = settling.expect("actual pair settling");
+        let ready = bytes(&mut game);
+        let r = Snapshot::decode(&ready).unwrap();
+        let s = &r.settlement;
+        assert_eq!(moved, [true; 2]);
+        assert_eq!(pecked, [true; 2]);
+        assert!(!s.household_routine);
+        for (slot, actor) in [(0, a[0]), (3, b[0])] {
+            let h = s.expansion.local_geese(slot).unwrap();
+            assert!(h.owned());
+            assert_eq!(s.count(L::GooseTrade(crate::expansion::id_for(slot))), 1);
+            assert_eq!(h.milk, [Milk::Empty; 2]);
+            assert_eq!((h.produced, h.delivered, h.used), (0, 0, 0));
+            assert_eq!(
+                s.people
+                    .get(actor)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::AcquiredGeese)
+                    .count(),
+                1
+            );
+        }
+        assert!(s.expansion.visit.is_none());
+        assert_eq!(
+            s.expansion.visits.len(),
+            before.expansion.visits.len() + usize::from(before.expansion.visit.is_some())
+        );
+        assert_eq!(
+            s.remote_family.as_ref().map(|f| f.gifts.len()),
+            before
+                .remote_family
+                .as_ref()
+                .map(|f| f.gifts.len())
+                .or(Some(0))
+        );
+        assert_eq!(s.flock.wool, before.flock.wool);
+        assert_eq!(s.barter.salt, before.barter.salt);
+        for (i, l) in before.logs.iter().enumerate() {
+            if matches!(
+                l,
+                L::CowTrade(_)
+                    | L::GoatTrade(_)
+                    | L::PigTrade(_)
+                    | L::SheepTrade(_)
+                    | L::PoultryTrade(_)
+                    | L::MetalTrade
+                    | L::EquipmentTrade
+            ) {
+                assert_eq!(s.logs[i], *l, "old payment {i} changed");
+            }
+        }
+        for snapshot in [&queued, &leading, &settling, &ready] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        let mut bad = serde_json::to_value(s).unwrap();
+        let idx = bad["expansion"]["herds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|h| h["species"] == "Goose")
+            .unwrap();
+        bad["expansion"]["herds"][idx]["settling_goose"] = serde_json::json!([999., -999.]);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_herds(&bad));
+        if let Ok(folder) = std::env::var("GOOSE_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("leading", leading),
+                ("settling", settling),
+                ("ready", ready),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn old_lind_village_acquires_goats_and_consumes_both_dairy_stocks() {
         use crate::{
             dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
