@@ -113,6 +113,7 @@ impl Snapshot {
                 .as_ref()
                 .is_some_and(|f| !f.valid(s.calendar.year))
             || !s.expansion.valid_journey(s)
+            || !s.expansion.valid_visit(s)
             || !s.expansion.valid_herds(s)
             || !s.expansion.valid_smithy(s)
             || !s.expansion.valid_founding_smithy(&self.workers)
@@ -2893,6 +2894,239 @@ mod tests {
             "Actual gift travel: {:.1}s outbound, {:.1}s return",
             arr.seconds - dep.seconds,
             end.seconds - arr.seconds
+        );
+    }
+
+    #[test]
+    fn four_named_adults_visit_lind_together_and_walk_home_from_old_save() {
+        use crate::{
+            inspection::{Inspection, Subject, activate_household_link as click},
+            people::DeedKind,
+        };
+        let old = std::env::var("VISIT_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let actors: Vec<_> = (0..4).map(|i| before.expansion.member_ids(i)[0]).collect();
+        let child = before.expansion.member_ids(0)[2];
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        game.world_mut().resource_mut::<Inspection>().subject =
+            Some(Subject::RemoteFarm(crate::remote_farm::ID));
+        assert!(click(&mut game, Subject::VisitMembers(0)));
+        assert!(!click(&mut game, Subject::StartVisit));
+        assert!(!click(&mut game, Subject::ToggleVisit(child, 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit_members()
+                .is_empty()
+        );
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[1], 0)));
+        assert!(click(&mut game, Subject::VisitMembers(1)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[2], 1)));
+        assert!(click(&mut game, Subject::VisitMembers(2)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[3], 2)));
+        assert_eq!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit_members(),
+            actors
+        );
+        let draft = bytes(&mut game);
+        // Draft cancel never creates a traveler. Restore the selected roster and
+        // start only through the actual button again.
+        assert!(click(
+            &mut game,
+            Subject::RemoteFarm(crate::remote_farm::ID)
+        ));
+        assert!(click(&mut game, Subject::CancelVisit));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit
+                .is_none()
+        );
+        Snapshot::decode(&draft).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<Inspection>().subject = Some(Subject::VisitMembers(2));
+
+        assert!(click(&mut game, Subject::StartVisit));
+        let queued = bytes(&mut game);
+        let initial = Snapshot::decode(&queued).unwrap().settlement;
+        assert!(initial.expansion.visits.is_empty());
+        assert!(actors.iter().all(|id| !initial.expansion.visit_active(*id)));
+        assert!(!initial.expansion.can_order_gift(actors[0], &initial));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut staged = None;
+        let mut middle = None;
+        let mut meeting = None;
+        let mut returning = None;
+        let mut all_away = false;
+        for i in 0..10000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if i % 50 == 0 {
+                assert!(s.expansion.valid_visit(s), "invalid visit at tick {i}");
+            }
+            if s.expansion.visit.is_none() {
+                break;
+            }
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            let away = actors.iter().all(|&id| s.expansion.visit_active(id));
+            if away {
+                all_away = true;
+                assert!(actors.iter().all(|&id| s.expansion.specialist_active(id)));
+            }
+            if away
+                && poses
+                    .iter()
+                    .all(|p| p.position.y < -75. && p.position.y > -90.)
+                && staged.is_none()
+            {
+                staged = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if away
+                && poses
+                    .iter()
+                    .all(|p| p.position.y < -130. && p.position.y > -160.)
+                && middle.is_none()
+            {
+                for (j, p) in poses.iter().enumerate() {
+                    assert!(
+                        poses[..j]
+                            .iter()
+                            .all(|q| q.position.distance(p.position) > 0.55)
+                    );
+                }
+                middle = Some(bytes(&mut game));
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .household_routine = true;
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if poses.iter().all(|p| p.activity == "Visiting Lind farm") && meeting.is_none() {
+                meeting = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if poses.iter().all(|p| {
+                p.activity == "Walking home from Lind farm"
+                    && p.position.y < -130.
+                    && p.position.y > -160.
+            }) && returning.is_none()
+            {
+                returning = Some(bytes(&mut game));
+            }
+        }
+        let staged = staged.expect("four walk to the meeting point");
+        let middle = middle.expect("four real distinct travelers on the trail");
+        let meeting = meeting.expect("all four physically reach Lind");
+        let returning = returning.expect("same four physically return");
+        assert!(all_away);
+        let final_save = bytes(&mut game);
+        let final_snapshot = Snapshot::decode(&final_save).unwrap();
+        let s = &final_snapshot.settlement;
+        assert!(s.expansion.visit.is_none());
+        assert_eq!(s.expansion.visits.len(), 1);
+        let visit = &s.expansion.visits[0];
+        assert_eq!(visit.members, actors);
+        assert!(visit.outbound_seconds > 170. && visit.roundtrip_seconds > 360.);
+        assert!(actors.iter().all(|id| !s.expansion.visit_active(*id)));
+        assert!(actors.iter().all(|id| {
+            s.people
+                .get(*id)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::VisitedLind)
+                .count()
+                == 1
+        }));
+        assert_eq!(
+            s.remote_family.as_ref().unwrap().gifts.len(),
+            before.remote_family.as_ref().unwrap().gifts.len()
+        );
+        assert_eq!(s.flock.wool, before.flock.wool);
+        assert_eq!(s.barter.salt, before.barter.salt);
+        // No new goods are granted by meeting; existing paid animal identities survive.
+        for (i, l) in before.logs.iter().enumerate() {
+            if matches!(
+                l,
+                crate::simulation::LogLocation::CowTrade(_)
+                    | crate::simulation::LogLocation::PigTrade(_)
+                    | crate::simulation::LogLocation::GoatTrade(_)
+                    | crate::simulation::LogLocation::SheepTrade(_)
+                    | crate::simulation::LogLocation::PoultryTrade(_)
+            ) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        for snapshot in [
+            &draft,
+            &queued,
+            &staged,
+            &middle,
+            &meeting,
+            &returning,
+            &final_save,
+        ] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        let snap = Snapshot::decode(&middle).unwrap();
+        let mut bad = serde_json::to_value(snap.settlement).unwrap();
+        bad["expansion"]["visit"]["members"][0]["position"] = serde_json::json!([11., -215.]);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        if let Ok(folder) = std::env::var("VISIT_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("draft", draft),
+                ("queued", queued),
+                ("staged", staged),
+                ("middle", middle),
+                ("meeting", meeting),
+                ("returning", returning),
+                ("final", final_save),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+        println!(
+            "Actual four-person visit: {:.1}s outbound, {:.1}s round trip",
+            visit.outbound_seconds, visit.roundtrip_seconds
         );
     }
 

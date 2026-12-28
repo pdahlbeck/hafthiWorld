@@ -11,6 +11,7 @@ mod skiffs;
 mod skills;
 mod smithy;
 mod supplies;
+pub(crate) mod visit;
 pub(crate) mod water;
 pub(crate) mod workshops;
 pub(crate) use smithy::install as install_smithy;
@@ -171,6 +172,10 @@ pub struct Expansion {
     herds: Vec<herds::Herd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) journey: Option<journey::Journey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) visit: Option<visit::Visit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) visits: Vec<visit::VisitRecord>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
@@ -247,7 +252,7 @@ impl Expansion {
         self.skill_seed = Some(seed);
     }
 
-    fn resident_adult_slot(&self, id: u32) -> Option<(usize, usize)> {
+    pub(crate) fn resident_adult_slot(&self, id: u32) -> Option<(usize, usize)> {
         let (slot, offset) = member(id)?;
         let family = self.families.get(slot)?;
         (offset < 2 && self.member_ids(slot)[offset] == id && family.phase == Phase::Settled)
@@ -412,6 +417,7 @@ impl Expansion {
             }
         }
         self.claim_journey(s);
+        self.claim_visit();
         self.claim_poultry(s);
         self.claim_pastures(s);
         self.claim_smithy(s);
@@ -618,6 +624,7 @@ impl Expansion {
         self.advance_herds(s, seconds);
         self.advance_water(s, seconds);
         self.advance_journey(s, seconds);
+        self.advance_visit(s, seconds);
     }
 
     pub fn valid(&self, logs: &[LogLocation], eligible: bool) -> bool {
@@ -952,6 +959,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
     let f = s.expansion.families.get(slot)?;
     if s.expansion.member_ids(slot)[offset] != id {
         return None;
+    }
+    if let Some(pose) = s.expansion.visit_pose(id) {
+        return Some(pose);
     }
     if let Some(pose) = s.expansion.gift_pose(id) {
         return Some(pose);

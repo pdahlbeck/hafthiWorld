@@ -515,6 +515,10 @@ pub enum Subject {
     RemoteFarm(u32),
     RemoteResident(u32),
     GiftDonors(usize),
+    VisitMembers(usize),
+    ToggleVisit(u32, usize),
+    StartVisit,
+    CancelVisit,
     Well,
 }
 #[derive(Resource)]
@@ -555,6 +559,10 @@ impl Inspection {
                 | Subject::RemoteFarm(_)
                 | Subject::RemoteResident(_)
                 | Subject::GiftDonors(_)
+                | Subject::VisitMembers(_)
+                | Subject::ToggleVisit(..)
+                | Subject::StartVisit
+                | Subject::CancelVisit
                 | Subject::Well,
             ) => None,
         };
@@ -564,6 +572,7 @@ impl Inspection {
             Some(Subject::Resident(_)) => RESIDENT_PANEL_HEIGHT,
             Some(Subject::Home | Subject::NewHome) => HOUSEHOLD_PANEL_HEIGHT,
             Some(Subject::Expansion(_)) => EXPANSION_PANEL_HEIGHT,
+            Some(Subject::RemoteFarm(_) | Subject::VisitMembers(_)) => 435.,
             _ => PANEL_HEIGHT,
         }
     }
@@ -700,6 +709,34 @@ fn input(
     }
     let has_actions = !actions.is_empty();
     for subject in actions {
+        let remote = settlement.remote_family.is_some();
+        match subject {
+            Some(Subject::ToggleVisit(id, page))
+                if matches!(state.subject, Some(Subject::VisitMembers(_))) =>
+            {
+                settlement.expansion.toggle_visit_member(id, remote);
+                state.subject = Some(Subject::VisitMembers(page));
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::StartVisit)
+                if matches!(state.subject, Some(Subject::VisitMembers(_))) =>
+            {
+                if settlement.expansion.start_visit(remote) {
+                    state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
+                }
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::CancelVisit) => {
+                settlement.expansion.cancel_visit();
+                state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::ToggleVisit(..) | Subject::StartVisit) => continue,
+            _ => {}
+        }
         if let Some(Subject::Resident(id)) = subject
             && !resident_present(id, &settlement, &workers)
         {
@@ -1174,7 +1211,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             );
             if let Some(f) = &s.remote_family {
                 format!(
-                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}",
+                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}\n{}",
                     f.farm.phase.label(),
                     f.farm.harvests,
                     f.pantry(),
@@ -1182,7 +1219,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     f.gift_meals(),
                     f.meals,
                     f.missed,
-                    s.expansion.journey_summary(s)
+                    s.expansion.journey_summary(s),
+                    s.expansion.visit_summary(s)
                 )
             } else {
                 format!(
@@ -1190,6 +1228,21 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 )
             }
         }
+        Subject::VisitMembers(page) => {
+            let ids = s.expansion.visit_members();
+            let names = ids
+                .iter()
+                .filter_map(|id| s.people.get(*id).map(|p| p.name.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "VISIT LIND FARM\nSelect 2–4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\nA peaceful visit; no food or equipment changes hands.\nThey are unavailable for chores until home.",
+                page + 1,
+                ids.len(),
+                names
+            )
+        }
+        Subject::ToggleVisit(..) | Subject::StartVisit | Subject::CancelVisit => String::new(),
         Subject::GiftDonors(page) => format!(
             "DONATE FOOD TO LIND\nChoose a named adult (page {}).\nThen select Donate food to Lind.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThis is a real journey, not F10.",
             page + 1
@@ -1993,6 +2046,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     if !owned_animals.is_empty() {
         let _ = write!(text, "\nOwn animals: {}", owned_animals.join(", "));
     }
+    if let Some(status) = s.expansion.visit_status(id) {
+        let _ = write!(text, "\n{status}");
+    }
     if let Some(status) = s.expansion.gift_status(id, s) {
         let _ = write!(text, "\n{status}");
     }
@@ -2175,7 +2231,49 @@ fn household_links(
         {
             links.push(("Donate food".into(), Subject::GiftDonors(0)));
         }
+        if s.expansion.visit_editable(true) {
+            links.push(("Group visit".into(), Subject::VisitMembers(0)));
+        }
+        if s.expansion.visit_cancelable() {
+            links.push(("Cancel visit".into(), Subject::CancelVisit));
+        }
         return links;
+    }
+    if let Subject::VisitMembers(page) = subject {
+        let eligible: Vec<_> = s
+            .expansion
+            .residents()
+            .filter(|&id| s.expansion.resident_adult_slot(id).is_some())
+            .collect();
+        let pages = eligible.len().div_ceil(3).max(1);
+        let page = page % pages;
+        let picked = s.expansion.visit_members();
+        let mut choices = eligible
+            .into_iter()
+            .skip(page * 3)
+            .take(3)
+            .filter_map(|id| {
+                let p = s.people.get(id)?;
+                let selected = picked.contains(&id);
+                (selected || picked.len() < 4).then(|| {
+                    (
+                        format!("{} {}", if selected { "−" } else { "+" }, p.name),
+                        Subject::ToggleVisit(id, page),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        if pages > 1 {
+            choices.push(("More".into(), Subject::VisitMembers((page + 1) % pages)));
+        }
+        if s.expansion.can_start_visit(s.remote_family.is_some()) {
+            choices.push(("Start visit".into(), Subject::StartVisit));
+        }
+        choices.push((
+            "Back to Lind".into(),
+            Subject::RemoteFarm(crate::remote_farm::ID),
+        ));
+        return choices;
     }
     if let Subject::GiftDonors(page) = subject {
         let eligible: Vec<_> = s
@@ -2329,6 +2427,24 @@ fn sync_buttons(
     }
 }
 
+#[cfg(test)]
+pub(crate) fn activate_household_link(app: &mut App, target: Subject) -> bool {
+    app.world_mut().resource_mut::<CameraRig>().captured = false;
+    app.update();
+    let button = app
+        .world_mut()
+        .query_filtered::<(Entity, &InspectButton, &Node), With<HouseholdLink>>()
+        .iter(app.world())
+        .find(|(_, b, n)| b.0 == Some(target) && n.display == Display::Flex)
+        .map(|(e, _, _)| e);
+    if let Some(entity) = button {
+        app.world_mut().trigger(Activate { entity });
+        app.update();
+        true
+    } else {
+        false
+    }
+}
 // Drive the actual resident menu in ECS integration tests, including its
 // visible-button gate and the same Activate event as a mouse click.
 #[cfg(test)]

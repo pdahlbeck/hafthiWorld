@@ -11,9 +11,9 @@ use crate::{
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
-const STEPS: u16 = 270;
+pub(super) const STEPS: u16 = 270;
 const REQUIRED_HOMES: usize = 8;
-fn trail(i: u16) -> Vec2 {
+pub(super) fn trail(i: u16) -> Vec2 {
     let z = -80. - i as f32 * 0.5;
     Vec2::new(remote_farm::trail_x(z), z)
 }
@@ -129,12 +129,14 @@ impl Expansion {
         self.completed_homes() >= REQUIRED_HOMES
             && self.resident_adult_slot(id).is_some()
             && self.journey.is_none()
+            && self.visit.is_none()
             && s.remote_family
                 .as_ref()
                 .is_some_and(|f| f.gift_stock() == 0)
     }
     pub(crate) fn order_gift(&mut self, id: u32) -> bool {
-        if self.completed_homes() < REQUIRED_HOMES || self.journey.is_some() {
+        if self.completed_homes() < REQUIRED_HOMES || self.journey.is_some() || self.visit.is_some()
+        {
             return false;
         }
         let Some((slot, _)) = self.resident_adult_slot(id) else {
@@ -220,6 +222,8 @@ impl Expansion {
             } else {
                 format!("{name}: {} ({:.0}s)", j.status(), j.elapsed)
             }
+        } else if self.visit.is_some() {
+            "Food gift available after the group visit".into()
         } else if self.completed_homes() < REQUIRED_HOMES {
             format!("Gifts unlock at 8 homes ({}/8)", self.completed_homes())
         } else if s
