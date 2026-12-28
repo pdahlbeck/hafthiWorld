@@ -22,7 +22,7 @@ const PANEL_HEIGHT: f32 = 356.0;
 const HOUSEHOLD_PANEL_HEIGHT: f32 = 460.0;
 const EXPANSION_PANEL_HEIGHT: f32 = 535.0;
 const HOUSEHOLD_LINKS: usize = 6;
-pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 236.0;
+pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 270.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
