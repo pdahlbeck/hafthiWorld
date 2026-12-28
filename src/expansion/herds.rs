@@ -1,5 +1,5 @@
 //! Owned livestock yards, separate from the founding herd and the coastal wool
-//! trade. Both cow and pig acquisition use a single physical payment/actor loop,
+//! trade. Cow, pig and goat acquisition use a single physical payment/actor loop,
 //! while each species has distinct husbandry, visuals and reserved ground.
 use super::{Expansion, blocks, door, id_for, member, walk_actor};
 use crate::{
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 const RADIUS: f32 = 2.8;
 const PIG_RADIUS: f32 = 2.1;
+const GOAT_RADIUS: f32 = 2.0;
 pub const VESSELS: usize = 2;
 const REFILL: f64 = 65.;
 const MILKING: f64 = 3.5;
@@ -30,6 +31,7 @@ const PATCHES: [Patch; 4] = [
 pub enum Species {
     Cow,
     Pig,
+    Goat,
 }
 const PIG_PATCHES: [Patch; 5] = [
     Patch::new(-0.74, -0.62, 7.5),
@@ -38,29 +40,46 @@ const PIG_PATCHES: [Patch; 5] = [
     Patch::new(0.16, 0.79, 10.1),
     Patch::new(-0.76, 0.45, 4.8),
 ];
+const GOAT_PATCHES: [Patch; 5] = [
+    Patch::new(-0.67, -0.65, 5.2),
+    Patch::new(0.61, -0.74, 3.8),
+    Patch::new(0.81, 0.39, 7.6),
+    Patch::new(-0.23, 0.71, 4.5),
+    Patch::new(-0.77, 0.20, 6.3),
+];
 impl Species {
+    fn dairy(self) -> bool {
+        matches!(self, Self::Cow | Self::Goat)
+    }
+    fn refill(self) -> f64 {
+        if self == Self::Goat { 82. } else { REFILL }
+    }
     fn radius(self) -> f32 {
         match self {
             Self::Cow => RADIUS,
             Self::Pig => PIG_RADIUS,
+            Self::Goat => GOAT_RADIUS,
         }
     }
     fn patches(self) -> &'static [Patch] {
         match self {
             Self::Cow => &PATCHES,
             Self::Pig => &PIG_PATCHES,
+            Self::Goat => &GOAT_PATCHES,
         }
     }
     fn payment(self, home: u32) -> L {
         match self {
             Self::Cow => L::CowTrade(home),
             Self::Pig => L::PigTrade(home),
+            Self::Goat => L::GoatTrade(home),
         }
     }
     fn acquisition(self) -> DeedKind {
         match self {
             Self::Cow => DeedKind::AcquiredCow,
             Self::Pig => DeedKind::AcquiredPig,
+            Self::Goat => DeedKind::AcquiredGoat,
         }
     }
 }
@@ -72,6 +91,7 @@ enum Leg {
     Lead,
     SettleCow,
     SettlePig,
+    SettleGoat,
     ReturnHome,
     ReturnEmpty,
     Ready,
@@ -129,6 +149,31 @@ impl MilkPantry for Herd {
         fed
     }
 }
+// One household ration clock draws from all of its actual dairy vessels.
+pub(super) struct OwnedMilk<'a> {
+    pub herds: &'a mut [Herd],
+    pub home: u32,
+}
+impl MilkPantry for OwnedMilk<'_> {
+    fn pantry(&self) -> usize {
+        self.herds
+            .iter()
+            .filter(|h| h.species.dairy() && id_for(h.slot) == self.home)
+            .map(Herd::pantry)
+            .sum()
+    }
+    fn eat(&mut self, limit: u64) -> u64 {
+        let mut fed = 0;
+        for herd in self
+            .herds
+            .iter_mut()
+            .filter(|h| h.species.dairy() && id_for(h.slot) == self.home)
+        {
+            fed += herd.eat(limit - fed);
+        }
+        fed
+    }
+}
 impl Herd {
     pub fn pantry(&self) -> usize {
         MilkPantry::pantry(self)
@@ -165,6 +210,21 @@ impl Herd {
         (self.species == Species::Pig)
             .then(|| self.animal_pose())
             .flatten()
+    }
+    pub fn goat(&self) -> Option<CowPose> {
+        (self.species == Species::Goat)
+            .then(|| self.animal_pose())
+            .flatten()
+    }
+    pub fn goat_clock(&self) -> f64 {
+        self.grazing.unwrap_or(0.)
+    }
+    pub fn goat_browsing_high(&self) -> bool {
+        self.species == Species::Goat
+            && !self.held()
+            && self.animal_pose().is_some_and(|p| {
+                p.position.distance(self.map(GOAT_PATCHES[2].at)) < 0.005 && p.step == 0.
+            })
     }
     pub fn pig_clock(&self) -> f64 {
         self.grazing.unwrap_or(0.)
@@ -204,10 +264,10 @@ impl Herd {
             return Some(CowPose {
                 position: self.position
                     - front
-                        * if self.species == Species::Pig {
-                            0.78
-                        } else {
-                            1.05
+                        * match self.species {
+                            Species::Pig => 0.78,
+                            Species::Goat => 0.82,
+                            Species::Cow => 1.05,
                         },
                 yaw: self.facing,
                 step: if self.route.is_some() {
@@ -230,10 +290,10 @@ impl Herd {
         }
         let p = sample(
             self.species.patches(),
-            if self.species == Species::Pig {
-                0.52
-            } else {
-                0.41
+            match self.species {
+                Species::Pig => 0.52,
+                Species::Goat => 0.69,
+                Species::Cow => 0.41,
             },
             self.grazing?,
         );
@@ -251,8 +311,13 @@ impl Herd {
         })
     }
     fn approach(&self) -> Vec2 {
-        let cow = self.cow().expect("owned cow");
-        let side = Vec2::new(cow.yaw.cos(), -cow.yaw.sin()) * 0.68;
+        let cow = self.animal_pose().expect("owned dairy animal");
+        let side = Vec2::new(cow.yaw.cos(), -cow.yaw.sin())
+            * if self.species == Species::Goat {
+                0.47
+            } else {
+                0.68
+            };
         let a = cow.position + side;
         let b = cow.position - side;
         if a.distance_squared(self.gate()) < b.distance_squared(self.gate()) {
@@ -262,7 +327,12 @@ impl Herd {
         }
     }
     pub fn shelf(&self) -> Vec2 {
-        door(self.slot) + Vec2::new(0.52, 0.83)
+        door(self.slot)
+            + if self.species == Species::Goat {
+                Vec2::new(-1.06, 1.16)
+            } else {
+                Vec2::new(0.52, 0.83)
+            }
     }
     fn store(&self, i: usize) -> Vec2 {
         self.shelf() + Vec2::new((i as f32 - 0.5) * 0.29, 0.)
@@ -284,13 +354,31 @@ impl Herd {
                 _ => "Invalid pig chore",
             };
         }
+        if self.species == Species::Goat {
+            return match self.leg {
+                Leg::Queued => "Goat ordered: waiting for surplus timber and a free adult",
+                Leg::Fetch => "Fetching timber payment for a goat",
+                Leg::Pay => "Carrying goat payment to the shore booth",
+                Leg::Lead => "Leading a goat to the household yard",
+                Leg::SettleGoat => "Settling the goat at its own browsing ground",
+                Leg::ReturnHome => "Returning from the new goat yard",
+                Leg::ReturnEmpty => "Returning; no spare timber",
+                Leg::Ready => "Own goat browses and grazes",
+                Leg::MilkQueued => "Goat milking queued: waits for readiness and a free adult",
+                Leg::Approach => "Walking to the household goat",
+                Leg::Milking => "Milking the household goat",
+                Leg::CarryMilk => "Carrying goat milk to the household pantry",
+                Leg::ReturnMilk => "Returning from the goat milk shelf",
+                _ => "Invalid goat chore",
+            };
+        }
         match self.leg {
             Leg::Queued => "Cow ordered: waiting for surplus timber and a free adult",
             Leg::Fetch => "Fetching timber payment for a cow",
             Leg::Pay => "Carrying cow payment to the shore booth",
             Leg::Lead => "Leading a cow to the household pasture",
             Leg::SettleCow => "Settling the cow at its new grazing patch",
-            Leg::SettlePig => "Invalid cow chore",
+            Leg::SettlePig | Leg::SettleGoat => "Invalid cow chore",
             Leg::ReturnHome => "Returning from the new cow pasture",
             Leg::ReturnEmpty => "Returning; no spare timber",
             Leg::Ready => "Own cow pasture ready",
@@ -325,7 +413,7 @@ impl Herd {
         };
         self.turn < 4
             && self.centre.distance(door(self.slot)) <= 16.
-            && (self.species != Species::Pig
+            && (self.species == Species::Cow
                 || (self.centre.distance(TRADE_WORK) > r + 3.2
                     && self.centre.distance(STOCKPILE) > r + 1.8
                     && self.centre.y < crate::landscape::shoreline(self.centre.x) - r - 1.2))
@@ -418,15 +506,29 @@ impl Expansion {
         }
         self.order_animal(id, Species::Pig)
     }
+    pub(crate) fn local_goat(&self, slot: usize) -> Option<&Herd> {
+        self.herds
+            .iter()
+            .find(|h| h.slot == slot && h.species == Species::Goat)
+    }
+    pub(crate) fn can_order_goat(&self, id: u32) -> bool {
+        self.resident_adult_slot(id)
+            .is_some_and(|(slot, _)| self.local_goat(slot).is_none())
+    }
+    pub(crate) fn order_goat(&mut self, id: u32) -> bool {
+        self.can_order_goat(id) && self.order_animal(id, Species::Goat)
+    }
     pub(crate) fn herd_site_reserved(&self, p: Vec2, margin: f32) -> bool {
         self.herds
             .iter()
             .any(|h| h.centre.distance(p) < h.species.radius() + margin)
     }
     pub(crate) fn milk_food(&self, home: u32) -> usize {
-        super::slot_for(home)
-            .and_then(|slot| self.local_herd(slot))
-            .map_or(0, Herd::pantry)
+        self.herds
+            .iter()
+            .filter(|h| h.species.dairy() && id_for(h.slot) == home)
+            .map(Herd::pantry)
+            .sum()
     }
     pub(crate) fn can_order_cow(&self, id: u32) -> bool {
         self.resident_adult_slot(id)
@@ -495,21 +597,33 @@ impl Expansion {
         if !self.can_order_milk(id) {
             return false;
         }
+        self.queue_milk(id, Species::Cow)
+    }
+    pub(crate) fn can_order_goat_milk(&self, id: u32) -> bool {
+        self.resident_adult_slot(id)
+            .and_then(|(slot, _)| self.local_goat(slot))
+            .is_some_and(|h| h.leg == Leg::Ready)
+    }
+    pub(crate) fn order_goat_milk(&mut self, id: u32) -> bool {
+        self.can_order_goat_milk(id) && self.queue_milk(id, Species::Goat)
+    }
+    fn queue_milk(&mut self, id: u32, species: Species) -> bool {
+        self.cancel_queued_milk(id);
         let (slot, _) = member(id).unwrap();
         let h = self
             .herds
             .iter_mut()
-            .find(|h| h.slot == slot && h.species == Species::Cow)
+            .find(|h| h.slot == slot && h.species == species)
             .unwrap();
         h.actor = id;
         h.state(Leg::MilkQueued);
         true
     }
     pub(crate) fn cancel_queued_milk(&mut self, id: u32) {
-        if let Some(h) = self
+        for h in self
             .herds
             .iter_mut()
-            .find(|h| h.actor == id && h.leg == Leg::MilkQueued)
+            .filter(|h| h.actor == id && h.leg == Leg::MilkQueued)
         {
             h.state(Leg::Ready);
         }
@@ -552,6 +666,11 @@ impl Expansion {
         let h = self.local_pig(slot)?;
         (h.actor == id || h.owned()).then(|| h.status())
     }
+    pub(crate) fn goat_status(&self, id: u32) -> Option<&'static str> {
+        let (slot, _) = member(id)?;
+        let h = self.local_goat(slot)?;
+        (h.actor == id || h.owned()).then(|| h.status())
+    }
     pub(super) fn herd_pose(&self, id: u32) -> Option<Pose> {
         let h = self.herds.iter().find(|h| h.actor == id && h.active())?;
         Some(Pose {
@@ -569,7 +688,7 @@ impl Expansion {
     pub(super) fn claim_herds(&mut self, s: &Settlement) {
         for i in 0..self.herds.len() {
             let h = &self.herds[i];
-            let auto = h.species == Species::Cow && h.leg == Leg::Ready && s.household_routine;
+            let auto = h.species.dairy() && h.leg == Leg::Ready && s.household_routine;
             let acquisition = h.leg == Leg::Queued;
             let milking =
                 (auto || h.leg == Leg::MilkQueued) && h.ready_in == 0. && h.pantry() < VESSELS;
@@ -581,6 +700,15 @@ impl Expansion {
             } else {
                 h.actor
             };
+            // Explicit milking orders take precedence over a different automatic dairy trip.
+            if auto
+                && self
+                    .herds
+                    .iter()
+                    .any(|q| q.actor == id && q.leg == Leg::MilkQueued)
+            {
+                continue;
+            }
             let (slot, offset) = member(id).unwrap();
             let f = &self.families[slot];
             if self.specialist_active(id)
@@ -650,14 +778,14 @@ impl Expansion {
                         // Keep the cow's last actual position, then walk it
                         // into its first patch before crediting acquisition.
                         h.settling_cow = Some(h.animal_pose().unwrap().position.to_array());
-                        h.state(if h.species == Species::Cow {
-                            Leg::SettleCow
-                        } else {
-                            Leg::SettlePig
+                        h.state(match h.species {
+                            Species::Cow => Leg::SettleCow,
+                            Species::Pig => Leg::SettlePig,
+                            Species::Goat => Leg::SettleGoat,
                         });
                     }
                 }
-                Leg::SettleCow | Leg::SettlePig => {
+                Leg::SettleCow | Leg::SettlePig | Leg::SettleGoat => {
                     let p = Vec2::from_array(h.settling_cow.unwrap());
                     let to = h.map(h.species.patches()[0].at);
                     let d = to - p;
@@ -665,7 +793,7 @@ impl Expansion {
                     if d.length() <= step {
                         h.settling_cow = None;
                         h.grazing = Some(0.);
-                        h.ready_in = if h.species == Species::Cow { 15. } else { 0. };
+                        h.ready_in = if h.species.dairy() { 15. } else { 0. };
                         s.people
                             .record(h.actor, s.calendar.date(), h.species.acquisition());
                         h.state(Leg::ReturnHome);
@@ -681,7 +809,7 @@ impl Expansion {
                 Leg::Approach => {
                     let at = h.approach();
                     if h.walk(at, dt, self) {
-                        let d = h.cow().unwrap().position - h.position;
+                        let d = h.animal_pose().unwrap().position - h.position;
                         h.facing = d.x.atan2(d.y);
                         h.state(Leg::Milking);
                     }
@@ -691,7 +819,7 @@ impl Expansion {
                     if h.work >= MILKING {
                         h.milk[h.vessel.unwrap()] = Milk::Carried(0);
                         h.produced += 1;
-                        h.ready_in = REFILL;
+                        h.ready_in = h.species.refill();
                         h.state(Leg::CarryMilk);
                     }
                 }
@@ -700,8 +828,15 @@ impl Expansion {
                         h.milk[h.vessel.take().unwrap()] = Milk::Pantry(0);
                         h.delivered += 1;
                         if h.delivered == 1 {
-                            s.people
-                                .record(h.actor, s.calendar.date(), DeedKind::BroughtOwnMilk);
+                            s.people.record(
+                                h.actor,
+                                s.calendar.date(),
+                                if h.species == Species::Goat {
+                                    DeedKind::BroughtGoatMilk
+                                } else {
+                                    DeedKind::BroughtOwnMilk
+                                },
+                            );
                         }
                         h.state(Leg::ReturnMilk);
                     }
@@ -731,7 +866,11 @@ impl Expansion {
                 h.leg,
                 Leg::Queued | Leg::Fetch | Leg::Pay | Leg::ReturnEmpty
             );
-            let owned = paid && !matches!(h.leg, Leg::Lead | Leg::SettleCow | Leg::SettlePig);
+            let owned = paid
+                && !matches!(
+                    h.leg,
+                    Leg::Lead | Leg::SettleCow | Leg::SettlePig | Leg::SettleGoat
+                );
             let carrying = h.leg == Leg::CarryMilk;
             h.slot == slot
                 && !self.herds[..i]
@@ -741,7 +880,8 @@ impl Expansion {
                     .iter()
                     .any(|q| h.active() && q.active() && q.actor == h.actor)
                 && match h.species {
-                    Species::Cow => h.leg != Leg::SettlePig,
+                    Species::Cow => !matches!(h.leg, Leg::SettlePig | Leg::SettleGoat),
+                    Species::Goat => !matches!(h.leg, Leg::SettleCow | Leg::SettlePig),
                     Species::Pig => {
                         matches!(
                             h.leg,
@@ -767,7 +907,7 @@ impl Expansion {
                 && h.route.as_ref().is_none_or(Route::valid)
                 && (0.0..MILKING).contains(&h.work)
                 && (h.leg == Leg::Milking || h.work == 0.)
-                && (0.0..=REFILL).contains(&h.ready_in)
+                && (0.0..=h.species.refill()).contains(&h.ready_in)
                 && h.timber.is_some() == (h.leg == Leg::Pay)
                 && h.timber
                     .is_none_or(|log| s.logs.get(log) == Some(&L::Carried))
@@ -775,7 +915,8 @@ impl Expansion {
                 && h.payment
                     .is_none_or(|log| s.logs.get(log) == Some(&h.species.payment(id_for(slot))))
                 && h.owned() == owned
-                && h.settling_cow.is_some() == matches!(h.leg, Leg::SettleCow | Leg::SettlePig)
+                && h.settling_cow.is_some()
+                    == matches!(h.leg, Leg::SettleCow | Leg::SettlePig | Leg::SettleGoat)
                 && h.settling_cow.is_none_or(|p| {
                     let p = Vec2::from_array(p);
                     p.is_finite() && p.distance(h.centre) < 3.4
@@ -803,14 +944,9 @@ impl Expansion {
                 })
                 && h.used.checked_add(h.pantry() as u64) == Some(h.delivered)
                 && h.delivered.checked_add(u64::from(carrying)) == Some(h.produced)
-                && (h.species != Species::Cow
-                    || family
-                        .supplies
-                        .as_ref()
-                        .map_or(0, |p| p.household.milk_used)
-                        == h.used)
                 && (!h.active()
-                    || (!self.water_active(h.actor)
+                    || (!self.gift_active(h.actor)
+                        && !self.water_active(h.actor)
                         && !self.pasture_active(h.actor)
                         && !self.poultry_active(h.actor)
                         && !self.smithy_active(h.actor)
@@ -829,15 +965,18 @@ impl Expansion {
                         }))
         }) && self.families.iter().enumerate().all(|(slot, f)| {
             f.supplies.as_ref().is_none_or(|p| {
-                p.household.milk_used == 0
-                    || self
-                        .local_herd(slot)
-                        .is_some_and(|h| h.used == p.household.milk_used)
+                self.herds
+                    .iter()
+                    .filter(|h| h.slot == slot && h.species.dairy())
+                    .try_fold(0u64, |sum, h| sum.checked_add(h.used))
+                    == Some(p.household.milk_used)
             })
         }) && s.logs.iter().enumerate().all(|(i, l)| match *l {
-            L::CowTrade(home) | L::PigTrade(home) => self.herds.iter().any(|h| {
-                id_for(h.slot) == home && h.species.payment(home) == *l && h.payment == Some(i)
-            }),
+            L::CowTrade(home) | L::PigTrade(home) | L::GoatTrade(home) => {
+                self.herds.iter().any(|h| {
+                    id_for(h.slot) == home && h.species.payment(home) == *l && h.payment == Some(i)
+                })
+            }
             _ => true,
         })
     }

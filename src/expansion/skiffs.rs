@@ -605,7 +605,7 @@ pub(super) fn eat_home(
     skiffs: &mut [Skiff],
     hunters: &mut [super::hunters::Hunter],
     poultry: Option<&mut crate::poultry::Poultry>,
-    dairy: Option<&mut super::herds::Herd>,
+    dairy: &mut dyn crate::dairy::MilkPantry,
 ) {
     let mut physical = fish.to_vec();
     let mut ids = Vec::new();
@@ -625,7 +625,7 @@ pub(super) fn eat_home(
         grain,
         &mut physical,
         poultry,
-        dairy.map(|d| d as &mut dyn crate::dairy::MilkPantry),
+        Some(dairy),
         None,
         None,
         &mut game,

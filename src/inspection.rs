@@ -58,12 +58,14 @@ enum ResidentAction {
     FetchWater,
     AcquireCow,
     AcquirePig,
+    AcquireGoat,
+    MilkOwnGoat,
     MilkOwnCow,
     DonateFood,
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 35] = [
+    const ALL: [Self; 37] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -96,6 +98,8 @@ impl ResidentAction {
         Self::FetchWater,
         Self::AcquireCow,
         Self::AcquirePig,
+        Self::AcquireGoat,
+        Self::MilkOwnGoat,
         Self::MilkOwnCow,
         Self::DonateFood,
         Self::CancelGift,
@@ -134,6 +138,8 @@ impl ResidentAction {
             Self::FetchWater => "Fetch water",
             Self::AcquireCow => "Acquire cow",
             Self::AcquirePig => "Acquire pig",
+            Self::AcquireGoat => "Acquire goat",
+            Self::MilkOwnGoat => "Milk own goat",
             Self::MilkOwnCow => "Milk own cow",
             Self::DonateFood => "Donate food to Lind",
             Self::CancelGift => "Cancel queued gift",
@@ -158,6 +164,12 @@ impl ResidentAction {
         }
         if self == Self::CancelGift {
             return s.expansion.can_cancel_gift(id);
+        }
+        if self == Self::AcquireGoat {
+            return s.expansion.can_order_goat(id);
+        }
+        if self == Self::MilkOwnGoat {
+            return s.expansion.can_order_goat_milk(id);
         }
         if self == Self::AcquirePig {
             return s.expansion.can_order_pig(id);
@@ -255,7 +267,7 @@ impl ResidentAction {
         if !self.allowed(id, s, worker) {
             return;
         }
-        if self != Self::MilkOwnCow {
+        if !matches!(self, Self::MilkOwnCow | Self::MilkOwnGoat) {
             s.expansion.cancel_queued_milk(id);
         }
         if self != Self::FetchWater {
@@ -353,6 +365,14 @@ impl ResidentAction {
                         "Queued food gift cancelled. No grain was taken."
                     }
                     Self::CancelGift => "The gift has already started travelling.",
+                    Self::AcquireGoat if s.expansion.order_goat(id) => {
+                        "Goat ordered; the selected adult will pay real surplus timber and lead it to a browsing yard."
+                    }
+                    Self::AcquireGoat => "No clear goat yard or a goat is already ordered.",
+                    Self::MilkOwnGoat if s.expansion.order_goat_milk(id) => {
+                        "Goat milking queued; waits for readiness and pantry room."
+                    }
+                    Self::MilkOwnGoat => "Own goat is already ordered for milking.",
                     Self::AcquirePig if s.expansion.order_pig(id) => {
                         "Pig ordered; the selected adult will pay real surplus timber and lead it to its own rooting yard."
                     }
@@ -1290,6 +1310,18 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     "\nPig ordered"
                 });
             }
+            if let Some(h) = s.expansion.local_goat(slot) {
+                if h.owned() {
+                    let _ = write!(
+                        details,
+                        "\nOwn goat: {} milk in pantry | {} delivered",
+                        h.pantry(),
+                        h.delivered
+                    );
+                } else {
+                    details.push_str("\nGoat ordered");
+                }
+            }
             if let Some(h) = s.expansion.water_home(slot) {
                 let _ = write!(
                     details,
@@ -1944,6 +1976,15 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
         if !s.expansion.herd_active(id) {
             if status == "Own pig forages and rests" {
                 owned_animals.push("pig");
+            } else {
+                let _ = write!(text, "\n{status}");
+            }
+        }
+    }
+    if let Some(status) = s.expansion.goat_status(id) {
+        if !s.expansion.herd_active(id) {
+            if status == "Own goat browses and grazes" {
+                owned_animals.push("goat");
             } else {
                 let _ = write!(text, "\n{status}");
             }

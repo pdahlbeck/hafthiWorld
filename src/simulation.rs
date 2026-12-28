@@ -69,6 +69,7 @@ pub enum LogLocation {
     SheepTrade(u32),
     CowTrade(u32),
     PigTrade(u32),
+    GoatTrade(u32),
     Home(u32),
     Burned(u32),
 }
