@@ -1259,7 +1259,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let (title, purpose) = if s.expansion.tax_requested() {
                 (
                     "REQUEST TAX",
-                    "Lind may refuse: friendship and two own sacks required at pickup. One sack goes home only if agreed.",
+                    "Lind may refuse: friendship and two own sacks required at pickup. First selected adult carries one sack home only if agreed.",
                 )
             } else {
                 (
@@ -1386,7 +1386,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 if h.owned() {
                     let _ = write!(
                         details,
-                        "\nOwn cow: {} milk in pantry | {} delivered",
+                        "\nCow milk: {} stored / {} delivered",
                         h.pantry(),
                         h.delivered
                     );
@@ -1405,7 +1405,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 if h.owned() {
                     let _ = write!(
                         details,
-                        "\nOwn goat: {} milk in pantry | {} delivered",
+                        "\nGoat milk: {} stored / {} delivered",
                         h.pantry(),
                         h.delivered
                     );
