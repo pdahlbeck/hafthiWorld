@@ -528,6 +528,7 @@ fn contact_ik(
                 .is_some_and(|f| f.carrying(id))
                 || settlement.expansion.gift_carrying(id)
                 || settlement.expansion.tax_carrying(id)
+                || settlement.expansion.equipment_carrying(id)
             {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     for (i, chain) in character.arms.iter().enumerate() {
@@ -535,7 +536,13 @@ fn contact_ik(
                         if let Some(chain) = chain {
                             solve_chain(
                                 *chain,
-                                actor.transform_point3(Vec3::new(side * 0.13, 0.97, 0.33)),
+                                actor.transform_point3(
+                                    if settlement.expansion.equipment_carrying(id) {
+                                        Vec3::new(side * 0.24, 0.86, 0.37)
+                                    } else {
+                                        Vec3::new(side * 0.13, 0.97, 0.33)
+                                    },
+                                ),
                                 actor.transform_point3(Vec3::new(side * 0.38, 0.82, 0.1)),
                                 1.,
                                 &mut transforms,
@@ -694,6 +701,23 @@ fn contact_ik(
                     &mut transforms,
                     &parents,
                 );
+            }
+            continue;
+        }
+        if settlement.expansion.equipment_carrying(worker.id) {
+            let feet = actor.w_axis.truncate() - Vec3::Y * motion::WORKER_ROOT_HEIGHT;
+            for (i, chain) in character.arms.iter().enumerate() {
+                let side = if i == 0 { 1. } else { -1. };
+                if let Some(chain) = chain {
+                    solve_chain(
+                        *chain,
+                        feet + rotation * Vec3::new(side * 0.24, 0.86, 0.37),
+                        feet + rotation * Vec3::new(side * 0.38, 0.82, 0.1),
+                        1.,
+                        &mut transforms,
+                        &parents,
+                    );
+                }
             }
             continue;
         }
