@@ -312,7 +312,7 @@ impl LocalField {
                 | GrainLocation::Consumed(id)
                 | GrainLocation::Brewed(id) => id == home,
                 GrainLocation::Carried => self.job == Job::Haul(i),
-                GrainLocation::Stored => false,
+                GrainLocation::Stored | GrainLocation::Taxed => false,
                 _ => true,
             })
             && match self.job {

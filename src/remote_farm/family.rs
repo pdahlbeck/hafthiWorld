@@ -15,7 +15,7 @@ const HOME: u32 = 1001;
 const DOOR: Vec2 = Vec2::new(11.9, -215.9);
 const SHELF: Vec2 = Vec2::new(13.6, -215.8);
 pub const GIFT_ACCESS: Vec2 = Vec2::new(14.55, -215.25);
-const SHELF_ACCESS: Vec2 = Vec2::new(13.6, -215.25);
+pub(crate) const SHELF_ACCESS: Vec2 = Vec2::new(13.6, -215.25);
 const FIELD: Vec2 = Vec2::new(16., -216.5);
 const WORK: Vec2 = Vec2::new(15.7, -215.45);
 const REST: Vec2 = Vec2::new(13.3, -214.1);
@@ -94,6 +94,22 @@ impl Family {
     }
     pub fn pantry(&self) -> usize {
         self.farm.count(Grain::Home(HOME))
+    }
+
+    pub(crate) fn give_tax(&mut self) -> Option<crate::expansion::visit::TaxSource> {
+        if self.pantry() < 2 {
+            return None;
+        }
+        let index = self
+            .farm
+            .grain
+            .iter()
+            .position(|g| *g == Grain::Home(HOME))?;
+        self.farm.grain[index] = Grain::Taxed;
+        Some(crate::expansion::visit::TaxSource {
+            harvest: self.farm.harvests,
+            index,
+        })
     }
 
     pub fn age(&self, id: u32, year: u64) -> u64 {
@@ -290,7 +306,7 @@ impl Family {
         };
     }
 
-    pub fn valid(&self, year: u64) -> bool {
+    pub fn valid(&self, year: u64, taxes: &[crate::expansion::visit::TaxSource]) -> bool {
         let f = &self.farm;
         let p = self.position;
         self.established_year > 0
@@ -325,9 +341,28 @@ impl Family {
                 | Grain::Gifted(_) => false,
                 _ => true,
             })
-            && self.meals
-                == f.harvests.saturating_sub(1).saturating_mul(3)
-                    + f.count(Grain::Consumed(HOME)) as u64
+            && taxes.iter().enumerate().all(|(i, t)| {
+                t.harvest > 0
+                    && t.harvest <= f.harvests
+                    && t.index < GRAIN_UNITS
+                    && !taxes[..i].contains(t)
+                    && (t.harvest != f.harvests || f.grain[t.index] == Grain::Taxed)
+            })
+            && f.grain.iter().enumerate().all(|(i, g)| {
+                *g != Grain::Taxed
+                    || taxes
+                        .iter()
+                        .any(|t| t.harvest == f.harvests && t.index == i)
+            })
+            && self.meals.checked_add(taxes.len() as u64)
+                == f.harvests
+                    .saturating_sub(1)
+                    .checked_mul(3)
+                    .and_then(|past| {
+                        past.checked_add(
+                            f.count(Grain::Consumed(HOME)) as u64 + f.count(Grain::Taxed) as u64,
+                        )
+                    })
             && (f.seeds == Seed::Carried) == matches!(self.job, Job::Sow | Job::ReturnSeed)
             && match f.phase {
                 CropPhase::Fallow => {
@@ -380,6 +415,7 @@ enum Part {
     Seed,
     Sack(usize),
     Gift,
+    Tax,
 }
 #[derive(Resource)]
 struct Colors {
@@ -452,7 +488,7 @@ fn setup(
     let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
     for part in (0..GRAIN_UNITS)
         .map(Part::Sack)
-        .chain([Part::Seed, Part::Gift])
+        .chain([Part::Seed, Part::Gift, Part::Tax])
     {
         commands.spawn((
             Name::new("Lind household grain"),
@@ -503,6 +539,13 @@ fn sync(
                 Seed::Sown => None,
             },
             Part::Gift => (f.gift_stock() > 0).then_some((SHELF + Vec2::X * 0.95, 0.14)),
+            Part::Tax => {
+                if let Some((p, y, scale)) = s.expansion.tax_pose() {
+                    *vis = Visibility::Inherited;
+                    *tr = at(p, y).with_scale(Vec3::splat(scale));
+                }
+                continue;
+            }
             Part::Sack(i) => match f.farm.grain[i] {
                 Grain::Ground => Some((ground_sack(i), 0.13)),
                 Grain::Carried => Some((held, 0.96)),
@@ -531,7 +574,7 @@ mod tests {
             let growth = cal.advance(0.1);
             let old = f.position;
             f.advance(0.1, growth, &cal);
-            assert!(f.valid(cal.year), "{f:?}");
+            assert!(f.valid(cal.year, &[]), "{f:?}");
             assert!(old.distance(f.position) < 0.107);
             for id in MEMBERS {
                 let p = f.pose(id).unwrap().position;
@@ -549,9 +592,9 @@ mod tests {
         );
         let mut forged = f.clone();
         forged.farm.grain[0] = Grain::Home(1);
-        assert!(!forged.valid(cal.year));
+        assert!(!forged.valid(cal.year, &[]));
         let mut forged = f.clone();
         forged.meals += 1;
-        assert!(!forged.valid(cal.year));
+        assert!(!forged.valid(cal.year, &[]));
     }
 }

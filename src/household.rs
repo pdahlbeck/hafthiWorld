@@ -19,6 +19,8 @@ pub struct Household {
     pub milk_used: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub game_used: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tax_used: u64,
     pub missed_rations: u64,
     pub hungry: bool,
     pub hearth: crate::hearth::Hearth,
@@ -39,6 +41,7 @@ impl Default for Household {
             eggs_used: 0,
             milk_used: 0,
             game_used: 0,
+            tax_used: 0,
             missed_rations: 0,
             hungry: false,
             hearth: crate::hearth::Hearth::default(),
