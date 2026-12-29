@@ -120,7 +120,13 @@ fn setup(
         *quality,
         &server,
     );
-    crate::remote_farm::spawn(&mut commands, &mut meshes, &mut materials, &server);
+    crate::remote_farm::spawn(
+        &mut commands,
+        &mut meshes,
+        &mut materials,
+        &server,
+        &mut images,
+    );
     spawn_pines(
         &mut commands,
         &mut meshes,

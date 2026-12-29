@@ -473,8 +473,9 @@ impl Expansion {
                 Phase::Collecting => "Collecting agreed grain",
                 Phase::Returning => "Walking home",
             };
+            let prefix = if v.raid_request { "Raid: " } else { "" };
             format!(
-                "{phase}: {}/{}\n{}\nVisits completed: {history}",
+                "{prefix}{phase}: {}/{}\n{}\nVisits completed: {history}",
                 if v.phase == Phase::Draft {
                     v.members.len()
                 } else {

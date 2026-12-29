@@ -85,6 +85,7 @@ pub fn spawn(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     server: &AssetServer,
+    images: &mut Assets<Image>,
 ) {
     let root = commands
         .spawn((
@@ -126,7 +127,7 @@ pub fn spawn(
             ChildOf(root),
         ));
         if p.y > 0.2 {
-            entity.insert(aftermath::Intact);
+            entity.insert(aftermath::Intact::Wall);
         }
     };
     part(Vec3::new(0., 0.12, 0.), Vec3::new(3.8, 0.35, 6.1), stone);
@@ -202,10 +203,10 @@ pub fn spawn(
             MeshMaterial3d(roof.clone()),
             Transform::from_scale(Vec3::new(1., 1., 1.15)),
             ChildOf(root),
-            aftermath::Intact,
+            aftermath::Intact::Roof,
         ));
     }
-    aftermath::spawn(commands, meshes, materials, root, &cube);
+    aftermath::spawn(commands, meshes, materials, images, root, &cube);
     let fence = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 1.,

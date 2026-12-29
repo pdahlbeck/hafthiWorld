@@ -222,6 +222,8 @@ impl Expansion {
             } else {
                 format!("{name}: {} ({:.0}s)", j.status(), j.elapsed)
             }
+        } else if self.raid_requested() {
+            "Food gifts suspended for the raid".into()
         } else if self.visit.is_some() {
             "Food gift available after the group visit".into()
         } else if self.completed_homes() < REQUIRED_HOMES {
