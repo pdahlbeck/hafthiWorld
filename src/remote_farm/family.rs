@@ -21,6 +21,16 @@ const WORK: Vec2 = Vec2::new(15.7, -215.45);
 const REST: Vec2 = Vec2::new(13.3, -214.1);
 const MEAL_SECONDS: f64 = 74.;
 const HANDLE: f64 = 2.4;
+// A presentation clock for the fictional aftermath, not a fire simulation.
+pub(crate) const AFTERMATH_SECONDS: f64 = 36.;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Aftermath {
+    pub date: crate::calendar::Date,
+    pub unavailable_grain: usize,
+    pub unavailable_gifts: usize,
+    pub elapsed: f64,
+}
 
 fn ground_sack(i: usize) -> Vec2 {
     WORK + Vec2::new(0.42 * (i as f32 - 1.5), 0.1)
@@ -57,6 +67,10 @@ pub struct Family {
     pub missed: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gifts: Vec<crate::expansion::journey::Gift>,
+    // The pre-loss farm and gift ledgers remain intact as history. They no
+    // longer represent available goods, and cannot produce new resources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aftermath: Option<Aftermath>,
 }
 
 pub fn name(id: u32) -> Option<&'static str> {
@@ -83,17 +97,49 @@ impl Family {
             meals: 0,
             missed: 0,
             gifts: Vec::new(),
+            aftermath: None,
         }
     }
 
-    pub fn gift_stock(&self) -> usize {
+    pub(crate) fn ruin(&mut self, date: crate::calendar::Date) -> bool {
+        if self.aftermath.is_some() {
+            return false;
+        }
+        self.aftermath = Some(Aftermath {
+            date,
+            unavailable_grain: self.raw_grain(),
+            unavailable_gifts: self.raw_gifts(),
+            elapsed: 0.,
+        });
+        true
+    }
+
+    fn raw_grain(&self) -> usize {
+        self.farm
+            .grain
+            .iter()
+            .filter(|g| matches!(g, Grain::Home(_) | Grain::Ground | Grain::Carried))
+            .count()
+    }
+    fn raw_gifts(&self) -> usize {
         self.gifts.iter().filter(|g| !g.eaten).count()
+    }
+    pub fn gift_stock(&self) -> usize {
+        if self.aftermath.is_some() {
+            0
+        } else {
+            self.raw_gifts()
+        }
     }
     pub fn gift_meals(&self) -> usize {
         self.gifts.iter().filter(|g| g.eaten).count()
     }
     pub fn pantry(&self) -> usize {
-        self.farm.count(Grain::Home(HOME))
+        if self.aftermath.is_some() {
+            0
+        } else {
+            self.farm.count(Grain::Home(HOME))
+        }
     }
 
     pub(crate) fn give_tax(&mut self) -> Option<crate::expansion::visit::TaxSource> {
@@ -122,11 +168,16 @@ impl Family {
     }
 
     pub fn carrying(&self, id: u32) -> bool {
-        id == GROWER && matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
+        self.aftermath.is_none()
+            && id == GROWER
+            && matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
     }
 
     pub fn field_motion(&self, id: u32) -> bool {
-        id == GROWER && !self.moving && matches!(self.job, Job::Sow | Job::Reap)
+        self.aftermath.is_none()
+            && id == GROWER
+            && !self.moving
+            && matches!(self.job, Job::Sow | Job::Reap)
     }
 
     fn target(&self) -> Vec2 {
@@ -153,6 +204,9 @@ impl Family {
 
     pub fn pose(&self, id: u32) -> Option<Pose> {
         if id == GROWER {
+            if self.aftermath.is_some() {
+                return None;
+            }
             return Some(Pose {
                 position: self.position,
                 yaw: self.yaw,
@@ -192,22 +246,52 @@ impl Family {
         let to = points[(leg + 1) % 3];
         let d = to - from;
         let moving = t < 3.;
+        let position = from.lerp(to, (t / 3.).min(1.));
+        let can_pace = self
+            .aftermath
+            .as_ref()
+            .is_none_or(|a| a.elapsed >= AFTERMATH_SECONDS);
+        let facing = if self.aftermath.is_some() && !(can_pace && moving) {
+            super::CENTER - position
+        } else {
+            d
+        };
         Some(Pose {
-            position: from.lerp(to, (t / 3.).min(1.)),
-            yaw: d.x.atan2(d.y),
+            position,
+            yaw: facing.x.atan2(facing.y),
             scale,
-            stride: if moving { (t * 6.).sin() * 0.32 } else { 0. },
-            activity: match (id, moving) {
-                (CHILD, true) => "Playing in the yard",
-                (CHILD, false) => "Resting between games",
-                (_, true) => "Walking around the family home",
-                _ => "Resting in the yard",
+            stride: if moving && can_pace {
+                (t * 6.).sin() * if self.aftermath.is_some() { 0.22 } else { 0.32 }
+            } else {
+                0.
+            },
+            activity: if self.aftermath.is_some() {
+                if id == CHILD {
+                    "Displaced; staying near the ruined home"
+                } else {
+                    "Mourning Torsten; home lost"
+                }
+            } else {
+                match (id, moving) {
+                    (CHILD, true) => "Playing in the yard",
+                    (CHILD, false) => "Resting between games",
+                    (_, true) => "Walking around the family home",
+                    _ => "Resting in the yard",
+                }
             },
         })
     }
 
     pub fn advance(&mut self, dt: f64, growth: f64, calendar: &Calendar) {
         if dt <= 0. || !dt.is_finite() {
+            return;
+        }
+        if let Some(after) = &mut self.aftermath {
+            let quiet_seconds = (after.elapsed + dt - AFTERMATH_SECONDS).clamp(0., dt);
+            after.elapsed = (after.elapsed + dt).min(AFTERMATH_SECONDS);
+            // After the smoke clears, the survivors can pace their old yard.
+            // No new work, food, restored house or dead resident is created.
+            self.yard_clock = (self.yard_clock + quiet_seconds * 0.4) % 24.;
             return;
         }
         self.yard_clock = (self.yard_clock + dt) % 24.;
@@ -311,6 +395,16 @@ impl Family {
         let p = self.position;
         self.established_year > 0
             && self.established_year <= year
+            && self.aftermath.as_ref().is_none_or(|a| {
+                a.date.year >= self.established_year
+                    && a.date.valid_through(crate::calendar::Date {
+                        year,
+                        second: (crate::calendar::YEAR_SECONDS - 1.) as u16,
+                    })
+                    && (0. ..=AFTERMATH_SECONDS).contains(&a.elapsed)
+                    && a.unavailable_grain == self.raw_grain()
+                    && a.unavailable_gifts == self.raw_gifts()
+            })
             && p.is_finite()
             && p.x >= 13.2
             && p.x <= 16.4
@@ -515,6 +609,11 @@ fn sync(
         let Some(f) = &s.remote_family else {
             continue;
         };
+        // Tax already delivered to a player remains a real surviving stock.
+        // All other goods at the ruined independent farm are inaccessible.
+        if f.aftermath.is_some() && !matches!(part, Part::Bed | Part::Tax) {
+            continue;
+        }
         let held = f.position + Vec2::new(f.yaw.sin(), f.yaw.cos()) * 0.34;
         let location = match *part {
             Part::Bed | Part::Shelf => {

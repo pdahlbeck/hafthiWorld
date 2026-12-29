@@ -679,6 +679,7 @@ mod tax_tests {
         let mut home = Household::for_id(3);
         let mut grain = [GrainLocation::Home(3)];
         let mut visits = [VisitRecord {
+            raid_date: None,
             members: vec![9, 12],
             date: crate::calendar::Calendar::default().date(),
             outbound_seconds: 200.,

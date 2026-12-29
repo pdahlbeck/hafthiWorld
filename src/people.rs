@@ -39,6 +39,7 @@ pub enum DeedKind {
     DeliveredFoodGift,
     VisitedLind,
     BroughtLindTax,
+    ReturnedFromLindRaid,
     BroughtOwnMilk,
 }
 impl DeedKind {
@@ -75,6 +76,7 @@ impl DeedKind {
             Self::BroughtGoatMilk => "Brought the first goat milk home",
             Self::DeliveredFoodGift => "Delivered a food gift to Lind farm",
             Self::VisitedLind => "Returned from a visit to Lind farm",
+            Self::ReturnedFromLindRaid => "Returned after the destruction of Lind farm",
             Self::BroughtLindTax => "Brought agreed tax grain home from Lind",
             Self::BroughtOwnMilk => "Brought the first milk from the family cow home",
         }

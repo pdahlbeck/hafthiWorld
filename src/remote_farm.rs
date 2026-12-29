@@ -1,5 +1,6 @@
 //! Independent inland site, separate from player farm slots and all save IDs.
 //! Geography, with a separate independent population and food ledger.
+pub(crate) mod aftermath;
 pub mod family;
 use crate::{landscape, world::noise};
 use bevy::prelude::*;
@@ -118,12 +119,15 @@ pub fn spawn(
     });
     let dim = materials.add(Color::srgb(0.14, 0.095, 0.055));
     let mut part = |p: Vec3, size: Vec3, material: Handle<StandardMaterial>| {
-        commands.spawn((
+        let mut entity = commands.spawn((
             Mesh3d(cube.clone()),
             MeshMaterial3d(material),
             Transform::from_translation(p).with_scale(size),
             ChildOf(root),
         ));
+        if p.y > 0.2 {
+            entity.insert(aftermath::Intact);
+        }
     };
     part(Vec3::new(0., 0.12, 0.), Vec3::new(3.8, 0.35, 6.1), stone);
     for x in [-1.77, 1.77] {
@@ -198,8 +202,10 @@ pub fn spawn(
             MeshMaterial3d(roof.clone()),
             Transform::from_scale(Vec3::new(1., 1., 1.15)),
             ChildOf(root),
+            aftermath::Intact,
         ));
     }
+    aftermath::spawn(commands, meshes, materials, root, &cube);
     let fence = materials.add(StandardMaterial {
         base_color: Color::WHITE,
         perceptual_roughness: 1.,

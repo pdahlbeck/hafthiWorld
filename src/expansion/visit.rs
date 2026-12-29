@@ -1,4 +1,4 @@
-//! Peaceful visits and consensual tax requests by named residents. Each person finishes their own work,
+//! Visits, consensual tax requests and a fictional persistent loss event. Each person finishes their own work,
 //! walks to the meeting point, visits Lind together, and walks home.
 use super::journey::{STEPS, trail};
 use super::{Expansion, blocks, door, member, walk_actor};
@@ -170,6 +170,10 @@ pub(crate) struct Visit {
     met_at: Option<f64>,
     #[serde(default, skip_serializing_if = "is_false")]
     tax_request: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    raid_request: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    raid_date: Option<crate::calendar::Date>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tax: Option<TaxDecision>,
 }
@@ -181,6 +185,8 @@ pub(crate) struct VisitRecord {
     pub roundtrip_seconds: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tax: Option<TaxDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raid_date: Option<crate::calendar::Date>,
 }
 impl Visit {
     fn begin_return(&mut self) {
@@ -214,15 +220,51 @@ impl Expansion {
             elapsed: 0.,
             met_at: None,
             tax_request: true,
+            raid_request: false,
+            raid_date: None,
+            tax: None,
+        });
+        true
+    }
+    pub(crate) fn raid_requested(&self) -> bool {
+        self.visit.as_ref().is_some_and(|v| v.raid_request)
+    }
+    pub(crate) fn can_request_raid(&self, remote: bool) -> bool {
+        self.visit_editable(remote)
+            && self.visit.is_none()
+            && self
+                .residents()
+                .filter(|&id| self.resident_adult_slot(id).is_some() && self.has_equipment(id))
+                .count()
+                >= MIN
+    }
+    pub(crate) fn request_raid(&mut self, remote: bool) -> bool {
+        if !self.can_request_raid(remote) {
+            return false;
+        }
+        self.visit = Some(Visit {
+            members: Vec::new(),
+            phase: Phase::Draft,
+            elapsed: 0.,
+            met_at: None,
+            tax_request: false,
+            raid_request: true,
+            raid_date: None,
             tax: None,
         });
         true
     }
     fn friendly(&self, family: &crate::remote_farm::family::Family) -> bool {
-        !family.gifts.is_empty() || self.visits.iter().any(|r| r.tax.is_none())
+        !family.gifts.is_empty()
+            || self
+                .visits
+                .iter()
+                .any(|r| r.tax.is_none() && r.raid_date.is_none())
     }
     pub(crate) fn relationship(&self, family: &crate::remote_farm::family::Family) -> &'static str {
-        if self.friendly(family) {
+        if family.aftermath.is_some() {
+            "Broken: home destroyed"
+        } else if self.friendly(family) {
             "Friendly"
         } else {
             "Unacquainted"
@@ -302,7 +344,10 @@ impl Expansion {
             .map_or_else(Vec::new, |v| v.members.iter().map(|t| t.id).collect())
     }
     pub(crate) fn toggle_visit_member(&mut self, id: u32, remote: bool) -> bool {
-        if !self.visit_editable(remote) || self.resident_adult_slot(id).is_none() {
+        if !self.visit_editable(remote)
+            || self.resident_adult_slot(id).is_none()
+            || (self.raid_requested() && !self.has_equipment(id))
+        {
             return false;
         }
         let v = self.visit.get_or_insert_with(|| Visit {
@@ -311,11 +356,13 @@ impl Expansion {
             elapsed: 0.,
             met_at: None,
             tax_request: false,
+            raid_request: false,
+            raid_date: None,
             tax: None,
         });
         if let Some(i) = v.members.iter().position(|t| t.id == id) {
             v.members.remove(i);
-            if v.members.is_empty() && !v.tax_request {
+            if v.members.is_empty() && !v.tax_request && !v.raid_request {
                 self.visit = None;
             }
             return true;
@@ -334,7 +381,20 @@ impl Expansion {
                 .is_some_and(|v| (MIN..=MAX).contains(&v.members.len()))
     }
     pub(crate) fn start_visit(&mut self, remote: bool) -> bool {
-        if !self.can_start_visit(remote) {
+        if !self.can_start_visit(remote) || self.raid_requested() {
+            return false;
+        }
+        self.visit.as_mut().unwrap().phase = Phase::Gathering;
+        true
+    }
+    pub(crate) fn confirm_raid(&mut self, remote: bool) -> bool {
+        if !self.raid_requested()
+            || !self.can_start_visit(remote)
+            || self
+                .visit_members()
+                .iter()
+                .any(|&id| !self.has_equipment(id))
+        {
             return false;
         }
         self.visit.as_mut().unwrap().phase = Phase::Gathering;
@@ -366,7 +426,9 @@ impl Expansion {
         let v = self.visit.as_ref()?;
         let t = v.members.iter().find(|t| t.id == id)?;
         Some(if v.phase == Phase::Draft {
-            if v.tax_request {
+            if v.raid_request {
+                "Selected for the raid".into()
+            } else if v.tax_request {
                 "Selected for a tax request".into()
             } else {
                 "Selected for a possible Lind visit".into()
@@ -374,7 +436,9 @@ impl Expansion {
         } else if !t.active() {
             "Visit queued: finish current work first".into()
         } else {
-            if v.tax_request {
+            if v.raid_request {
+                format!("Raid journey: {:.0}s away", t.away)
+            } else if v.tax_request {
                 format!(
                     "Tax visit: {:.0}s away{}",
                     t.away,
@@ -390,14 +454,17 @@ impl Expansion {
         })
     }
     pub(crate) fn visit_summary(&self, s: &Settlement) -> String {
-        let history = self.visits.len();
+        let history = self.visits.iter().filter(|r| r.raid_date.is_none()).count();
+        let raids = self.visits.len() - history;
         if let Some(v) = &self.visit {
             let phase = match v.phase {
                 Phase::Draft => "Selecting visitors",
                 Phase::Gathering => "Gathering at trail",
                 Phase::Outbound => "Walking to Lind",
                 Phase::Meeting => {
-                    if v.tax_request {
+                    if v.raid_request {
+                        "At Lind (raid)"
+                    } else if v.tax_request {
                         "Discussing tax"
                     } else {
                         "Visiting Lind"
@@ -420,6 +487,8 @@ impl Expansion {
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+        } else if raids > 0 {
+            format!("Visits completed: {history} | Raid completed")
         } else {
             format!("Group visits completed: {history}")
         }
@@ -449,7 +518,11 @@ impl Expansion {
             } else {
                 0.
             },
-            activity: t.status(),
+            activity: if self.raid_requested() && t.leg == Leg::Arrived {
+                "At Lind during the raid"
+            } else {
+                t.status()
+            },
         })
     }
     fn visit_free(&self, id: u32) -> bool {
@@ -589,7 +662,14 @@ impl Expansion {
                 v.met_at = Some(v.elapsed);
             }
             Phase::Meeting if v.elapsed - v.met_at.unwrap() >= MEETING => {
-                if v.tax_request {
+                if v.raid_request {
+                    // Resolve only the fictional consequence, once, at the end
+                    // of an actual group journey. No combat or fire mechanics.
+                    let date = s.calendar.date();
+                    let family = s.remote_family.as_mut().expect("Lind family");
+                    assert!(family.ruin(date));
+                    v.raid_date = Some(date);
+                } else if v.tax_request {
                     let family = s.remote_family.as_ref().expect("Lind family");
                     if !self.friendly(family) {
                         v.tax = Some(TaxDecision::RefusedRelations);
@@ -613,7 +693,15 @@ impl Expansion {
                 let members = v.members.iter().map(|t| t.id).collect::<Vec<_>>();
                 let date = s.calendar.date();
                 for &id in &members {
-                    s.people.record(id, date, DeedKind::VisitedLind);
+                    s.people.record(
+                        id,
+                        date,
+                        if v.raid_request {
+                            DeedKind::ReturnedFromLindRaid
+                        } else {
+                            DeedKind::VisitedLind
+                        },
+                    );
                 }
                 if let Some(TaxDecision::Paid(g)) = &v.tax {
                     s.people.record(g.carrier, date, DeedKind::BroughtLindTax);
@@ -624,6 +712,7 @@ impl Expansion {
                     outbound_seconds: v.met_at.unwrap(),
                     roundtrip_seconds: v.elapsed,
                     tax: v.tax,
+                    raid_date: v.raid_date,
                 });
                 return;
             }
@@ -638,9 +727,44 @@ impl Expansion {
                     self.resident_adult_slot(*id).is_some() && !ids[..i].contains(id)
                 })
         };
+        let current = s.calendar.date();
+        let raid_dates: Vec<_> = self
+            .visits
+            .iter()
+            .filter_map(|r| r.raid_date)
+            .chain(self.visit.as_ref().and_then(|v| v.raid_date))
+            .collect();
+        let aftermath = s.remote_family.as_ref().and_then(|f| f.aftermath.as_ref());
+        if raid_dates.len() > 1
+            || raid_dates.first().copied() != aftermath.map(|a| a.date)
+            || raid_dates.iter().any(|d| !d.valid_through(current))
+            || aftermath.is_some() && self.journey.is_some()
+        {
+            return false;
+        }
+        if let Some(a) = aftermath {
+            // The visual aftermath cannot be replayed by a malformed save.
+            // Dates have one-second resolution, so permit that rounding only.
+            let since = (current.year - a.date.year) as f64 * crate::calendar::YEAR_SECONDS
+                + f64::from(current.second)
+                - f64::from(a.date.second);
+            let expected = since.min(crate::remote_farm::family::AFTERMATH_SECONDS);
+            if (a.elapsed - expected).abs() > 1.01
+                || self.visits.iter().any(|r| r.raid_date.is_some())
+                    && a.elapsed != crate::remote_farm::family::AFTERMATH_SECONDS
+            {
+                return false;
+            }
+        }
         if self.visits.iter().enumerate().any(|(i, r)| {
             r.members.len() < MIN
                 || !roster_valid(&r.members)
+                || r.raid_date.is_some_and(|d| {
+                    d > r.date
+                        || i + 1 != self.visits.len()
+                        || r.tax.is_some()
+                        || r.members.iter().any(|&id| !self.has_equipment(id))
+                })
                 || !r.date.valid_through(s.calendar.date())
                 || i > 0 && self.visits[i - 1].date > r.date
                 || !r.outbound_seconds.is_finite()
@@ -662,7 +786,7 @@ impl Expansion {
         if self.residents().any(|id| {
             self.visits
                 .iter()
-                .filter(|r| r.members.contains(&id))
+                .filter(|r| r.raid_date.is_none() && r.members.contains(&id))
                 .map(|r| r.date)
                 .collect::<Vec<_>>()
                 != s.people
@@ -670,6 +794,22 @@ impl Expansion {
                     .into_iter()
                     .flat_map(|p| p.deeds.iter())
                     .filter(|d| d.kind == DeedKind::VisitedLind)
+                    .map(|d| d.date)
+                    .collect::<Vec<_>>()
+        }) {
+            return false;
+        }
+        if self.residents().any(|id| {
+            self.visits
+                .iter()
+                .filter(|r| r.raid_date.is_some() && r.members.contains(&id))
+                .map(|r| r.date)
+                .collect::<Vec<_>>()
+                != s.people
+                    .get(id)
+                    .into_iter()
+                    .flat_map(|p| p.deeds.iter())
+                    .filter(|d| d.kind == DeedKind::ReturnedFromLindRaid)
                     .map(|d| d.date)
                     .collect::<Vec<_>>()
         }) {
@@ -725,7 +865,10 @@ impl Expansion {
         if self.completed_homes() < HOMES
             || self.journey.is_some()
             || s.remote_family.is_none()
-            || (ids.is_empty() && !(v.tax_request && v.phase == Phase::Draft))
+            || (ids.is_empty() && !((v.tax_request || v.raid_request) && v.phase == Phase::Draft))
+            || (v.raid_request && (v.tax_request || ids.iter().any(|&id| !self.has_equipment(id))))
+            || (v.raid_date.is_some() != (v.raid_request && v.phase == Phase::Returning))
+            || aftermath.is_some() && v.raid_date.is_none()
             || !roster_valid(&ids)
             || (v.phase != Phase::Draft && ids.len() < MIN)
             || !v.elapsed.is_finite()
