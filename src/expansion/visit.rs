@@ -1,4 +1,4 @@
-//! Peaceful visits by named residents. Each person finishes their own work,
+//! Peaceful visits and consensual tax requests by named residents. Each person finishes their own work,
 //! walks to the meeting point, visits Lind together, and walks home.
 use super::journey::{STEPS, trail};
 use super::{Expansion, blocks, door, member, walk_actor};
@@ -17,6 +17,7 @@ enum Phase {
     Gathering,
     Outbound,
     Meeting,
+    Collecting,
     Returning,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +27,8 @@ enum Leg {
     Staged,
     TrailOut,
     Arrived,
+    TaxShelf,
+    TaxReturn,
     TrailBack,
     ToHome,
     Home,
@@ -67,6 +70,8 @@ impl Traveler {
             Leg::Staged => "Waiting for the others at the trail",
             Leg::TrailOut => "Walking together to Lind farm",
             Leg::Arrived => "Visiting Lind farm",
+            Leg::TaxShelf => "Walking to Lind's grain rack",
+            Leg::TaxReturn => "Returning to the visiting group",
             Leg::TrailBack => "Walking home from Lind farm",
             Leg::ToHome => "Returning to household after visiting",
             Leg::Home => "Home again; waiting for the others",
@@ -121,12 +126,52 @@ fn lane_point(lane: usize, step: u16) -> Vec2 {
     let z = trail(step).y + offset.y;
     Vec2::new(crate::remote_farm::trail_x(z) + offset.x, z)
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub(crate) struct TaxSource {
+    pub harvest: u64,
+    pub index: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct TaxGrain {
+    pub source: TaxSource,
+    pub carrier: u32,
+    pub home: u32,
+    pub eaten: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) enum TaxDecision {
+    RefusedRelations,
+    RefusedFood,
+    Paid(TaxGrain),
+}
+impl TaxDecision {
+    fn label(&self) -> &'static str {
+        match self {
+            Self::RefusedRelations => "Refused: no established friendship",
+            Self::RefusedFood => "Refused: Lind needs its grain",
+            Self::Paid(_) => "Agreed: one surplus grain sack",
+        }
+    }
+    fn grain(&self) -> Option<&TaxGrain> {
+        match self {
+            Self::Paid(g) => Some(g),
+            _ => None,
+        }
+    }
+}
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Visit {
     members: Vec<Traveler>,
     phase: Phase,
     elapsed: f64,
     met_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    tax_request: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tax: Option<TaxDecision>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct VisitRecord {
@@ -134,6 +179,17 @@ pub(crate) struct VisitRecord {
     pub date: crate::calendar::Date,
     pub outbound_seconds: f64,
     pub roundtrip_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tax: Option<TaxDecision>,
+}
+impl Visit {
+    fn begin_return(&mut self) {
+        self.phase = Phase::Returning;
+        for t in &mut self.members {
+            t.leg = Leg::TrailBack;
+            t.waypoint = STEPS - 1;
+        }
+    }
 }
 impl Expansion {
     pub(crate) fn visit_editable(&self, remote: bool) -> bool {
@@ -141,6 +197,104 @@ impl Expansion {
             && self.journey.is_none()
             && remote
             && self.visit.as_ref().is_none_or(|v| v.phase == Phase::Draft)
+    }
+    pub(crate) fn tax_requested(&self) -> bool {
+        self.visit.as_ref().is_some_and(|v| v.tax_request)
+    }
+    pub(crate) fn can_request_tax(&self, remote: bool) -> bool {
+        self.visit_editable(remote) && self.visit.is_none() && self.tax_stock() == 0
+    }
+    pub(crate) fn request_tax(&mut self, remote: bool) -> bool {
+        if !self.can_request_tax(remote) {
+            return false;
+        }
+        self.visit = Some(Visit {
+            members: Vec::new(),
+            phase: Phase::Draft,
+            elapsed: 0.,
+            met_at: None,
+            tax_request: true,
+            tax: None,
+        });
+        true
+    }
+    fn friendly(&self, family: &crate::remote_farm::family::Family) -> bool {
+        !family.gifts.is_empty() || self.visits.iter().any(|r| r.tax.is_none())
+    }
+    pub(crate) fn relationship(&self, family: &crate::remote_farm::family::Family) -> &'static str {
+        if self.friendly(family) {
+            "Friendly"
+        } else {
+            "Unacquainted"
+        }
+    }
+    pub(crate) fn tax_sources(&self) -> Vec<TaxSource> {
+        self.visits
+            .iter()
+            .filter_map(|r| r.tax.as_ref()?.grain())
+            .chain(self.visit.as_ref().and_then(|v| v.tax.as_ref()?.grain()))
+            .map(|g| g.source)
+            .collect()
+    }
+    pub(crate) fn tax_food(&self, home: u32) -> usize {
+        self.visits
+            .iter()
+            .filter_map(|r| r.tax.as_ref()?.grain())
+            .filter(|g| !g.eaten && g.home == home)
+            .count()
+    }
+    fn tax_stock(&self) -> usize {
+        self.visits
+            .iter()
+            .filter_map(|r| r.tax.as_ref()?.grain())
+            .filter(|g| !g.eaten)
+            .count()
+    }
+    pub(crate) fn tax_carrying(&self, id: u32) -> bool {
+        self.visit
+            .as_ref()
+            .and_then(|v| v.tax.as_ref()?.grain())
+            .is_some_and(|g| g.carrier == id)
+    }
+    pub(crate) fn tax_pose(&self) -> Option<(Vec2, f32, f32)> {
+        if let Some(g) = self.visit.as_ref().and_then(|v| v.tax.as_ref()?.grain()) {
+            let p = self.visit_pose(g.carrier)?;
+            return Some((
+                p.position + Vec2::new(p.yaw.sin(), p.yaw.cos()) * 0.34 * p.scale,
+                0.96 * p.scale,
+                0.72 * p.scale,
+            ));
+        }
+        let g = self
+            .visits
+            .iter()
+            .filter_map(|r| r.tax.as_ref()?.grain())
+            .find(|g| !g.eaten)?;
+        let p = door(super::slot_for(g.home)?) + Vec2::new(-0.74, 0.78);
+        Some((p, 0.19, 0.72))
+    }
+    pub(crate) fn tax_summary(&self) -> String {
+        let paid = self
+            .visits
+            .iter()
+            .filter(|r| r.tax.as_ref().and_then(TaxDecision::grain).is_some())
+            .count();
+        let refused = self
+            .visits
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.tax,
+                    Some(TaxDecision::RefusedRelations | TaxDecision::RefusedFood)
+                )
+            })
+            .count();
+        let active = self.visit.as_ref().and_then(|v| v.tax.as_ref());
+        let last = active.or_else(|| self.visits.iter().rev().find_map(|r| r.tax.as_ref()));
+        format!(
+            "Tax: {paid} paid / {refused} refused\n{}",
+            last.map_or("No tax decision yet", TaxDecision::label)
+        )
     }
     pub(crate) fn visit_members(&self) -> Vec<u32> {
         self.visit
@@ -156,10 +310,12 @@ impl Expansion {
             phase: Phase::Draft,
             elapsed: 0.,
             met_at: None,
+            tax_request: false,
+            tax: None,
         });
         if let Some(i) = v.members.iter().position(|t| t.id == id) {
             v.members.remove(i);
-            if v.members.is_empty() {
+            if v.members.is_empty() && !v.tax_request {
                 self.visit = None;
             }
             return true;
@@ -210,11 +366,27 @@ impl Expansion {
         let v = self.visit.as_ref()?;
         let t = v.members.iter().find(|t| t.id == id)?;
         Some(if v.phase == Phase::Draft {
-            "Selected for a possible Lind visit".into()
+            if v.tax_request {
+                "Selected for a tax request".into()
+            } else {
+                "Selected for a possible Lind visit".into()
+            }
         } else if !t.active() {
             "Visit queued: finish current work first".into()
         } else {
-            format!("Lind visit: {:.0}s away", t.away)
+            if v.tax_request {
+                format!(
+                    "Tax visit: {:.0}s away{}",
+                    t.away,
+                    if self.tax_carrying(id) {
+                        " | Carrying tax grain"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!("Lind visit: {:.0}s away", t.away)
+            }
         })
     }
     pub(crate) fn visit_summary(&self, s: &Settlement) -> String {
@@ -224,12 +396,23 @@ impl Expansion {
                 Phase::Draft => "Selecting visitors",
                 Phase::Gathering => "Gathering at trail",
                 Phase::Outbound => "Walking to Lind",
-                Phase::Meeting => "Visiting Lind",
+                Phase::Meeting => {
+                    if v.tax_request {
+                        "Discussing tax"
+                    } else {
+                        "Visiting Lind"
+                    }
+                }
+                Phase::Collecting => "Collecting agreed grain",
                 Phase::Returning => "Walking home",
             };
             format!(
                 "{phase}: {}/{}\n{}\nVisits completed: {history}",
-                v.members.iter().filter(|t| t.active()).count(),
+                if v.phase == Phase::Draft {
+                    v.members.len()
+                } else {
+                    v.members.iter().filter(|t| t.active()).count()
+                },
                 v.members.len(),
                 v.members
                     .iter()
@@ -250,7 +433,12 @@ impl Expansion {
             .find(|t| t.id == id && t.active())?;
         let moving = matches!(
             t.leg,
-            Leg::ToSeam | Leg::TrailOut | Leg::TrailBack | Leg::ToHome
+            Leg::ToSeam
+                | Leg::TrailOut
+                | Leg::TaxShelf
+                | Leg::TaxReturn
+                | Leg::TrailBack
+                | Leg::ToHome
         );
         Some(Pose {
             position: t.position,
@@ -331,6 +519,39 @@ impl Expansion {
             }
             t.away += dt;
             match t.leg {
+                Leg::TaxShelf | Leg::TaxReturn => {
+                    let target = if t.leg == Leg::TaxShelf {
+                        crate::remote_farm::family::SHELF_ACCESS
+                    } else {
+                        lane_point(i, STEPS)
+                    };
+                    let d = target - t.position;
+                    let step = super::SPEED * dt as f32;
+                    if d.length_squared() > 0.000001 {
+                        t.facing = d.x.atan2(d.y);
+                    }
+                    if d.length() <= step {
+                        t.position = target;
+                        if t.leg == Leg::TaxShelf {
+                            let family = s.remote_family.as_mut().expect("Lind family");
+                            v.tax = Some(if let Some(source) = family.give_tax() {
+                                TaxDecision::Paid(TaxGrain {
+                                    source,
+                                    carrier: t.id,
+                                    home: super::id_for(member(t.id).unwrap().0),
+                                    eaten: false,
+                                })
+                            } else {
+                                TaxDecision::RefusedFood
+                            });
+                            t.leg = Leg::TaxReturn;
+                        } else {
+                            t.leg = Leg::Arrived;
+                        }
+                    } else {
+                        t.position += d.normalize_or_zero() * step;
+                    }
+                }
                 Leg::ToSeam => {
                     if t.walk(lane_point(i, 0), dt, self) {
                         t.leg = Leg::Staged;
@@ -368,11 +589,25 @@ impl Expansion {
                 v.met_at = Some(v.elapsed);
             }
             Phase::Meeting if v.elapsed - v.met_at.unwrap() >= MEETING => {
-                v.phase = Phase::Returning;
-                for t in &mut v.members {
-                    t.leg = Leg::TrailBack;
-                    t.waypoint = STEPS - 1;
+                if v.tax_request {
+                    let family = s.remote_family.as_ref().expect("Lind family");
+                    if !self.friendly(family) {
+                        v.tax = Some(TaxDecision::RefusedRelations);
+                    } else if family.pantry() < 2 {
+                        v.tax = Some(TaxDecision::RefusedFood);
+                    } else {
+                        // One named visitor physically walks to the rack.
+                        // Recheck surplus at pickup; the family keeps seed and food.
+                        v.phase = Phase::Collecting;
+                        v.members[0].leg = Leg::TaxShelf;
+                    }
                 }
+                if v.phase != Phase::Collecting {
+                    v.begin_return();
+                }
+            }
+            Phase::Collecting if v.members.iter().all(|t| t.leg == Leg::Arrived) => {
+                v.begin_return();
             }
             Phase::Returning if v.members.iter().all(|t| t.leg == Leg::Home) => {
                 let members = v.members.iter().map(|t| t.id).collect::<Vec<_>>();
@@ -380,11 +615,15 @@ impl Expansion {
                 for &id in &members {
                     s.people.record(id, date, DeedKind::VisitedLind);
                 }
+                if let Some(TaxDecision::Paid(g)) = &v.tax {
+                    s.people.record(g.carrier, date, DeedKind::BroughtLindTax);
+                }
                 self.visits.push(VisitRecord {
                     members,
                     date,
                     outbound_seconds: v.met_at.unwrap(),
                     roundtrip_seconds: v.elapsed,
+                    tax: v.tax,
                 });
                 return;
             }
@@ -406,6 +645,14 @@ impl Expansion {
                 || i > 0 && self.visits[i - 1].date > r.date
                 || !r.outbound_seconds.is_finite()
                 || r.outbound_seconds < 135. / f64::from(super::SPEED)
+                || r.tax
+                    .as_ref()
+                    .and_then(TaxDecision::grain)
+                    .is_some_and(|g| {
+                        r.members.first() != Some(&g.carrier)
+                            || member(g.carrier)
+                                .is_none_or(|(slot, _)| super::id_for(slot) != g.home)
+                    })
                 || !r.roundtrip_seconds.is_finite()
                 || r.roundtrip_seconds
                     < r.outbound_seconds + MEETING + 135. / f64::from(super::SPEED)
@@ -428,6 +675,49 @@ impl Expansion {
         }) {
             return false;
         }
+        if self.tax_stock() > 1
+            || self.residents().any(|id| {
+                self.visits
+                    .iter()
+                    .filter(|r| {
+                        r.tax
+                            .as_ref()
+                            .and_then(TaxDecision::grain)
+                            .is_some_and(|g| g.carrier == id)
+                    })
+                    .map(|r| r.date)
+                    .collect::<Vec<_>>()
+                    != s.people
+                        .get(id)
+                        .into_iter()
+                        .flat_map(|p| p.deeds.iter())
+                        .filter(|d| d.kind == DeedKind::BroughtLindTax)
+                        .map(|d| d.date)
+                        .collect::<Vec<_>>()
+            })
+        {
+            return false;
+        }
+        if (s.remote_family.is_none() && !self.tax_sources().is_empty())
+            || s.household.tax_used != 0
+            || s.homestead.household.tax_used != 0
+            || self
+                .families
+                .iter()
+                .filter_map(|f| f.supplies.as_ref())
+                .any(|p| {
+                    let home = &p.household;
+                    home.tax_used
+                        != self
+                            .visits
+                            .iter()
+                            .filter_map(|r| r.tax.as_ref()?.grain())
+                            .filter(|g| g.home == home.id && g.eaten)
+                            .count() as u64
+                })
+        {
+            return false;
+        }
         let Some(v) = &self.visit else {
             return true;
         };
@@ -435,13 +725,29 @@ impl Expansion {
         if self.completed_homes() < HOMES
             || self.journey.is_some()
             || s.remote_family.is_none()
-            || ids.is_empty()
+            || (ids.is_empty() && !(v.tax_request && v.phase == Phase::Draft))
             || !roster_valid(&ids)
             || (v.phase != Phase::Draft && ids.len() < MIN)
             || !v.elapsed.is_finite()
             || v.elapsed < 0.
             || (v.phase == Phase::Draft && v.elapsed != 0.)
-            || v.met_at.is_some() != matches!(v.phase, Phase::Meeting | Phase::Returning)
+            || v.met_at.is_some()
+                != matches!(
+                    v.phase,
+                    Phase::Meeting | Phase::Collecting | Phase::Returning
+                )
+            || (!v.tax_request && (v.tax.is_some() || v.phase == Phase::Collecting))
+            || (v.tax_request && self.tax_stock() != 0)
+            || (v.tax_request && v.phase == Phase::Returning && v.tax.is_none())
+            || (v.tax.is_some() && !matches!(v.phase, Phase::Collecting | Phase::Returning))
+            || v.tax
+                .as_ref()
+                .and_then(TaxDecision::grain)
+                .is_some_and(|g| {
+                    g.eaten
+                        || ids.first() != Some(&g.carrier)
+                        || member(g.carrier).is_none_or(|(slot, _)| super::id_for(slot) != g.home)
+                })
             || v.met_at.is_some_and(|t| {
                 !t.is_finite() || t < 135. / f64::from(super::SPEED) || t > v.elapsed
             })
@@ -454,12 +760,27 @@ impl Expansion {
                 Phase::Gathering => matches!(t.leg, Leg::Waiting | Leg::ToSeam | Leg::Staged),
                 Phase::Outbound => matches!(t.leg, Leg::TrailOut | Leg::Arrived),
                 Phase::Meeting => t.leg == Leg::Arrived,
+                Phase::Collecting => {
+                    if i == 0 {
+                        matches!(t.leg, Leg::TaxShelf | Leg::TaxReturn)
+                            && (t.leg == Leg::TaxReturn) == v.tax.is_some()
+                    } else {
+                        t.leg == Leg::Arrived
+                    }
+                }
                 Phase::Returning => matches!(t.leg, Leg::TrailBack | Leg::ToHome | Leg::Home),
             };
             let on_leg = match t.leg {
                 Leg::Waiting => t.position == t.home && t.away == 0.,
                 Leg::Staged => t.position.distance(lane_point(i, 0)) < 0.015,
                 Leg::Arrived => t.position.distance(lane_point(i, STEPS)) < 0.015,
+                Leg::TaxShelf | Leg::TaxReturn => {
+                    crate::landscape::distance_to_segment(
+                        t.position,
+                        lane_point(i, STEPS),
+                        crate::remote_farm::family::SHELF_ACCESS,
+                    ) < 0.015
+                }
                 Leg::TrailOut if t.waypoint > 0 && t.waypoint <= STEPS => {
                     crate::landscape::distance_to_segment(
                         t.position,
@@ -495,6 +816,8 @@ impl Expansion {
                         | Leg::Waiting
                         | Leg::Staged
                         | Leg::Arrived
+                        | Leg::TaxShelf
+                        | Leg::TaxReturn
                         | Leg::Home
                 ) || t.route.is_none())
                 && (!t.active()

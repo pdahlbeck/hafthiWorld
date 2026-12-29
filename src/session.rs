@@ -111,7 +111,7 @@ impl Snapshot {
             || !s.expansion.valid_water()
             || s.remote_family
                 .as_ref()
-                .is_some_and(|f| !f.valid(s.calendar.year))
+                .is_some_and(|f| !f.valid(s.calendar.year, &s.expansion.tax_sources()))
             || !s.expansion.valid_journey(s)
             || !s.expansion.valid_visit(s)
             || !s.expansion.valid_herds(s)
@@ -3131,6 +3131,364 @@ mod tests {
     }
 
     #[test]
+    fn actual_lind_tax_requests_can_refuse_or_return_one_real_grain_sack() {
+        use crate::{
+            expansion::visit::TaxDecision,
+            inspection::{Inspection, Subject, activate_household_link as click},
+            people::DeedKind,
+        };
+        let old = std::env::var("TAX_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let a = before.expansion.member_ids(0)[0];
+        let b = before.expansion.member_ids(1)[0];
+        let child = before.expansion.member_ids(0)[2];
+        let select = |game: &mut App, tax: bool| {
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .household_routine = false;
+            game.world_mut().resource_mut::<Inspection>().subject =
+                Some(Subject::RemoteFarm(crate::remote_farm::ID));
+            assert!(click(
+                game,
+                if tax {
+                    Subject::RequestTax
+                } else {
+                    Subject::VisitMembers(0)
+                }
+            ));
+            assert!(!click(game, Subject::StartVisit));
+            assert!(!click(game, Subject::ToggleVisit(child, 0)));
+            assert!(click(game, Subject::ToggleVisit(a, 0)));
+            assert!(click(game, Subject::ToggleVisit(b, 0)));
+            let draft = bytes(game);
+            assert!(click(game, Subject::StartVisit));
+            let queued = bytes(game);
+            (draft, queued)
+        };
+        let finish = |game: &mut App| {
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..10000 {
+                game.update();
+                if game
+                    .world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .visit
+                    .is_none()
+                {
+                    break;
+                }
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+            assert!(
+                game.world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .visit
+                    .is_none()
+            );
+            bytes(game)
+        };
+        // In a fresh village with no established relations, a real request
+        // is refused only at the meeting, then the named group walks home.
+        let mut friendly_old = old.clone();
+        let initial_friendly = before
+            .remote_family
+            .as_ref()
+            .is_some_and(|f| before.expansion.relationship(f) == "Friendly");
+        if !initial_friendly {
+            select(&mut game, true);
+            let refused = finish(&mut game);
+            let r = Snapshot::decode(&refused).unwrap().settlement;
+            assert!(matches!(
+                r.expansion.visits.last().unwrap().tax,
+                Some(TaxDecision::RefusedRelations)
+            ));
+            assert!(r.expansion.tax_sources().is_empty());
+            select(&mut game, false);
+            friendly_old = finish(&mut game);
+        }
+        let friendly = Snapshot::decode(&friendly_old).unwrap().settlement;
+        assert_eq!(
+            friendly
+                .expansion
+                .relationship(friendly.remote_family.as_ref().unwrap()),
+            "Friendly"
+        );
+        let previous_count = friendly.expansion.visits.len();
+        let mut refusal = None;
+        let mut accepted = None;
+        // Real arrival times, not fabricated pantry fixtures: try several
+        // departure times in the independent crop/ration cycle.
+        for delay in (0..=300).step_by(25) {
+            Snapshot::decode(&friendly_old)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .household_routine = false;
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..delay * 10 {
+                game.update();
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+            let start = bytes(&mut game);
+            let (draft, queued) = select(&mut game, true);
+            assert_eq!(
+                Snapshot::decode(&queued)
+                    .unwrap()
+                    .settlement
+                    .expansion
+                    .tax_sources()
+                    .len(),
+                friendly.expansion.tax_sources().len()
+            );
+            game.world_mut().resource_mut::<Session>().paused = false;
+            let mut pickup = None;
+            let mut middle = None;
+            let mut last_pantry = 0;
+            for tick in 0..10000 {
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                if s.expansion.visit.is_none() {
+                    break;
+                }
+                assert!(s.expansion.tax_food(3) == 0);
+                if tick % 20 == 0 {
+                    assert!(s.expansion.valid_visit(s));
+                    assert!(
+                        s.remote_family
+                            .as_ref()
+                            .unwrap()
+                            .valid(s.calendar.year, &s.expansion.tax_sources())
+                    );
+                }
+                if s.expansion.tax_carrying(a) && pickup.is_none() {
+                    let p = crate::settlers::pose(s, a).unwrap();
+                    assert!(
+                        p.position
+                            .distance(crate::remote_farm::family::SHELF_ACCESS)
+                            < 0.02
+                    );
+                    assert!(s.remote_family.as_ref().unwrap().pantry() >= 1);
+                    assert!(last_pantry >= 2);
+                    assert!(crate::expansion::is_carrying(&s.expansion, a));
+                    pickup = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                if s.expansion.tax_carrying(a)
+                    && middle.is_none()
+                    && crate::settlers::pose(s, a).unwrap().position.y > -150.
+                {
+                    middle = Some(bytes(&mut game));
+                }
+                last_pantry = game
+                    .world()
+                    .resource::<Settlement>()
+                    .remote_family
+                    .as_ref()
+                    .unwrap()
+                    .pantry();
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+            let final_save = bytes(&mut game);
+            let r = Snapshot::decode(&final_save).unwrap();
+            assert!(r.settlement.expansion.visit.is_none());
+            assert_eq!(r.settlement.expansion.visits.len(), previous_count + 1);
+            let record = r.settlement.expansion.visits.last().unwrap();
+            assert_eq!(record.members, vec![a, b]);
+            assert!(record.outbound_seconds > 150. && record.roundtrip_seconds > 330.);
+            match &record.tax {
+                Some(TaxDecision::Paid(g)) if accepted.is_none() => {
+                    assert_eq!(g.carrier, a);
+                    assert_eq!(g.home, 3);
+                    assert!(!g.eaten);
+                    assert_eq!(r.settlement.expansion.tax_food(3), 1);
+                    assert_eq!(
+                        r.settlement.expansion.tax_sources().len(),
+                        friendly.expansion.tax_sources().len() + 1
+                    );
+                    assert_eq!(
+                        r.settlement
+                            .people
+                            .get(a)
+                            .unwrap()
+                            .deeds
+                            .iter()
+                            .filter(|d| d.kind == DeedKind::BroughtLindTax)
+                            .count(),
+                        1
+                    );
+                    let pickup = pickup.expect("same physical grain picked up at rack");
+                    let middle = middle.expect("carrier on return trail");
+                    println!(
+                        "Agreed departure delay {delay}s, delivery {} s, source {:?}",
+                        r.seconds, g.source
+                    );
+                    accepted = Some((start, draft, queued, pickup, middle, final_save));
+                }
+                Some(TaxDecision::RefusedFood) if refusal.is_none() => {
+                    assert!(pickup.is_none());
+                    assert_eq!(
+                        r.settlement.expansion.tax_sources(),
+                        friendly.expansion.tax_sources()
+                    );
+                    assert_eq!(r.settlement.expansion.tax_food(3), 0);
+                    println!("Refused departure delay {delay}s, return {} s", r.seconds);
+                    refusal = Some((start, final_save));
+                }
+                _ => {}
+            }
+            if refusal.is_some() && accepted.is_some() {
+                break;
+            }
+        }
+        let (start, draft, queued, pickup, middle, delivered) =
+            accepted.expect("actual agreed tax when Lind has surplus");
+        let (refused_start, refused) = refusal.expect("actual refusal when no surplus");
+        for saved in [&draft, &queued, &pickup, &middle, &delivered, &refused] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        let mut corrupt =
+            serde_json::to_value(Snapshot::decode(&middle).unwrap().settlement).unwrap();
+        let source = &mut corrupt["expansion"]["visit"]["tax"]["Paid"]["source"];
+        source["harvest"] = serde_json::json!(999999);
+        let bad: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(
+            !bad.remote_family
+                .as_ref()
+                .unwrap()
+                .valid(bad.calendar.year, &bad.expansion.tax_sources())
+        );
+        Snapshot::decode(&delivered)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2000 {
+            game.update();
+            if game.world().resource::<Settlement>().expansion.tax_food(3) == 0 {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let eaten = bytes(&mut game);
+        let end = Snapshot::decode(&eaten).unwrap();
+        assert!(
+            matches!(end.settlement.expansion.visits.last().unwrap().tax, Some(TaxDecision::Paid(ref g)) if g.eaten)
+        );
+        assert_eq!(end.settlement.expansion.tax_food(3), 0);
+        assert_eq!(
+            crate::expansion::stores(&end.settlement.expansion, 3)
+                .unwrap()
+                .tax_used,
+            1
+        );
+        let mut bad = serde_json::to_value(&end.settlement).unwrap();
+        let idx = bad["expansion"]["visits"].as_array().unwrap().len() - 1;
+        bad["expansion"]["visits"][idx]["tax"]["Paid"]["eaten"] = serde_json::json!(false);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        // A later actual harvest can retire the spent source slot while the
+        // physical export history remains. No resurrection or double meals.
+        let source = end
+            .settlement
+            .expansion
+            .tax_sources()
+            .last()
+            .copied()
+            .unwrap();
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..8000 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .remote_family
+                .as_ref()
+                .unwrap()
+                .farm
+                .harvests
+                > source.harvest
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let renewed = bytes(&mut game);
+        let next = Snapshot::decode(&renewed).unwrap();
+        assert!(
+            next.settlement
+                .remote_family
+                .as_ref()
+                .unwrap()
+                .farm
+                .harvests
+                > source.harvest
+        );
+        assert!(next.settlement.expansion.tax_sources().contains(&source));
+        let paid_before = Snapshot::decode(&start).unwrap().settlement;
+        for (i, l) in paid_before.logs.iter().enumerate() {
+            if matches!(
+                l,
+                crate::simulation::LogLocation::CowTrade(_)
+                    | crate::simulation::LogLocation::PigTrade(_)
+                    | crate::simulation::LogLocation::GoatTrade(_)
+                    | crate::simulation::LogLocation::GooseTrade(_)
+                    | crate::simulation::LogLocation::SheepTrade(_)
+                    | crate::simulation::LogLocation::PoultryTrade(_)
+            ) {
+                assert_eq!(end.settlement.logs[i], *l);
+            }
+        }
+        if let Ok(path) = std::env::var("TAX_ACTIVE_OLD") {
+            let original = std::fs::read(path).unwrap();
+            Snapshot::decode(&original)
+                .unwrap()
+                .restore(game.world_mut());
+            assert_eq!(bytes(&mut game), original);
+            let restored = Snapshot::decode(&original).unwrap().settlement;
+            assert!(restored.expansion.visit.is_some());
+            assert!(!restored.expansion.tax_requested());
+            let returned = finish(&mut game);
+            let r = Snapshot::decode(&returned).unwrap().settlement;
+            assert_eq!(
+                r.expansion.visits.len(),
+                restored.expansion.visits.len() + 1
+            );
+            assert!(r.expansion.visits.last().unwrap().tax.is_none());
+            assert!(r.expansion.tax_sources().is_empty());
+        }
+        if let Ok(folder) = std::env::var("TAX_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("start", start),
+                ("draft", draft),
+                ("queued", queued),
+                ("pickup", pickup),
+                ("middle", middle),
+                ("delivered", delivered),
+                ("eaten", eaten),
+                ("renewed", renewed),
+                ("refused-start", refused_start),
+                ("refused", refused),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn old_village_acquires_two_paid_goose_flocks_with_independent_motion() {
         use crate::{
             dairy::Milk, inspection::activate_resident_chore, people::DeedKind,
@@ -4453,7 +4811,10 @@ mod tests {
             game.update();
             let s = game.world().resource::<Settlement>();
             let f = s.remote_family.as_ref().unwrap();
-            assert!(f.valid(s.calendar.year), "{f:?}");
+            assert!(
+                f.valid(s.calendar.year, &s.expansion.tax_sources()),
+                "{f:?}"
+            );
             assert!(MEMBERS.iter().all(
                 |id| s.people.get(*id).is_none() && !s.additional_residents().any(|p| p == *id)
             ));

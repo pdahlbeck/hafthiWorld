@@ -467,6 +467,7 @@ impl Expansion {
                         + self.hunt_food(id_for(*slot))
                         + self.egg_food(id_for(*slot))
                         + self.milk_food(id_for(*slot))
+                        + self.tax_food(id_for(*slot))
                         == 0
                     && f.field
                         .as_ref()
@@ -485,6 +486,7 @@ impl Expansion {
                     + self.hunt_food(id_for(slot))
                     + self.egg_food(id_for(slot))
                     + self.milk_food(id_for(slot))
+                    + self.tax_food(id_for(slot))
             })
             .collect();
         let mut left = None;

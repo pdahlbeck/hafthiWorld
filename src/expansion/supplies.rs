@@ -460,6 +460,7 @@ impl Supplies {
                 .saturating_add(home.game_used)
                 .saturating_add(home.eggs_used)
                 .saturating_add(home.milk_used)
+                .saturating_add(home.tax_used)
                 <= home.food_used
             && (0.0..=crate::household::RATION_SECONDS).contains(&home.next_use())
             && (0.0..=crate::hearth::FUEL_SECONDS).contains(&home.hearth.next_use())
@@ -501,6 +502,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.expansion.hunters,
                     poultry,
                     &mut dairy,
+                    &mut s.expansion.visits,
                 );
                 field.farm.grain.copy_from_slice(&both[..GRAIN_UNITS]);
                 s.farm.grain.copy_from_slice(&both[GRAIN_UNITS..]);
@@ -514,6 +516,7 @@ pub(crate) fn advance_needs(s: &mut Settlement, dt: f64, winter: f64) {
                     &mut s.expansion.hunters,
                     poultry,
                     &mut dairy,
+                    &mut s.expansion.visits,
                 );
             }
             home.hearth.advance(winter, home.id, &mut s.logs);
@@ -608,7 +611,7 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
         _ => true,
     }) && s.farm.grain.iter().all(|g| match *g {
         GrainLocation::Home(id) | GrainLocation::Consumed(id) => owned(id),
-        GrainLocation::Brewing(_) | GrainLocation::Brewed(_) => false,
+        GrainLocation::Brewing(_) | GrainLocation::Brewed(_) | GrainLocation::Taxed => false,
         _ => true,
     }) && s.fishery.fish.iter().all(|f| match *f {
         FishLocation::Home(id) | FishLocation::Eaten(id) => owned(id),
@@ -618,6 +621,7 @@ pub(crate) fn valid_supplies(s: &Settlement) -> bool {
 
 pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
     expansion.gift_carrying(id)
+        || expansion.tax_carrying(id)
         || expansion.herd_holds_bucket(id)
         || expansion.herd_carries_log(id)
         || expansion.water_holds_bucket(id)

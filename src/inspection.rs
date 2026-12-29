@@ -528,6 +528,7 @@ pub enum Subject {
     VisitMembers(usize),
     ToggleVisit(u32, usize),
     StartVisit,
+    RequestTax,
     CancelVisit,
     Well,
 }
@@ -572,6 +573,7 @@ impl Inspection {
                 | Subject::VisitMembers(_)
                 | Subject::ToggleVisit(..)
                 | Subject::StartVisit
+                | Subject::RequestTax
                 | Subject::CancelVisit
                 | Subject::Well,
             ) => None,
@@ -582,7 +584,7 @@ impl Inspection {
             Some(Subject::Resident(_)) => RESIDENT_PANEL_HEIGHT,
             Some(Subject::Home | Subject::NewHome) => HOUSEHOLD_PANEL_HEIGHT,
             Some(Subject::Expansion(_)) => EXPANSION_PANEL_HEIGHT,
-            Some(Subject::RemoteFarm(_) | Subject::VisitMembers(_)) => 435.,
+            Some(Subject::RemoteFarm(_) | Subject::VisitMembers(_)) => 510.,
             _ => PANEL_HEIGHT,
         }
     }
@@ -738,13 +740,20 @@ fn input(
                 state.claimed_click = true;
                 continue;
             }
+            Some(Subject::RequestTax) if matches!(state.subject, Some(Subject::RemoteFarm(_))) => {
+                if settlement.expansion.request_tax(remote) {
+                    state.subject = Some(Subject::VisitMembers(0));
+                }
+                state.claimed_click = true;
+                continue;
+            }
             Some(Subject::CancelVisit) => {
                 settlement.expansion.cancel_visit();
                 state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
                 state.claimed_click = true;
                 continue;
             }
-            Some(Subject::ToggleVisit(..) | Subject::StartVisit) => continue,
+            Some(Subject::ToggleVisit(..) | Subject::StartVisit | Subject::RequestTax) => continue,
             _ => {}
         }
         if let Some(Subject::Resident(id)) = subject
@@ -1221,7 +1230,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             );
             if let Some(f) = &s.remote_family {
                 format!(
-                    "{header}\nTorsten, Sigrid and Yrsa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}\n{}",
+                    "{header}\nTorsten, Sigrid and Yrsa\nRelations: {}\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}\n{}\n{}",
+                    s.expansion.relationship(f),
                     f.farm.phase.label(),
                     f.farm.harvests,
                     f.pantry(),
@@ -1230,7 +1240,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     f.meals,
                     f.missed,
                     s.expansion.journey_summary(s),
-                    s.expansion.visit_summary(s)
+                    s.expansion.visit_summary(s),
+                    s.expansion.tax_summary()
                 )
             } else {
                 format!(
@@ -1245,14 +1256,28 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .filter_map(|id| s.people.get(*id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let (title, purpose) = if s.expansion.tax_requested() {
+                (
+                    "REQUEST TAX",
+                    "Lind may refuse: friendship and two own sacks required at pickup. First selected adult carries one sack home only if agreed.",
+                )
+            } else {
+                (
+                    "VISIT LIND FARM",
+                    "A peaceful visit; no food or equipment changes hands.",
+                )
+            };
             format!(
-                "VISIT LIND FARM\nSelect 2-4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\nA peaceful visit; no food or equipment changes hands.\nThey are unavailable for chores until home.",
+                "{title}\nSelect 2-4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\n{purpose}\nThey are unavailable for chores until home.",
                 page + 1,
                 ids.len(),
                 names
             )
         }
-        Subject::ToggleVisit(..) | Subject::StartVisit | Subject::CancelVisit => String::new(),
+        Subject::ToggleVisit(..)
+        | Subject::StartVisit
+        | Subject::RequestTax
+        | Subject::CancelVisit => String::new(),
         Subject::GiftDonors(page) => format!(
             "DONATE FOOD TO LIND\nChoose a named adult (page {}).\nThen select Donate food to Lind.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThis is a real journey, not F10.",
             page + 1
@@ -1354,11 +1379,14 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
+            if s.expansion.tax_food(home_id) > 0 {
+                details.push_str("\nAgreed tax: 1 grain sack in pantry");
+            }
             if let Some(h) = s.expansion.local_herd(slot) {
                 if h.owned() {
                     let _ = write!(
                         details,
-                        "\nOwn cow: {} milk in pantry | {} delivered",
+                        "\nCow milk: {} stored / {} delivered",
                         h.pantry(),
                         h.delivered
                     );
@@ -1377,7 +1405,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 if h.owned() {
                     let _ = write!(
                         details,
-                        "\nOwn goat: {} milk in pantry | {} delivered",
+                        "\nGoat milk: {} stored / {} delivered",
                         h.pantry(),
                         h.delivered
                     );
@@ -2258,7 +2286,17 @@ fn household_links(
             links.push(("Donate food".into(), Subject::GiftDonors(0)));
         }
         if s.expansion.visit_editable(true) {
-            links.push(("Group visit".into(), Subject::VisitMembers(0)));
+            links.push((
+                if s.expansion.tax_requested() {
+                    "Tax visitors".into()
+                } else {
+                    "Group visit".into()
+                },
+                Subject::VisitMembers(0),
+            ));
+        }
+        if s.expansion.can_request_tax(true) {
+            links.push(("Request tax".into(), Subject::RequestTax));
         }
         if s.expansion.visit_cancelable() {
             links.push(("Cancel visit".into(), Subject::CancelVisit));
@@ -2293,7 +2331,14 @@ fn household_links(
             choices.push(("More".into(), Subject::VisitMembers((page + 1) % pages)));
         }
         if s.expansion.can_start_visit(s.remote_family.is_some()) {
-            choices.push(("Start visit".into(), Subject::StartVisit));
+            choices.push((
+                if s.expansion.tax_requested() {
+                    "Start tax visit".into()
+                } else {
+                    "Start visit".into()
+                },
+                Subject::StartVisit,
+            ));
         }
         choices.push((
             "Back to Lind".into(),

@@ -84,7 +84,9 @@ pub fn fuel(slot: usize) -> Vec3 {
     Vec3::new(p.x, 0.43, p.y)
 }
 pub fn delivered_food(s: &Settlement, id: u32) -> usize {
-    s.farm.count(GrainLocation::Home(id)) + s.fishery.count(FishLocation::Home(id))
+    s.farm.count(GrainLocation::Home(id))
+        + s.fishery.count(FishLocation::Home(id))
+        + s.expansion.tax_food(id)
 }
 pub fn food(s: &Settlement, id: u32) -> usize {
     delivered_food(s, id)

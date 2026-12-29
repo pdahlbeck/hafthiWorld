@@ -606,7 +606,23 @@ pub(super) fn eat_home(
     hunters: &mut [super::hunters::Hunter],
     poultry: Option<&mut crate::poultry::Poultry>,
     dairy: &mut dyn crate::dairy::MilkPantry,
+    visits: &mut [super::visit::VisitRecord],
 ) {
+    // Eat a delivered tax sack first, exactly as Lind eats a donated sack
+    // first. A well-fed household must not strand the single tax slot forever.
+    let mut physical_grain = Vec::new();
+    let mut tax_ids = Vec::new();
+    for (i, visit) in visits.iter().enumerate() {
+        if let Some(super::visit::TaxDecision::Paid(g)) = &visit.tax
+            && g.home == home.id
+            && !g.eaten
+        {
+            tax_ids.push(i);
+            physical_grain.push(crate::farming::GrainLocation::Home(home.id));
+        }
+    }
+    let tax_count = physical_grain.len();
+    physical_grain.extend_from_slice(grain);
     let mut physical = fish.to_vec();
     let mut ids = Vec::new();
     for (i, b) in skiffs.iter().enumerate() {
@@ -622,7 +638,7 @@ pub(super) fn eat_home(
         .collect();
     home.advance_food_with_hunts(
         dt,
-        grain,
+        &mut physical_grain,
         &mut physical,
         poultry,
         Some(dairy),
@@ -630,6 +646,15 @@ pub(super) fn eat_home(
         None,
         &mut game,
     );
+    grain.copy_from_slice(&physical_grain[tax_count..]);
+    for (offset, i) in tax_ids.into_iter().enumerate() {
+        if physical_grain[offset] == crate::farming::GrainLocation::Consumed(home.id)
+            && let Some(super::visit::TaxDecision::Paid(g)) = &mut visits[i].tax
+        {
+            g.eaten = true;
+            home.tax_used += 1;
+        }
+    }
     let shared = fish.len();
     fish.copy_from_slice(&physical[..shared]);
     for (index, i) in ids.into_iter().enumerate() {
@@ -638,5 +663,68 @@ pub(super) fn eat_home(
             b.catch = Catch::Empty;
             b.eaten += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tax_tests {
+    use super::*;
+    use crate::{
+        expansion::visit::{TaxDecision, TaxGrain, TaxSource, VisitRecord},
+        farming::GrainLocation,
+        household::Household,
+    };
+    #[test]
+    fn agreed_tax_feeds_one_existing_ration_before_owned_grain() {
+        let mut home = Household::for_id(3);
+        let mut grain = [GrainLocation::Home(3)];
+        let mut visits = [VisitRecord {
+            members: vec![9, 12],
+            date: crate::calendar::Calendar::default().date(),
+            outbound_seconds: 200.,
+            roundtrip_seconds: 420.,
+            tax: Some(TaxDecision::Paid(TaxGrain {
+                source: TaxSource {
+                    harvest: 1,
+                    index: 1,
+                },
+                carrier: 9,
+                home: 3,
+                eaten: false,
+            })),
+        }];
+        let mut dairy = super::super::herds::OwnedMilk {
+            herds: &mut [],
+            home: 3,
+        };
+        eat_home(
+            &mut home,
+            crate::household::RATION_SECONDS,
+            &mut grain,
+            &mut [],
+            &mut [],
+            &mut [],
+            None,
+            &mut dairy,
+            &mut visits,
+        );
+        assert_eq!(home.food_used, 1);
+        assert_eq!(home.tax_used, 1);
+        assert_eq!(grain, [GrainLocation::Home(3)]);
+        assert!(matches!(visits[0].tax, Some(TaxDecision::Paid(ref g)) if g.eaten));
+        eat_home(
+            &mut home,
+            crate::household::RATION_SECONDS,
+            &mut grain,
+            &mut [],
+            &mut [],
+            &mut [],
+            None,
+            &mut dairy,
+            &mut visits,
+        );
+        assert_eq!(home.food_used, 2);
+        assert_eq!(home.tax_used, 1);
+        assert_eq!(grain, [GrainLocation::Consumed(3)]);
     }
 }
