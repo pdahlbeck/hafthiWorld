@@ -648,7 +648,7 @@ fn sync(
                     }
                     let hauling = arm
                         && !timber
-                        && side < 0.
+                        && (side < 0. || s.expansion.equipment_carrying(id))
                         && ((id == crate::hunting::HUNTER
                             && s.hunt.as_ref().is_some_and(|h| {
                                 matches!(h.catch, crate::hunting::Catch::Carried(_))

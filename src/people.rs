@@ -26,6 +26,7 @@ pub enum DeedKind {
     DeliveredTools,
     StoredWeaponEquipment,
     CollectedTools,
+    CollectedEquipment,
     AcquiredHens,
     AcquiredSheep,
     StoredOwnWool,
@@ -62,6 +63,7 @@ impl DeedKind {
             Self::DeliveredTools => "Delivered a tool batch to the shared store",
             Self::StoredWeaponEquipment => "Stored a batch of weapon equipment",
             Self::CollectedTools => "Collected a personal toolkit",
+            Self::CollectedEquipment => "Collected personal game equipment",
             Self::AcquiredHens => "Brought two hens to the family farmstead",
             Self::AcquiredSheep => "Brought two sheep to the family farmstead",
             Self::StoredOwnWool => "Sheared and stored the family flock’s wool",
@@ -247,6 +249,10 @@ impl People {
         for id in ids {
             self.0.remove(&id);
         }
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (PersonId, &Person)> {
+        self.0.iter().map(|(&id, person)| (id, person))
     }
 
     pub fn get(&self, id: PersonId) -> Option<&Person> {

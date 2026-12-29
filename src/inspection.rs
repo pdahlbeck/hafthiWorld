@@ -52,6 +52,7 @@ enum ResidentAction {
     ForgeEquipment,
     RepeatSmithy,
     CollectTools,
+    CollectEquipment,
     AcquireHens,
     AcquireSheep,
     ShearOwn,
@@ -67,7 +68,7 @@ enum ResidentAction {
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 38] = [
+    const ALL: [Self; 39] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -93,6 +94,7 @@ impl ResidentAction {
         Self::ForgeEquipment,
         Self::RepeatSmithy,
         Self::CollectTools,
+        Self::CollectEquipment,
         Self::AcquireHens,
         Self::AcquireSheep,
         Self::ShearOwn,
@@ -134,6 +136,7 @@ impl ResidentAction {
             Self::ForgeEquipment => "Forge weapons",
             Self::RepeatSmithy => "Smithy repeat / pause",
             Self::CollectTools => "Collect tools",
+            Self::CollectEquipment => "Collect equipment",
             Self::AcquireHens => "Acquire hens",
             Self::AcquireSheep => "Acquire sheep",
             Self::ShearOwn => "Shear own sheep",
@@ -211,6 +214,10 @@ impl ResidentAction {
             return s.expansion.can_work_smithy(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
+        if self == Self::CollectEquipment {
+            return s.expansion.can_collect_equipment(id)
+                && (id > 3 || worker.is_some_and(|w| w.id == id));
+        }
         if self == Self::CollectTools {
             return s.expansion.can_collect_tools(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
@@ -282,6 +289,9 @@ impl ResidentAction {
         }
         if self != Self::ForgeEquipment {
             s.expansion.cancel_queued_equipment(id);
+        }
+        if self != Self::CollectEquipment {
+            s.expansion.cancel_queued_collection(id);
         }
         if self != Self::CollectTools {
             s.expansion.cancel_queued_tools(id);
@@ -466,6 +476,10 @@ impl ResidentAction {
                         "Equipment needs eight occupied homes, an available smithy and store room."
                     }
                     Self::RepeatSmithy => s.expansion.repeat_smithy(id),
+                    Self::CollectEquipment if s.expansion.order_collect_equipment(id) => {
+                        "Equipment collection ordered; the selected adult will collect a real stored crate."
+                    }
+                    Self::CollectEquipment => "No unclaimed equipment available.",
                     Self::CollectTools if s.expansion.order_collect_tools(id) => {
                         "Tool collection ordered; the selected adult will collect a real stored tray."
                     }
@@ -2060,6 +2074,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     }
     if let Some(inventory) = s.expansion.equipment_inventory(id) {
         let _ = write!(text, "\n{inventory}");
+        if s.expansion.has_equipment(id) {
+            text.push_str(" | issued");
+        }
     }
     if let Some(status) = s.expansion.herd_status(id) {
         if !s.expansion.herd_active(id) {

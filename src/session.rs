@@ -4884,6 +4884,10 @@ mod tests {
     }
     #[test]
     fn eight_occupied_homes_unlock_distinct_game_equipment_without_consuming_tools() {
+        full_equipment_fixture();
+    }
+
+    fn full_equipment_fixture() -> Vec<u8> {
         use crate::{
             expansion::Phase, inspection::activate_resident_chore, people::DeedKind,
             simulation::LogLocation as L,
@@ -5131,10 +5135,362 @@ mod tests {
                 ("stocked.json", stocked),
                 ("carried.json", mid.unwrap()),
                 ("delivered.json", delivered.unwrap()),
-                ("full.json", final_bytes),
+                ("full.json", final_bytes.clone()),
             ] {
                 std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
             }
+        }
+        final_bytes
+    }
+
+    #[test]
+    fn paid_equipment_is_collected_once_by_named_adults_without_losing_tools() {
+        use crate::{
+            inspection::activate_resident_chore as chore, people::DeedKind,
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("ISSUE_OLD_SAVE")
+            .map_or_else(|_| full_equipment_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let old_job = serde_json::to_value(&before.expansion).unwrap()["smithy"].clone();
+        let paid: Vec<usize> = old_job["equipment_payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as usize)
+            .collect();
+        assert_eq!(paid.len(), 4);
+        let actor = 10;
+        assert!(before.expansion.has_toolkit(actor));
+        assert!(!before.expansion.has_equipment(actor));
+        assert!(!chore(&mut game, 11, "Collect equipment"));
+        assert!(!chore(
+            &mut game,
+            crate::remote_farm::family::GROWER,
+            "Collect equipment"
+        ));
+        assert!(chore(&mut game, actor, "Collect equipment"));
+        assert!(!chore(&mut game, 9, "Collect equipment"));
+        let queued = bytes(&mut game);
+        assert!(chore(&mut game, actor, "Bring firewood"));
+        let s = game.world().resource::<Settlement>();
+        assert!(s.expansion.can_collect_equipment(actor));
+        assert_eq!(s.count(L::EquipmentTrade), 4);
+        assert_eq!(
+            s.expansion.equipment_inventory(actor).as_deref(),
+            Some("Weapon equipment: 4/4 stored")
+        );
+        Snapshot::decode(&queued).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carrying = None;
+        for _ in 0..8000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_smithy(s));
+            if s.expansion.smithy_cargo_label(actor).as_deref() == Some("personal equipment crate")
+            {
+                assert!(!s.expansion.has_equipment(actor));
+                assert!(s.expansion.equipment_carrying(actor));
+                assert_eq!(s.count(L::EquipmentTrade), 4);
+                assert_eq!(
+                    s.expansion.equipment_inventory(actor).as_deref(),
+                    Some("Weapon equipment: 3/4 stored")
+                );
+                let at = crate::settlers::pose(s, actor).unwrap().position;
+                assert!(at.distance(Vec2::new(-3.35, 3.65)) < 0.015, "pickup {at:?}");
+                carrying = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carrying = carrying.expect("physical crate pickup");
+        let loaded = Snapshot::decode(&carrying).unwrap();
+        let mut bad = serde_json::to_value(&loaded.settlement).unwrap();
+        assert_eq!(bad["expansion"]["smithy"]["issued_cargo"], paid[0]);
+        bad["expansion"]["smithy"]["issued_cargo"] = serde_json::json!(paid[1]);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_smithy(&bad));
+        loaded.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), carrying);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..8000 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .has_equipment(actor)
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let delivered = bytes(&mut game);
+        let d = Snapshot::decode(&delivered).unwrap();
+        let s = &d.settlement;
+        assert!(s.expansion.has_equipment(actor));
+        assert!(s.expansion.has_toolkit(actor));
+        assert_eq!(
+            s.people
+                .get(actor)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::CollectedEquipment)
+                .count(),
+            1
+        );
+        assert!(!chore(&mut game, actor, "Collect equipment"));
+        // Founding worker uses the same dispatcher and existing entity.
+        assert!(chore(&mut game, 1, "Collect equipment"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut founder_carry = None;
+        for _ in 0..8000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if founder_carry.is_none()
+                && s.expansion.smithy_cargo_label(1).as_deref() == Some("personal equipment crate")
+            {
+                founder_carry = Some(bytes(&mut game));
+            }
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .has_equipment(1)
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let founder = bytes(&mut game);
+        let f = Snapshot::decode(&founder).unwrap();
+        assert!(f.settlement.expansion.has_equipment(1));
+        assert!(f.settlement.expansion.has_equipment(actor));
+        assert_eq!(
+            serde_json::to_value(&f.settlement.expansion).unwrap()["smithy"]["issued_equipment"],
+            serde_json::json!([[actor, paid[0]], [1, paid[1]]])
+        );
+        assert_eq!(
+            f.settlement.expansion.equipment_inventory(actor).as_deref(),
+            Some("Weapon equipment: 2/4 stored")
+        );
+        // Refill one real slot; four previous paid IDs cannot be reused.
+        assert!(chore(&mut game, 3, "Forge weapons"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..14000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.stored() < 5 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+            if s.stored() >= 8 {
+                s.stop_woodland();
+            }
+            if s.expansion.equipment_inventory(3).as_deref() == Some("Weapon equipment: 3/4 stored")
+                && !s.expansion.smithy_active(3)
+            {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let refilled = bytes(&mut game);
+        let r = Snapshot::decode(&refilled).unwrap();
+        let s = &r.settlement;
+        assert_eq!(s.count(L::EquipmentTrade), 5);
+        let current = serde_json::to_value(&s.expansion).unwrap()["smithy"].clone();
+        assert_eq!(current["equipped"], old_job["equipped"]);
+        assert_eq!(
+            s.expansion.smithy_inventory(9),
+            before.expansion.smithy_inventory(9)
+        );
+        assert_eq!(s.flock.wool, before.flock.wool);
+        assert_eq!(s.barter.salt, before.barter.salt);
+        assert!(paid.iter().all(|&i| s.logs[i] == L::EquipmentTrade));
+        let next = current["equipment_payments"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_u64()
+            .unwrap() as usize;
+        assert!(!paid.contains(&next));
+        let mut bad = serde_json::to_value(s).unwrap();
+        bad["expansion"]["smithy"]["issued_equipment"][1][0] = serde_json::json!(actor);
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_smithy(&bad));
+        // A selected person who is away on an actual physical group visit
+        // can queue collection, but cannot leave the trail or duplicate cargo.
+        {
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            s.household_routine = false;
+            assert!(s.expansion.toggle_visit_member(9, true));
+            assert!(s.expansion.toggle_visit_member(12, true));
+            assert!(s.expansion.start_visit(true));
+        }
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..5000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.visit_active(9)
+                && crate::settlers::pose(s, 9).unwrap().position.y < -100.
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit_active(9)
+        );
+        assert!(chore(&mut game, 9, "Collect equipment"));
+        let away_queue = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..12000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(!(s.expansion.visit_active(9) && s.expansion.smithy_active(9)));
+            if s.expansion.has_equipment(9) {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let after_visit = bytes(&mut game);
+        let after = Snapshot::decode(&after_visit).unwrap();
+        assert!(after.settlement.expansion.has_equipment(9));
+        assert!(after.settlement.expansion.visit.is_none());
+        assert_eq!(
+            after.settlement.expansion.visits.len(),
+            before.expansion.visits.len() + 1
+        );
+        assert_eq!(after.settlement.count(L::EquipmentTrade), 5);
+        for data in [
+            &queued,
+            &carrying,
+            &delivered,
+            &founder,
+            &refilled,
+            &away_queue,
+            &after_visit,
+        ] {
+            Snapshot::decode(data).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *data);
+        }
+        if let Ok(folder) = std::env::var("ISSUE_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("carrying", carrying),
+                ("delivered", delivered),
+                ("founder-carry", founder_carry.expect("founder cargo")),
+                ("founder", founder),
+                ("refilled", refilled),
+                ("away-queue", away_queue),
+                ("after-visit", after_visit),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn old_tax_travel_and_paid_livestock_survive_equipment_collection() {
+        use crate::{inspection::activate_resident_chore as chore, simulation::LogLocation as L};
+        let Ok(path) = std::env::var("ISSUE_TAX_OLD") else {
+            return;
+        };
+        let old = std::fs::read(path).unwrap();
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let initial = Snapshot::decode(&old).unwrap().settlement;
+        let source = initial.expansion.tax_sources();
+        assert_eq!(source.len(), 1);
+        assert!(initial.expansion.visit_active(9));
+        // Build and pay using another real adult while the group walks home.
+        assert!(chore(&mut game, 10, "Build shared smithy"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..18000 {
+            game.update();
+            let mut s = game.world_mut().resource_mut::<Settlement>();
+            if s.stored() < 7 && s.forestry.woodland.order != crate::woodland::Order::Gather {
+                s.toggle_woodland();
+            }
+            if s.stored() >= 10 {
+                s.stop_woodland();
+            }
+            if s.expansion.can_order_equipment(10) {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(chore(&mut game, 10, "Forge weapons"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if s.expansion.can_collect_equipment(9) {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert!(chore(&mut game, 9, "Collect equipment"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..12000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(!(s.expansion.visit_active(9) && s.expansion.smithy_active(9)));
+            if s.expansion.has_equipment(9) {
+                break;
+            }
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let actual = bytes(&mut game);
+        let snap = Snapshot::decode(&actual).unwrap();
+        let s = &snap.settlement;
+        assert!(s.expansion.has_equipment(9));
+        assert_eq!(s.expansion.tax_sources(), source);
+        assert_eq!(s.expansion.visits.len(), initial.expansion.visits.len() + 1);
+        assert_eq!(
+            s.remote_family.as_ref().unwrap().gifts.len(),
+            initial.remote_family.as_ref().unwrap().gifts.len()
+        );
+        assert_eq!(s.count(L::EquipmentTrade), 1);
+        for (i, l) in initial.logs.iter().enumerate() {
+            if matches!(
+                l,
+                L::CowTrade(_)
+                    | L::GoatTrade(_)
+                    | L::PigTrade(_)
+                    | L::GooseTrade(_)
+                    | L::SheepTrade(_)
+                    | L::PoultryTrade(_)
+            ) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        snap.restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert_eq!(bytes(&mut game), actual);
+        if let Ok(folder) = std::env::var("ISSUE_TAX_FIXTURES") {
+            std::fs::write(std::path::Path::new(&folder).join("final.json"), actual).unwrap();
         }
     }
 

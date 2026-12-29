@@ -44,6 +44,9 @@ enum Leg {
     ToolQueued,
     FetchKit,
     CarryKit,
+    EquipmentQueued,
+    FetchEquipment,
+    CarryIssuedEquipment,
     Done,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -90,12 +93,22 @@ pub(super) struct Smithy {
     equipment_order: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     equipment_payments: Vec<usize>,
+    // Issued abstract game sets retain the unique paid crate identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    issued_equipment: Vec<(u32, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued_cargo: Option<usize>,
 }
 impl Smithy {
     fn active(&self) -> bool {
         !matches!(
             self.leg,
-            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::ToolQueued | Leg::Done
+            Leg::BuildQueued
+                | Leg::Idle
+                | Leg::WorkQueued
+                | Leg::ToolQueued
+                | Leg::EquipmentQueued
+                | Leg::Done
         )
     }
     fn stored_count(&self) -> usize {
@@ -193,6 +206,9 @@ impl Smithy {
             Leg::ToolQueued => "Tool collection queued: finishing current work first",
             Leg::FetchKit => "Walking to the shared tool store",
             Leg::CarryKit => "Carrying a toolkit back to the work area",
+            Leg::EquipmentQueued => "Equipment collection queued: finishing current work first",
+            Leg::FetchEquipment => "Walking to the shared equipment store",
+            Leg::CarryIssuedEquipment => "Carrying collected equipment back",
             Leg::Done if !self.has_room() => "Smithy: shared tool store full",
             Leg::Done => "Smithy: tool batch stored; ready for next batch",
         }
@@ -306,6 +322,8 @@ impl Expansion {
             kit_cargo: None,
             equipment_order: false,
             equipment_payments: Vec::new(),
+            issued_equipment: Vec::new(),
+            issued_cargo: None,
         });
         true
     }
@@ -360,6 +378,46 @@ impl Expansion {
                 EQUIPMENT_CAPACITY
             )
         })
+    }
+    pub(crate) fn has_equipment(&self, id: u32) -> bool {
+        self.smithy
+            .as_ref()
+            .is_some_and(|j| j.issued_equipment.iter().any(|&(actor, _)| actor == id))
+    }
+    pub(crate) fn can_collect_equipment(&self, id: u32) -> bool {
+        self.completed_homes() >= EQUIPMENT_HOMES
+            && self.smithy_adult(id)
+            && !self.has_equipment(id)
+            && self.smithy.as_ref().is_some_and(|j| {
+                j.built
+                    && !j.equipment_payments.is_empty()
+                    && matches!(j.leg, Leg::Idle | Leg::Done)
+            })
+    }
+    pub(crate) fn order_collect_equipment(&mut self, id: u32) -> bool {
+        if !self.can_collect_equipment(id) {
+            return false;
+        }
+        let j = self.smithy.as_mut().unwrap();
+        if j.goods == Goods::ToolsStored {
+            j.stored_payments
+                .push(j.payment.take().expect("paid stored tool tray"));
+        }
+        j.goods = Goods::Offered;
+        j.actor = id;
+        j.repeat = false;
+        j.equipment_order = false;
+        j.state(Leg::EquipmentQueued);
+        true
+    }
+    pub(crate) fn cancel_queued_collection(&mut self, id: u32) {
+        if let Some(j) = self
+            .smithy
+            .as_mut()
+            .filter(|j| j.actor == id && j.leg == Leg::EquipmentQueued)
+        {
+            j.state(Leg::Idle);
+        }
     }
     pub(crate) fn cancel_queued_equipment(&mut self, id: u32) {
         if let Some(j) = self
@@ -501,11 +559,17 @@ impl Expansion {
             .as_ref()
             .is_some_and(|j| j.actor == id && j.timber_cargo.is_some())
     }
+    pub(crate) fn equipment_carrying(&self, id: u32) -> bool {
+        self.smithy
+            .as_ref()
+            .is_some_and(|j| j.actor == id && j.issued_cargo.is_some())
+    }
     pub(crate) fn smithy_carrying(&self, id: u32) -> bool {
         self.smithy.as_ref().is_some_and(|j| {
             j.actor == id
                 && (j.timber_cargo.is_some()
                     || j.kit_cargo.is_some()
+                    || j.issued_cargo.is_some()
                     || matches!(
                         j.goods,
                         Goods::MetalCarried | Goods::ToolsCarried | Goods::EquipmentCarried
@@ -519,6 +583,9 @@ impl Expansion {
             .filter(|j| j.actor == id && j.active())?;
         if let Some(log) = j.timber_cargo {
             return Some(format!("timber #{}", log + 1));
+        }
+        if j.issued_cargo.is_some() {
+            return Some("personal equipment crate".into());
         }
         if j.kit_cargo.is_some() {
             return Some("personal toolkit".into());
@@ -570,16 +637,25 @@ impl Expansion {
         let Some(j) = &self.smithy else {
             return false;
         };
+        let collecting = matches!(j.leg, Leg::ToolQueued | Leg::EquipmentQueued);
+        let target = if j.leg == Leg::EquipmentQueued {
+            EQUIPMENT_STOCK
+        } else {
+            STOCKPILE
+        };
         founding(w.id)
             && j.actor == w.id
-            && matches!(j.leg, Leg::BuildQueued | Leg::WorkQueued | Leg::ToolQueued)
+            && matches!(
+                j.leg,
+                Leg::BuildQueued | Leg::WorkQueued | Leg::ToolQueued | Leg::EquipmentQueued
+            )
             && w.smithy_available()
             && crate::world::walkable(w.position)
             && !blocks(w.position, self)
-            && (j.leg == Leg::ToolQueued || super::workshops::spare_timber(s))
-            && Route::plan_avoiding(w.position, STOCKPILE, |p| blocks(p, self)).is_some()
-            && if j.leg == Leg::ToolQueued {
-                Route::plan_avoiding(STOCKPILE, w.position, |p| blocks(p, self)).is_some()
+            && (collecting || super::workshops::spare_timber(s))
+            && Route::plan_avoiding(w.position, target, |p| blocks(p, self)).is_some()
+            && if collecting {
+                Route::plan_avoiding(target, w.position, |p| blocks(p, self)).is_some()
             } else {
                 Route::plan_avoiding(j.workpoint(), w.position, |p| {
                     blocks(p, self) || j.footprint(p)
@@ -595,6 +671,7 @@ impl Expansion {
         j.state(match j.leg {
             Leg::BuildQueued => Leg::FetchTimber,
             Leg::ToolQueued => Leg::FetchKit,
+            Leg::EquipmentQueued => Leg::FetchEquipment,
             _ => Leg::FetchPayment,
         });
     }
@@ -629,6 +706,7 @@ impl Expansion {
             Leg::BuildQueued if super::workshops::spare_timber(s) => Leg::FetchTimber,
             Leg::WorkQueued if super::workshops::spare_timber(s) => Leg::FetchPayment,
             Leg::ToolQueued => Leg::FetchKit,
+            Leg::EquipmentQueued => Leg::FetchEquipment,
             _ => return,
         };
         let id = j.actor;
@@ -652,9 +730,14 @@ impl Expansion {
         } else {
             f.yard.pose(offset).position + door(slot) - crate::homestead::DOOR
         };
-        if next == Leg::FetchKit
-            && (Route::plan_avoiding(at, STOCKPILE, |p| blocks(p, self)).is_none()
-                || Route::plan_avoiding(STOCKPILE, at, |p| blocks(p, self)).is_none())
+        let target = if next == Leg::FetchEquipment {
+            EQUIPMENT_STOCK
+        } else {
+            STOCKPILE
+        };
+        if matches!(next, Leg::FetchKit | Leg::FetchEquipment)
+            && (Route::plan_avoiding(at, target, |p| blocks(p, self)).is_none()
+                || Route::plan_avoiding(target, at, |p| blocks(p, self)).is_none())
         {
             return;
         }
@@ -669,7 +752,12 @@ impl Expansion {
             return;
         };
         match j.leg {
-            Leg::BuildQueued | Leg::Idle | Leg::WorkQueued | Leg::ToolQueued | Leg::Done => return,
+            Leg::BuildQueued
+            | Leg::Idle
+            | Leg::WorkQueued
+            | Leg::ToolQueued
+            | Leg::EquipmentQueued
+            | Leg::Done => return,
             Leg::FetchTimber | Leg::FetchPayment => {
                 if j.walk(STOCKPILE, dt, self) {
                     let build = j.leg == Leg::FetchTimber;
@@ -704,6 +792,21 @@ impl Expansion {
                     j.equipped.push((j.actor, payment));
                     s.people
                         .record(j.actor, s.calendar.date(), DeedKind::CollectedTools);
+                    j.state(Leg::Idle);
+                }
+            }
+            Leg::FetchEquipment => {
+                if j.walk(EQUIPMENT_STOCK, dt, self) {
+                    j.issued_cargo = Some(j.equipment_payments.remove(0));
+                    j.state(Leg::CarryIssuedEquipment);
+                }
+            }
+            Leg::CarryIssuedEquipment => {
+                if j.walk(j.home, dt, self) {
+                    let payment = j.issued_cargo.take().expect("real collected equipment");
+                    j.issued_equipment.push((j.actor, payment));
+                    s.people
+                        .record(j.actor, s.calendar.date(), DeedKind::CollectedEquipment);
                     j.state(Leg::Idle);
                 }
             }
@@ -821,7 +924,14 @@ impl Expansion {
         let paid = s.count(L::MetalTrade);
         let equipment_paid = s.count(L::EquipmentTrade);
         let Some(j) = &self.smithy else {
-            return installed == 0 && paid == 0 && equipment_paid == 0;
+            return installed == 0
+                && paid == 0
+                && equipment_paid == 0
+                && s.people.iter().all(|(_, p)| {
+                    p.deeds
+                        .iter()
+                        .all(|d| d.kind != DeedKind::CollectedEquipment)
+                });
         };
         if !self.smithy_adult(j.actor) || (j.actor == 2 && !s.coastal_assigned) {
             return false;
@@ -902,11 +1012,59 @@ impl Expansion {
                 || (!j.equipment_payments.is_empty() && j.goods == Goods::Offered))
             && equipment_paid
                 == j.equipment_payments.len()
+                    + j.issued_equipment.len()
+                    + usize::from(j.issued_cargo.is_some())
                     + usize::from(j.equipment_order && j.payment.is_some())
             && j.equipment_payments.iter().enumerate().all(|(n, &i)| {
                 s.logs.get(i) == Some(&L::EquipmentTrade)
                     && j.payment != Some(i)
+                    && j.issued_cargo != Some(i)
+                    && !j.issued_equipment.iter().any(|&(_, batch)| batch == i)
                     && !j.equipment_payments[..n].contains(&i)
+            })
+            && j.issued_cargo.is_some() == (j.leg == Leg::CarryIssuedEquipment)
+            && (!matches!(j.leg, Leg::EquipmentQueued | Leg::FetchEquipment)
+                || !j.equipment_payments.is_empty())
+            && (!matches!(
+                j.leg,
+                Leg::EquipmentQueued | Leg::FetchEquipment | Leg::CarryIssuedEquipment
+            ) || (j.goods == Goods::Offered
+                && !j.equipment_order
+                && !j.repeat
+                && self.completed_homes() >= EQUIPMENT_HOMES
+                && !self.has_equipment(j.actor)))
+            && (j.issued_equipment.is_empty()
+                || (j.built && self.completed_homes() >= EQUIPMENT_HOMES))
+            && j.issued_cargo.is_none_or(|i| {
+                s.logs.get(i) == Some(&L::EquipmentTrade)
+                    && j.payment != Some(i)
+                    && !j.issued_equipment.iter().any(|&(_, batch)| batch == i)
+            })
+            && j.issued_equipment
+                .iter()
+                .enumerate()
+                .all(|(n, &(actor, i))| {
+                    self.smithy_adult(actor)
+                        && (actor != 2 || s.coastal_assigned)
+                        && s.logs.get(i) == Some(&L::EquipmentTrade)
+                        && j.payment != Some(i)
+                        && !j.issued_equipment[..n]
+                            .iter()
+                            .any(|&(a, b)| a == actor || b == i)
+                        && s.people.get(actor).is_some_and(|p| {
+                            p.deeds
+                                .iter()
+                                .filter(|d| d.kind == DeedKind::CollectedEquipment)
+                                .count()
+                                == 1
+                        })
+                })
+            && s.people.iter().all(|(id, p)| {
+                p.deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::CollectedEquipment)
+                    .count()
+                    == usize::from(self.has_equipment(id))
             })
             && (j.kit_cargo.is_some() == (j.leg == Leg::CarryKit))
             && (!matches!(j.leg, Leg::ToolQueued | Leg::FetchKit) || !j.stored_payments.is_empty())
@@ -967,6 +1125,12 @@ impl Expansion {
                     .workshops
                     .iter()
                     .any(|w| w.actor() == j.actor && w.active())
+                    && !self.visit_active(j.actor)
+                    && !self.gift_active(j.actor)
+                    && !self.herd_active(j.actor)
+                    && !self.water_active(j.actor)
+                    && !self.pasture_active(j.actor)
+                    && !self.poultry_active(j.actor)
                     && !self.skiff_active(j.actor)
                     && !self.hunt_active(j.actor)
                     && !self.forestry_active(j.actor)
@@ -1215,11 +1379,12 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
             Part::Tools => j.goods == Goods::ToolsCarried || j.kit_cargo.is_some(),
             Part::StoredTools(slot) => slot < j.stored_count(),
             Part::EquipmentParcel => {
-                j.equipment_order
-                    && matches!(
-                        j.goods,
-                        Goods::MetalCarried | Goods::AtForge | Goods::EquipmentCarried
-                    )
+                j.issued_cargo.is_some()
+                    || (j.equipment_order
+                        && matches!(
+                            j.goods,
+                            Goods::MetalCarried | Goods::AtForge | Goods::EquipmentCarried
+                        ))
             }
             Part::StoredEquipment(slot) => slot < j.equipment_payments.len(),
         };
@@ -1250,15 +1415,22 @@ fn sync(s: Res<Settlement>, mut q: Query<(&Visual, &mut Transform, &mut Visibili
             );
             *t = root.mul_transform(v.local);
         } else if matches!(v.part, Part::Metal | Part::Tools | Part::EquipmentParcel) {
-            let root = match (j.goods, v.part == Part::Tools && j.kit_cargo.is_some()) {
+            let root = match (
+                j.goods,
+                (v.part == Part::Tools && j.kit_cargo.is_some())
+                    || (v.part == Part::EquipmentParcel && j.issued_cargo.is_some()),
+            ) {
                 (_, true) => {
                     let scale = actor_scale(j.actor);
                     let rot = Quat::from_rotation_y(j.facing);
-                    Transform::from_translation(
-                        origin(j.position) + rot * Vec3::new(0.26, 0.93, 0.32) * scale,
-                    )
-                    .with_rotation(rot)
-                    .with_scale(Vec3::splat(scale))
+                    let offset = if v.part == Part::EquipmentParcel && j.issued_cargo.is_some() {
+                        Vec3::new(0., 0.93, 0.36)
+                    } else {
+                        Vec3::new(0.26, 0.93, 0.32)
+                    };
+                    Transform::from_translation(origin(j.position) + rot * offset * scale)
+                        .with_rotation(rot)
+                        .with_scale(Vec3::splat(scale))
                 }
                 (Goods::Offered, false) => {
                     Transform::from_translation(origin(METAL_STOCK) + Vec3::Y * 0.16)
