@@ -132,7 +132,7 @@ impl Expansion {
             && self.visit.is_none()
             && s.remote_family
                 .as_ref()
-                .is_some_and(|f| f.gift_stock() == 0)
+                .is_some_and(|f| f.aftermath.is_none() && f.gift_stock() == 0)
     }
     pub(crate) fn order_gift(&mut self, id: u32) -> bool {
         if self.completed_homes() < REQUIRED_HOMES || self.journey.is_some() || self.visit.is_some()
@@ -222,6 +222,8 @@ impl Expansion {
             } else {
                 format!("{name}: {} ({:.0}s)", j.status(), j.elapsed)
             }
+        } else if self.raid_requested() {
+            "Food gifts suspended for the raid".into()
         } else if self.visit.is_some() {
             "Food gift available after the group visit".into()
         } else if self.completed_homes() < REQUIRED_HOMES {

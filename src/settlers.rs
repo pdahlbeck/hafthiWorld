@@ -164,6 +164,7 @@ impl Plugin for SettlerPlugin {
         crate::expansion::workshops::install(app);
         crate::expansion::install_smithy(app);
         crate::remote_farm::family::install(app);
+        app.add_systems(Update, crate::remote_farm::aftermath::sync);
     }
 }
 #[derive(Component)]

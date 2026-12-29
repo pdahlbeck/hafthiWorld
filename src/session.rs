@@ -5495,6 +5495,344 @@ mod tests {
     }
 
     #[test]
+    fn deliberate_lind_raid_has_one_persistent_non_graphic_aftermath() {
+        use crate::{
+            inspection::{
+                Inspection, Subject, activate_household_link as click,
+                activate_resident_chore as chore,
+            },
+            people::DeedKind,
+            remote_farm::family::{AFTERMATH_SECONDS, CHILD, GROWER, PARTNER},
+            simulation::LogLocation as L,
+        };
+        let old = std::env::var("RAID_OLD_SAVE")
+            .map_or_else(|_| full_equipment_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let actors: Vec<u32> = if std::env::var("RAID_PAIR").is_ok() {
+            vec![9, 10]
+        } else {
+            vec![9, 10, 12, 17]
+        };
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        // Real goods and actual orders; the older file is not edited to
+        // fabricate equipment or force a fictional outcome.
+        for &id in &actors {
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .has_equipment(id)
+            {
+                continue;
+            }
+            if !game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .can_collect_equipment(id)
+            {
+                game.world_mut().resource_mut::<Session>().paused = false;
+                for _ in 0..18000 {
+                    game.update();
+                    let mut s = game.world_mut().resource_mut::<Settlement>();
+                    if s.stored() < 7 && s.forestry.woodland.order != crate::woodland::Order::Gather
+                    {
+                        s.toggle_woodland();
+                    }
+                    if s.stored() >= 10 {
+                        s.stop_woodland();
+                    }
+                    if s.expansion.can_order_equipment(id) {
+                        break;
+                    }
+                }
+                game.world_mut().resource_mut::<Session>().paused = true;
+                assert!(chore(&mut game, id, "Forge weapons"));
+                game.world_mut().resource_mut::<Session>().paused = false;
+                for _ in 0..16000 {
+                    game.update();
+                    if game
+                        .world()
+                        .resource::<Settlement>()
+                        .expansion
+                        .can_collect_equipment(id)
+                    {
+                        break;
+                    }
+                }
+                game.world_mut().resource_mut::<Session>().paused = true;
+            }
+            assert!(chore(&mut game, id, "Collect equipment"));
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..12000 {
+                game.update();
+                if game
+                    .world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .has_equipment(id)
+                {
+                    break;
+                }
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+            assert!(
+                game.world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .has_equipment(id)
+            );
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .stop_woodland();
+        let equipped = bytes(&mut game);
+        let previous = Snapshot::decode(&equipped).unwrap().settlement;
+        // Actual buttons: no generic Start visit, only a deliberate confirmation.
+        game.world_mut().resource_mut::<Inspection>().subject =
+            Some(Subject::RemoteFarm(crate::remote_farm::ID));
+        assert!(click(&mut game, Subject::RequestRaid));
+        assert!(!click(&mut game, Subject::ConfirmRaid));
+        assert!(!click(&mut game, Subject::StartVisit));
+        assert!(!click(&mut game, Subject::ToggleVisit(11, 0)));
+        assert!(!click(&mut game, Subject::ToggleVisit(13, 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(!click(&mut game, Subject::ConfirmRaid));
+        assert!(click(
+            &mut game,
+            Subject::RemoteFarm(crate::remote_farm::ID)
+        ));
+        assert!(click(&mut game, Subject::CancelVisit));
+        assert_eq!(bytes(&mut game), equipped);
+        assert!(click(&mut game, Subject::RequestRaid));
+        let eligible: Vec<_> = previous
+            .expansion
+            .residents()
+            .filter(|&id| {
+                previous.expansion.resident_adult_slot(id).is_some()
+                    && previous.expansion.has_equipment(id)
+            })
+            .collect();
+        let mut page = 0;
+        for &id in &actors {
+            let target = eligible.iter().position(|&x| x == id).unwrap() / 3;
+            while page != target {
+                page = (page + 1) % eligible.len().div_ceil(3);
+                assert!(click(&mut game, Subject::VisitMembers(page)));
+            }
+            assert!(click(&mut game, Subject::ToggleVisit(id, page)));
+        }
+        let draft = bytes(&mut game);
+        assert!(!click(&mut game, Subject::StartVisit));
+        assert!(click(&mut game, Subject::ConfirmRaid));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut outbound = None;
+        let mut arrival = None;
+        let mut smoking = None;
+        let mut ruin = None;
+        for tick in 0..13000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let f = s.remote_family.as_ref().unwrap();
+            if tick % 40 == 0 {
+                assert!(s.expansion.valid_visit(s), "invalid raid journey at {tick}");
+            }
+            if f.aftermath.is_none() {
+                assert!(crate::settlers::pose(s, GROWER).is_some());
+                if outbound.is_none()
+                    && actors.iter().all(|&id| {
+                        s.expansion.visit_active(id)
+                            && crate::settlers::pose(s, id).unwrap().position.y < -130.
+                    })
+                {
+                    outbound = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                if arrival.is_none()
+                    && actors
+                        .iter()
+                        .all(|&id| crate::settlers::pose(s, id).unwrap().position.y < -212.)
+                {
+                    arrival = Some(bytes(&mut game));
+                }
+            } else {
+                assert!(
+                    arrival.is_some(),
+                    "consequence cannot happen before actual arrival"
+                );
+                assert!(crate::settlers::pose(s, GROWER).is_none());
+                assert_eq!(f.pantry(), 0);
+                assert_eq!(f.gift_stock(), 0);
+                assert!(
+                    crate::settlers::pose(s, PARTNER)
+                        .unwrap()
+                        .activity
+                        .contains("Mourning")
+                );
+                assert!(
+                    crate::settlers::pose(s, CHILD)
+                        .unwrap()
+                        .activity
+                        .contains("Displaced")
+                );
+                if smoking.is_none() {
+                    assert!(actors.iter().all(|&id| s.expansion.visit_active(id)));
+                    smoking = Some(bytes(&mut game));
+                }
+                let s = game.world().resource::<Settlement>();
+                if ruin.is_none()
+                    && s.remote_family
+                        .as_ref()
+                        .unwrap()
+                        .aftermath
+                        .as_ref()
+                        .unwrap()
+                        .elapsed
+                        == AFTERMATH_SECONDS
+                {
+                    ruin = Some(bytes(&mut game));
+                }
+                if game
+                    .world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .visit
+                    .is_none()
+                {
+                    break;
+                }
+            }
+        }
+        let outbound = outbound.expect("actual outward travel");
+        let arrival = arrival.expect("actual arrival before consequence");
+        let smoking = smoking.expect("saved initial visible consequence");
+        let ruin = ruin.expect("saved enduring ruin");
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let finished = bytes(&mut game);
+        let end = Snapshot::decode(&finished).unwrap();
+        let s = &end.settlement;
+        let f = s.remote_family.as_ref().unwrap();
+        let first = Snapshot::decode(&smoking).unwrap();
+        let at_loss = first.settlement.remote_family.as_ref().unwrap();
+        assert_eq!(
+            serde_json::to_value(&f.farm).unwrap(),
+            serde_json::to_value(&at_loss.farm).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&f.gifts).unwrap(),
+            serde_json::to_value(&at_loss.gifts).unwrap()
+        );
+        assert_eq!((f.meals, f.missed), (at_loss.meals, at_loss.missed));
+        assert_eq!(f.aftermath.as_ref().unwrap().elapsed, AFTERMATH_SECONDS);
+        assert!(s.expansion.visit.is_none());
+        assert_eq!(
+            s.expansion.visits.len(),
+            previous.expansion.visits.len() + 1
+        );
+        let record = s.expansion.visits.last().unwrap();
+        assert_eq!(record.members, actors);
+        assert_eq!(record.raid_date, f.aftermath.as_ref().map(|a| a.date));
+        assert!(record.tax.is_none());
+        assert!(record.outbound_seconds > 170. && record.roundtrip_seconds > 360.);
+        assert_eq!(s.expansion.tax_sources(), previous.expansion.tax_sources());
+        assert_eq!(s.expansion.relationship(f), "Broken: home destroyed");
+        assert_eq!(s.flock.wool, previous.flock.wool);
+        assert_eq!(s.barter.salt, previous.barter.salt);
+        for (i, l) in previous.logs.iter().enumerate() {
+            if matches!(
+                l,
+                L::EquipmentTrade
+                    | L::MetalTrade
+                    | L::CowTrade(_)
+                    | L::PigTrade(_)
+                    | L::GoatTrade(_)
+                    | L::GooseTrade(_)
+                    | L::SheepTrade(_)
+                    | L::PoultryTrade(_)
+            ) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        for &id in &actors {
+            assert_eq!(
+                s.people
+                    .get(id)
+                    .unwrap()
+                    .deeds
+                    .iter()
+                    .filter(|d| d.kind == DeedKind::ReturnedFromLindRaid)
+                    .count(),
+                1
+            );
+            assert!(s.expansion.has_equipment(id));
+            assert!(!s.expansion.can_order_gift(id, s));
+        }
+        game.world_mut().resource_mut::<Inspection>().subject =
+            Some(Subject::RemoteFarm(crate::remote_farm::ID));
+        assert!(!click(&mut game, Subject::RequestRaid));
+        assert!(!click(&mut game, Subject::RequestTax));
+        assert!(!click(&mut game, Subject::VisitMembers(0)));
+        assert!(!click(&mut game, Subject::GiftDonors(0)));
+        assert!(click(&mut game, Subject::RemoteResident(GROWER)));
+        let mut corrupt = serde_json::to_value(s).unwrap();
+        corrupt["remote_family"]["aftermath"]["unavailable_grain"] = serde_json::json!(99);
+        let bad: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(
+            !bad.remote_family
+                .as_ref()
+                .unwrap()
+                .valid(bad.calendar.year, &bad.expansion.tax_sources())
+        );
+        let mut corrupt = serde_json::to_value(s).unwrap();
+        corrupt["remote_family"]["aftermath"]["elapsed"] = serde_json::json!(0.0);
+        let bad: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        let mut corrupt = serde_json::to_value(s).unwrap();
+        corrupt["remote_family"]["aftermath"] = serde_json::Value::Null;
+        let bad: Settlement = serde_json::from_value(corrupt).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        for data in [
+            &old, &equipped, &draft, &queued, &outbound, &arrival, &smoking, &ruin, &finished,
+        ] {
+            Snapshot::decode(data).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *data);
+        }
+        println!(
+            "Actual journey: {:.1}s outward, {:.1}s round trip; inaccessible grain {}, gifts {}",
+            record.outbound_seconds,
+            record.roundtrip_seconds,
+            f.aftermath.as_ref().unwrap().unavailable_grain,
+            f.aftermath.as_ref().unwrap().unavailable_gifts
+        );
+        if let Ok(folder) = std::env::var("RAID_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("equipped", equipped),
+                ("draft", draft),
+                ("queued", queued),
+                ("outbound", outbound),
+                ("arrival", arrival),
+                ("smoking", smoking),
+                ("ruin", ruin),
+                ("finished", finished),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn old_full_tool_store_issues_real_kits_and_refills_with_new_payment() {
         use crate::{
             inspection::activate_resident_chore, people::DeedKind, simulation::LogLocation as L,

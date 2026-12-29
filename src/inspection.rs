@@ -21,7 +21,7 @@ const PANEL_TOP: f32 = 20.0;
 const PANEL_HEIGHT: f32 = 356.0;
 const HOUSEHOLD_PANEL_HEIGHT: f32 = 460.0;
 const EXPANSION_PANEL_HEIGHT: f32 = 535.0;
-const HOUSEHOLD_LINKS: usize = 6;
+const HOUSEHOLD_LINKS: usize = 7;
 pub(crate) const RESIDENT_PANEL_HEIGHT: f32 = 270.0;
 const RESIDENT_PANEL_BOTTOM: f32 = 12.0;
 
@@ -543,6 +543,8 @@ pub enum Subject {
     ToggleVisit(u32, usize),
     StartVisit,
     RequestTax,
+    RequestRaid,
+    ConfirmRaid,
     CancelVisit,
     Well,
 }
@@ -588,6 +590,8 @@ impl Inspection {
                 | Subject::ToggleVisit(..)
                 | Subject::StartVisit
                 | Subject::RequestTax
+                | Subject::RequestRaid
+                | Subject::ConfirmRaid
                 | Subject::CancelVisit
                 | Subject::Well,
             ) => None,
@@ -735,7 +739,10 @@ fn input(
     }
     let has_actions = !actions.is_empty();
     for subject in actions {
-        let remote = settlement.remote_family.is_some();
+        let remote = settlement
+            .remote_family
+            .as_ref()
+            .is_some_and(|f| f.aftermath.is_none());
         match subject {
             Some(Subject::ToggleVisit(id, page))
                 if matches!(state.subject, Some(Subject::VisitMembers(_))) =>
@@ -761,13 +768,35 @@ fn input(
                 state.claimed_click = true;
                 continue;
             }
+            Some(Subject::RequestRaid) if matches!(state.subject, Some(Subject::RemoteFarm(_))) => {
+                if settlement.expansion.request_raid(remote) {
+                    state.subject = Some(Subject::VisitMembers(0));
+                }
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::ConfirmRaid)
+                if matches!(state.subject, Some(Subject::VisitMembers(_))) =>
+            {
+                if settlement.expansion.confirm_raid(remote) {
+                    state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
+                }
+                state.claimed_click = true;
+                continue;
+            }
             Some(Subject::CancelVisit) => {
                 settlement.expansion.cancel_visit();
                 state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
                 state.claimed_click = true;
                 continue;
             }
-            Some(Subject::ToggleVisit(..) | Subject::StartVisit | Subject::RequestTax) => continue,
+            Some(
+                Subject::ToggleVisit(..)
+                | Subject::StartVisit
+                | Subject::RequestTax
+                | Subject::RequestRaid
+                | Subject::ConfirmRaid,
+            ) => continue,
             _ => {}
         }
         if let Some(Subject::Resident(id)) = subject
@@ -976,7 +1005,9 @@ fn pick_subject<'a>(
     }
     if let Some(f) = &s.remote_family {
         for id in crate::remote_farm::family::MEMBERS {
-            let pose = f.pose(id).expect("independent resident");
+            let Some(pose) = f.pose(id) else {
+                continue;
+            };
             let p = pose.position;
             let half = pose.scale * 0.78;
             if let Some(distance) = ray_box(
@@ -1243,6 +1274,22 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 crate::remote_farm::CENTER.distance(Vec2::new(2., 0.))
             );
             if let Some(f) = &s.remote_family {
+                if let Some(a) = &f.aftermath {
+                    return format!(
+                        "{header}\nHOME LOST | Y{} {}\nTorsten died. Sigrid and Yrsa survive.\nRelations: broken\n{}\n{} grain sacks and {} gifts inaccessible.\nNo active crops or food production.\nNo further expeditions until recovery.\n{}\n{}",
+                        a.date.year,
+                        a.date.season().label(),
+                        if a.elapsed < crate::remote_farm::family::AFTERMATH_SECONDS {
+                            "Smoke rising from the ruins"
+                        } else {
+                            "Charred ruins remain"
+                        },
+                        a.unavailable_grain,
+                        a.unavailable_gifts,
+                        s.expansion.visit_summary(s),
+                        s.expansion.tax_summary()
+                    );
+                }
                 format!(
                     "{header}\nTorsten, Sigrid and Yrsa\nRelations: {}\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nGift: {} stored / {} eaten\nMeals: {} | Missed: {}\n{}\n{}\n{}",
                     s.expansion.relationship(f),
@@ -1270,7 +1317,12 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .filter_map(|id| s.people.get(*id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let (title, purpose) = if s.expansion.tax_requested() {
+            let (title, purpose) = if s.expansion.raid_requested() {
+                (
+                    "RAID LIND FARM",
+                    "Permanent loss of life and home. Survivors will lose their food and livelihood. No loot. Confirm only if you accept this consequence.",
+                )
+            } else if s.expansion.tax_requested() {
                 (
                     "REQUEST TAX",
                     "Lind may refuse: friendship and two own sacks required at pickup. First selected adult carries one sack home only if agreed.",
@@ -1281,8 +1333,13 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     "A peaceful visit; no food or equipment changes hands.",
                 )
             };
+            let eligible = if s.expansion.raid_requested() {
+                "equipped settled adults"
+            } else {
+                "settled adults"
+            };
             format!(
-                "{title}\nSelect 2-4 settled adults (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\n{purpose}\nThey are unavailable for chores until home.",
+                "{title}\nSelect 2-4 {eligible} (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\n{purpose}\nThey are unavailable for chores until home.",
                 page + 1,
                 ids.len(),
                 names
@@ -1291,6 +1348,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::ToggleVisit(..)
         | Subject::StartVisit
         | Subject::RequestTax
+        | Subject::RequestRaid
+        | Subject::ConfirmRaid
         | Subject::CancelVisit => String::new(),
         Subject::GiftDonors(page) => format!(
             "DONATE FOOD TO LIND\nChoose a named adult (page {}).\nThen select Donate food to Lind.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThis is a real journey, not F10.",
@@ -1301,12 +1360,24 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             let Some(f) = &s.remote_family else {
                 return "Independent resident not yet active".into();
             };
+            if let Some(a) = &f.aftermath
+                && id == GROWER
+            {
+                return format!(
+                    "Torsten (#{id})\nDied at age {} | Y{} {}\nSpouse: Sigrid | Child: Yrsa\nRemembered at Lind farm.\nNo living resident or player orders.",
+                    f.age(id, a.date.year),
+                    a.date.year,
+                    a.date.season().label()
+                );
+            }
             let Some(pose) = f.pose(id) else {
                 return "Unknown independent resident".into();
             };
             let kin = match id {
                 GROWER => "Spouse: Sigrid | Child: Yrsa",
+                PARTNER if f.aftermath.is_some() => "Late spouse: Torsten | Child: Yrsa",
                 PARTNER => "Spouse: Torsten | Child: Yrsa",
+                CHILD if f.aftermath.is_some() => "Father: Torsten (deceased) | Mother: Sigrid",
                 CHILD => "Parents: Torsten and Sigrid",
                 _ => "",
             };
@@ -2286,16 +2357,25 @@ fn household_links(
             Subject::RemoteFarm(crate::remote_farm::ID),
         )];
     }
-    if matches!(subject, Subject::RemoteFarm(crate::remote_farm::ID)) && s.remote_family.is_some() {
+    if matches!(subject, Subject::RemoteFarm(crate::remote_farm::ID))
+        && let Some(f) = &s.remote_family
+    {
         let mut links: Vec<_> = crate::remote_farm::family::MEMBERS
             .into_iter()
             .map(|id| {
                 (
-                    crate::remote_farm::family::name(id).unwrap().into(),
+                    if f.aftermath.is_some() && id == crate::remote_farm::family::GROWER {
+                        "Torsten (lost)".into()
+                    } else {
+                        crate::remote_farm::family::name(id).unwrap().into()
+                    },
                     Subject::RemoteResident(id),
                 )
             })
             .collect();
+        if f.aftermath.is_some() {
+            return links;
+        }
         if s.expansion
             .residents()
             .any(|id| s.expansion.can_order_gift(id, s))
@@ -2304,7 +2384,9 @@ fn household_links(
         }
         if s.expansion.visit_editable(true) {
             links.push((
-                if s.expansion.tax_requested() {
+                if s.expansion.raid_requested() {
+                    "Raid selection".into()
+                } else if s.expansion.tax_requested() {
                     "Tax visitors".into()
                 } else {
                     "Group visit".into()
@@ -2315,6 +2397,9 @@ fn household_links(
         if s.expansion.can_request_tax(true) {
             links.push(("Request tax".into(), Subject::RequestTax));
         }
+        if s.expansion.can_request_raid(true) {
+            links.push(("Raid Lind".into(), Subject::RequestRaid));
+        }
         if s.expansion.visit_cancelable() {
             links.push(("Cancel visit".into(), Subject::CancelVisit));
         }
@@ -2324,7 +2409,10 @@ fn household_links(
         let eligible: Vec<_> = s
             .expansion
             .residents()
-            .filter(|&id| s.expansion.resident_adult_slot(id).is_some())
+            .filter(|&id| {
+                s.expansion.resident_adult_slot(id).is_some()
+                    && (!s.expansion.raid_requested() || s.expansion.has_equipment(id))
+            })
             .collect();
         let pages = eligible.len().div_ceil(3).max(1);
         let page = page % pages;
@@ -2347,14 +2435,24 @@ fn household_links(
         if pages > 1 {
             choices.push(("More".into(), Subject::VisitMembers((page + 1) % pages)));
         }
-        if s.expansion.can_start_visit(s.remote_family.is_some()) {
+        if s.expansion.can_start_visit(
+            s.remote_family
+                .as_ref()
+                .is_some_and(|f| f.aftermath.is_none()),
+        ) {
             choices.push((
-                if s.expansion.tax_requested() {
+                if s.expansion.raid_requested() {
+                    "Confirm raid".into()
+                } else if s.expansion.tax_requested() {
                     "Start tax visit".into()
                 } else {
                     "Start visit".into()
                 },
-                Subject::StartVisit,
+                if s.expansion.raid_requested() {
+                    Subject::ConfirmRaid
+                } else {
+                    Subject::StartVisit
+                },
             ));
         }
         choices.push((
@@ -2793,6 +2891,64 @@ mod tests {
             ),
             Some(Subject::RemoteResident(GROWER))
         );
+    }
+
+    #[test]
+    fn ruined_lind_can_be_inspected_without_a_ghost_resident() {
+        use crate::remote_farm::family::{CHILD, Family, GROWER, PARTNER};
+        let mut f = Family::new(1);
+        let before = f.pose(GROWER).unwrap().position;
+        assert!(f.ruin(crate::calendar::Calendar::default().date()));
+        let s = Settlement {
+            remote_family: Some(f),
+            ..default()
+        };
+        let farm = Subject::RemoteFarm(crate::remote_farm::ID);
+        let f = s.remote_family.as_ref().unwrap();
+        assert_ne!(
+            pick_subject(
+                Vec3::new(before.x, 30., before.y),
+                Vec3::NEG_Y,
+                &s,
+                std::iter::empty()
+            ),
+            Some(Subject::RemoteResident(GROWER))
+        );
+        let p = crate::remote_farm::CENTER;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, 30., p.y),
+                Vec3::NEG_Y,
+                &s,
+                std::iter::empty()
+            ),
+            Some(farm)
+        );
+        let p = crate::remote_farm::APPROACH;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, crate::landscape::height(p) + 1.2, p.y),
+                Vec3::NEG_Z,
+                &s,
+                std::iter::empty()
+            ),
+            Some(farm)
+        );
+        for id in [PARTNER, CHILD] {
+            let at = f.pose(id).unwrap().position;
+            assert_eq!(
+                pick_subject(
+                    Vec3::new(at.x, 30., at.y),
+                    Vec3::NEG_Y,
+                    &s,
+                    std::iter::empty()
+                ),
+                Some(Subject::RemoteResident(id))
+            );
+        }
+        assert!(description(Subject::RemoteResident(GROWER), &s, &[]).contains("Died at age"));
+        assert!(description(farm, &s, &[]).contains("HOME LOST"));
+        assert_eq!(household_links(farm, &s, &[]).len(), 3);
     }
 
     #[test]
