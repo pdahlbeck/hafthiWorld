@@ -5,6 +5,7 @@ use crate::{
     fishing::{CoastalTask as C, FishLocation},
     livestock::WoolLocation,
     orders::{ORDER_PANEL_BOTTOM, ORDER_PANEL_HEIGHT, OrderButton, OrderInput, OrderState},
+    remote_farm::Site,
     simulation::{HelperDuty, LogLocation, Settlement, Task, Worker},
     trade::SaltLocation,
 };
@@ -65,10 +66,11 @@ enum ResidentAction {
     MilkOwnGoat,
     MilkOwnCow,
     DonateFood,
+    DonateAlva,
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 39] = [
+    const ALL: [Self; 40] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -107,6 +109,7 @@ impl ResidentAction {
         Self::MilkOwnGoat,
         Self::MilkOwnCow,
         Self::DonateFood,
+        Self::DonateAlva,
         Self::CancelGift,
     ];
     fn label(self) -> &'static str {
@@ -149,6 +152,7 @@ impl ResidentAction {
             Self::MilkOwnGoat => "Milk own goat",
             Self::MilkOwnCow => "Milk own cow",
             Self::DonateFood => "Donate food to Lind",
+            Self::DonateAlva => "Donate food to Alva",
             Self::CancelGift => "Cancel queued gift",
         }
     }
@@ -168,6 +172,9 @@ impl ResidentAction {
         }
         if self == Self::DonateFood {
             return s.expansion.can_order_gift(id, s);
+        }
+        if self == Self::DonateAlva {
+            return s.expansion.can_order_gift_at(id, s, Site::Alva);
         }
         if self == Self::CancelGift {
             return s.expansion.can_cancel_gift(id);
@@ -374,10 +381,13 @@ impl ResidentAction {
                     Self::FeedHens if s.expansion.local_egg_order(id, true) => {
                         "Hen feeding ordered for this household."
                     }
-                    Self::DonateFood if s.expansion.order_gift(id) => {
+                    Self::DonateFood if s.expansion.order_gift(id, Site::Lind) => {
                         "Food gift queued: needs two own grain sacks and a free adult. They will walk to Lind and back."
                     }
-                    Self::DonateFood => "A gift is already queued or away.",
+                    Self::DonateAlva if s.expansion.order_gift(id, Site::Alva) => {
+                        "Food gift queued: needs two own grain sacks and a free adult. They will walk to Alva and back."
+                    }
+                    Self::DonateFood | Self::DonateAlva => "A gift is already queued or away.",
                     Self::CancelGift if s.expansion.cancel_gift(id) => {
                         "Queued food gift cancelled. No grain was taken."
                     }
@@ -539,6 +549,7 @@ pub enum Subject {
     RemoteFarm(u32),
     RemoteResident(u32),
     GiftDonors(usize),
+    AlvaGiftDonors(usize),
     VisitMembers(usize),
     ToggleVisit(u32, usize),
     StartVisit,
@@ -586,6 +597,7 @@ impl Inspection {
                 | Subject::RemoteFarm(_)
                 | Subject::RemoteResident(_)
                 | Subject::GiftDonors(_)
+                | Subject::AlvaGiftDonors(_)
                 | Subject::VisitMembers(_)
                 | Subject::ToggleVisit(..)
                 | Subject::StartVisit
@@ -1288,12 +1300,15 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             if let Some(f) = s.independent_family(site) {
                 if !site.is_lind() {
                     return format!(
-                        "{header}\nArvid, Ragna and Disa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nJourneys and agreements with Alva are not yet available.",
+                        "{header}\nArvid, Ragna and Disa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nGift: {} stored / {} eaten\n{}\nGroup visits and agreements not yet available.",
                         f.farm.phase.label(),
                         f.farm.harvests,
                         f.pantry(),
                         f.meals,
-                        f.missed
+                        f.missed,
+                        f.gift_stock(),
+                        f.gift_meals(),
+                        s.expansion.journey_summary(s, site)
                     );
                 }
                 if let Some(a) = &f.aftermath {
@@ -1322,7 +1337,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     f.gift_meals(),
                     f.meals,
                     f.missed,
-                    s.expansion.journey_summary(s),
+                    s.expansion.journey_summary(s, site),
                     s.expansion.visit_summary(s),
                     s.expansion.tax_summary()
                 )
@@ -1375,6 +1390,10 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         | Subject::CancelVisit => String::new(),
         Subject::GiftDonors(page) => format!(
             "DONATE FOOD TO LIND\nChoose a named adult (page {}).\nThen select Donate food to Lind.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThis is a real journey, not F10.",
+            page + 1
+        ),
+        Subject::AlvaGiftDonors(page) => format!(
+            "DONATE FOOD TO ALVA\nChoose a named adult (page {}).\nThen select Donate food to Alva.\nRequires two own grain sacks; one stays home.\nF8 gathers surplus automatically.\nThey walk the longer inland trail and back.",
             page + 1
         ),
         Subject::RemoteResident(id) => {
@@ -2397,7 +2416,8 @@ fn household_links(
         return s
             .independent_family(site)
             .map(|_| {
-                site.members()
+                let mut links: Vec<_> = site
+                    .members()
                     .into_iter()
                     .map(|id| {
                         (
@@ -2405,7 +2425,14 @@ fn household_links(
                             Subject::RemoteResident(id),
                         )
                     })
-                    .collect()
+                    .collect();
+                if s.expansion
+                    .residents()
+                    .any(|id| s.expansion.can_order_gift_at(id, s, site))
+                {
+                    links.push(("Donate food".into(), Subject::AlvaGiftDonors(0)));
+                }
+                links
             })
             .unwrap_or_default();
     }
@@ -2513,11 +2540,13 @@ fn household_links(
         ));
         return choices;
     }
-    if let Subject::GiftDonors(page) = subject {
+    if let Subject::GiftDonors(page) | Subject::AlvaGiftDonors(page) = subject {
+        let alva = matches!(subject, Subject::AlvaGiftDonors(_));
+        let site = if alva { Site::Alva } else { Site::Lind };
         let eligible: Vec<_> = s
             .expansion
             .residents()
-            .filter(|&id| s.expansion.can_order_gift(id, s))
+            .filter(|&id| s.expansion.can_order_gift_at(id, s, site))
             .collect();
         let pages = eligible.len().div_ceil(4).max(1);
         let page = page % pages;
@@ -2534,12 +2563,20 @@ fn household_links(
         if pages > 1 {
             choices.push((
                 "More donors".into(),
-                Subject::GiftDonors((page + 1) % pages),
+                if alva {
+                    Subject::AlvaGiftDonors((page + 1) % pages)
+                } else {
+                    Subject::GiftDonors((page + 1) % pages)
+                },
             ));
         }
         choices.push((
-            "Back to Lind".into(),
-            Subject::RemoteFarm(crate::remote_farm::ID),
+            if alva {
+                "Back to Alva".into()
+            } else {
+                "Back to Lind".into()
+            },
+            Subject::RemoteFarm(site.id()),
         ));
         return choices;
     }

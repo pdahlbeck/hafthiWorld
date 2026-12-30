@@ -439,8 +439,7 @@ impl Family {
         let f = &self.farm;
         let p = self.position - self.site.offset();
         let home = self.home();
-        (self.site.is_lind()
-            || (self.aftermath.is_none() && self.gifts.is_empty() && taxes.is_empty()))
+        (self.site.is_lind() || (self.aftermath.is_none() && taxes.is_empty()))
             && self.established_year > 0
             && self.established_year <= year
             && self.aftermath.as_ref().is_none_or(|a| {
@@ -634,7 +633,7 @@ fn setup(
         ));
         let extra = [Part::Gift, Part::Tax]
             .into_iter()
-            .filter(|_| site.is_lind());
+            .filter(|part| site.is_lind() || matches!(part, Part::Gift));
         for part in (0..GRAIN_UNITS)
             .map(Part::Sack)
             .chain([Part::Seed])
