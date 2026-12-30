@@ -1093,3 +1093,24 @@ specialty or rank. Only completed homes show these belongings; they are
 decorative rather than additional stores, goods or orders. The existing
 building collision, routes, resource meshes, and save data are unchanged.
 This is period-inspired original art, not an archaeological reconstruction.
+
+### Alva: a second independent inland farm
+
+**F11** shows Alva farm in strategy or visits its safe first-person observer
+viewpoint, about 286 m from the founding home and 79 m away from Lind.
+Press the same shortcut again to return to the exact previous camera pose;
+F10 still visits Lind. Switching directly between F10 and F11 retains the
+original return pose. Arrows retain their existing acceleration in empty
+inland corridors and slow near both farmyards. A winding western spur
+branches from the old track before Lind; map extent and the 180 saved forestry
+IDs stay the same. The two farmsteads have distinct architecture and names;
+Alva is an original period-inspired fictional location, not a reconstruction.
+
+Click Alva or its residents Arvid, Ragna and Disa. Arvid actually carries
+his own seed and harvested sacks; the family has distinct crop cycles,
+stored grain and meal clock, and no player ownership or manual chores.
+With F8 off they continue working. Old saves are unchanged while paused;
+Alva initializes when simulation resumes. Existing Lind gifts, tax, group
+journeys and the persistent ruined-house history are untouched. This
+stage adds Alva as a separate inspectable living household; journeys,
+tax, donations and conflict at Alva are not yet enabled.

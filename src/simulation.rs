@@ -119,6 +119,8 @@ pub struct Settlement {
     pub hunt: Option<crate::hunting::Hunt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_family: Option<crate::remote_farm::family::Family>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second_remote_family: Option<crate::remote_farm::family::Family>,
 }
 impl Default for Settlement {
     fn default() -> Self {
@@ -148,10 +150,24 @@ impl Default for Settlement {
             dairy: None,
             hunt: None,
             remote_family: None,
+            second_remote_family: None,
         }
     }
 }
 impl Settlement {
+    pub fn independent_family(
+        &self,
+        site: crate::remote_farm::Site,
+    ) -> Option<&crate::remote_farm::family::Family> {
+        match site {
+            crate::remote_farm::Site::Lind => self.remote_family.as_ref(),
+            crate::remote_farm::Site::Alva => self.second_remote_family.as_ref(),
+        }
+    }
+    pub fn independent_resident(&self, id: u32) -> Option<&crate::remote_farm::family::Family> {
+        self.independent_family(crate::remote_farm::family::site_for(id)?)
+    }
+
     pub fn playable() -> Self {
         let mut settlement = Self {
             household_routine: true,
@@ -239,6 +255,13 @@ impl Settlement {
                 .remote_family
                 .get_or_insert_with(|| crate::remote_farm::family::Family::new(self.calendar.year));
             family.advance(seconds, growth_seconds, &self.calendar);
+            let second = self.second_remote_family.get_or_insert_with(|| {
+                crate::remote_farm::family::Family::new_at(
+                    crate::remote_farm::Site::Alva,
+                    self.calendar.year,
+                )
+            });
+            second.advance(seconds, growth_seconds, &self.calendar);
         }
         self.forestry.advance(growth_seconds, &mut self.trees);
         self.household.hearth.advance(

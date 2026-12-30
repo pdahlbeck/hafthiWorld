@@ -761,14 +761,24 @@ fn input(
                 state.claimed_click = true;
                 continue;
             }
-            Some(Subject::RequestTax) if matches!(state.subject, Some(Subject::RemoteFarm(_))) => {
+            Some(Subject::RequestTax)
+                if matches!(
+                    state.subject,
+                    Some(Subject::RemoteFarm(crate::remote_farm::ID))
+                ) =>
+            {
                 if settlement.expansion.request_tax(remote) {
                     state.subject = Some(Subject::VisitMembers(0));
                 }
                 state.claimed_click = true;
                 continue;
             }
-            Some(Subject::RequestRaid) if matches!(state.subject, Some(Subject::RemoteFarm(_))) => {
+            Some(Subject::RequestRaid)
+                if matches!(
+                    state.subject,
+                    Some(Subject::RemoteFarm(crate::remote_farm::ID))
+                ) =>
+            {
                 if settlement.expansion.request_raid(remote) {
                     state.subject = Some(Subject::VisitMembers(0));
                 }
@@ -1003,30 +1013,32 @@ fn pick_subject<'a>(
     ) {
         hits.push((Subject::Well, distance));
     }
-    if let Some(f) = &s.remote_family {
-        for id in crate::remote_farm::family::MEMBERS {
-            let Some(pose) = f.pose(id) else {
-                continue;
-            };
-            let p = pose.position;
-            let half = pose.scale * 0.78;
-            if let Some(distance) = ray_box(
-                origin,
-                direction,
-                Vec3::new(p.x, crate::landscape::height(p) + half, p.y),
-                Vec3::new(0.30, half, 0.30),
-            ) {
-                hits.push((Subject::RemoteResident(id), distance));
+    for site in crate::remote_farm::Site::ALL {
+        if let Some(f) = s.independent_family(site) {
+            for id in site.members() {
+                let Some(pose) = f.pose(id) else {
+                    continue;
+                };
+                let p = pose.position;
+                let half = pose.scale * 0.78;
+                if let Some(distance) = ray_box(
+                    origin,
+                    direction,
+                    Vec3::new(p.x, crate::landscape::height(p) + half, p.y),
+                    Vec3::new(0.30, half, 0.30),
+                ) {
+                    hits.push((Subject::RemoteResident(id), distance));
+                }
             }
         }
-    }
-    if let Some(distance) = ray_box(
-        origin,
-        direction,
-        crate::remote_farm::inspect_center(),
-        crate::remote_farm::inspect_half(),
-    ) {
-        hits.push((Subject::RemoteFarm(crate::remote_farm::ID), distance));
+        if let Some(distance) = ray_box(
+            origin,
+            direction,
+            site.inspect_center(),
+            site.inspect_half(),
+        ) {
+            hits.push((Subject::RemoteFarm(site.id()), distance));
+        }
     }
     if s.voyage.visible() {
         let p = s.voyage.position();
@@ -1264,16 +1276,26 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             )
         }
         Subject::RemoteFarm(id) => {
-            if id != crate::remote_farm::ID {
+            let Some(site) = crate::remote_farm::Site::from_id(id) else {
                 return "Unknown inland site".into();
-            }
+            };
             let header = format!(
                 "{}\nIndependent farm | Site {}\n{:.0} m from your first home",
-                crate::remote_farm::NAME,
+                site.name(),
                 id,
-                crate::remote_farm::CENTER.distance(Vec2::new(2., 0.))
+                site.center().distance(Vec2::new(2., 0.))
             );
-            if let Some(f) = &s.remote_family {
+            if let Some(f) = s.independent_family(site) {
+                if !site.is_lind() {
+                    return format!(
+                        "{header}\nArvid, Ragna and Disa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nJourneys and agreements with Alva are not yet available.",
+                        f.farm.phase.label(),
+                        f.farm.harvests,
+                        f.pantry(),
+                        f.meals,
+                        f.missed
+                    );
+                }
                 if let Some(a) = &f.aftermath {
                     return format!(
                         "{header}\nHOME LOST | Y{} {}\nTorsten died. Sigrid and Yrsa survive.\nRelations: broken\n{}\n{} grain sacks and {} gifts inaccessible.\nNo active crops or food production.\nNo further expeditions until recovery.\n{}\n{}",
@@ -1356,8 +1378,13 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             page + 1
         ),
         Subject::RemoteResident(id) => {
-            use crate::remote_farm::family::{CHILD, GROWER, PARTNER, name};
-            let Some(f) = &s.remote_family else {
+            use crate::remote_farm::family::{
+                CHILD, GROWER, PARTNER, SECOND_CHILD, SECOND_GROWER, SECOND_PARTNER, name, site_for,
+            };
+            let Some(site) = site_for(id) else {
+                return "Unknown independent resident".into();
+            };
+            let Some(f) = s.independent_family(site) else {
                 return "Independent resident not yet active".into();
             };
             if let Some(a) = &f.aftermath
@@ -1379,12 +1406,16 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 PARTNER => "Spouse: Torsten | Child: Yrsa",
                 CHILD if f.aftermath.is_some() => "Father: Torsten (deceased) | Mother: Sigrid",
                 CHILD => "Parents: Torsten and Sigrid",
+                SECOND_GROWER => "Spouse: Ragna | Child: Disa",
+                SECOND_PARTNER => "Spouse: Arvid | Child: Disa",
+                SECOND_CHILD => "Parents: Arvid and Ragna",
                 _ => "",
             };
             format!(
-                "{} (#{id})\nAge: {} | Lind farm\n{kin}\nNow: {}\nOwn household pantry: {} sacks\nIndependent resident. No player orders.",
+                "{} (#{id})\nAge: {} | {}\n{kin}\nNow: {}\nOwn household pantry: {} sacks\nIndependent resident. No player orders.",
                 name(id).unwrap_or("Unknown"),
                 f.age(id, s.calendar.year),
+                site.name(),
                 pose.activity,
                 f.pantry()
             )
@@ -2351,11 +2382,32 @@ fn household_links(
     s: &Settlement,
     workers: &[&Worker],
 ) -> Vec<(String, Subject)> {
-    if let Subject::RemoteResident(_) = subject {
-        return vec![(
-            "Back to Lind farm".into(),
-            Subject::RemoteFarm(crate::remote_farm::ID),
-        )];
+    if let Subject::RemoteResident(id) = subject {
+        return crate::remote_farm::family::site_for(id)
+            .map(|site| {
+                vec![(
+                    format!("Back to {}", site.name()),
+                    Subject::RemoteFarm(site.id()),
+                )]
+            })
+            .unwrap_or_default();
+    }
+    if subject == Subject::RemoteFarm(crate::remote_farm::SECOND_ID) {
+        let site = crate::remote_farm::Site::Alva;
+        return s
+            .independent_family(site)
+            .map(|_| {
+                site.members()
+                    .into_iter()
+                    .map(|id| {
+                        (
+                            crate::remote_farm::family::name(id).unwrap().into(),
+                            Subject::RemoteResident(id),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
     }
     if matches!(subject, Subject::RemoteFarm(crate::remote_farm::ID))
         && let Some(f) = &s.remote_family
@@ -2890,6 +2942,80 @@ mod tests {
                 std::iter::empty()
             ),
             Some(Subject::RemoteResident(GROWER))
+        );
+    }
+
+    #[test]
+    fn alva_house_and_named_people_are_selectable_without_lind_orders() {
+        use crate::remote_farm::{
+            SECOND_APPROACH, SECOND_CENTER, Site,
+            family::{Family, SECOND_GROWER},
+        };
+        let mut s = Settlement::default();
+        s.remote_family = Some(Family::new(1));
+        s.second_remote_family = Some(Family::new_at(Site::Alva, 1));
+        let site = Subject::RemoteFarm(Site::Alva.id());
+        let p = SECOND_CENTER;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, 30., p.y),
+                Vec3::NEG_Y,
+                &s,
+                std::iter::empty()
+            ),
+            Some(site)
+        );
+        let p = SECOND_APPROACH;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, crate::landscape::height(p) + 1.4, p.y),
+                Vec3::NEG_Z,
+                &s,
+                std::iter::empty()
+            ),
+            Some(site)
+        );
+        assert!(description(site, &s, &[]).contains("Arvid, Ragna and Disa"));
+        assert_eq!(household_links(site, &s, &[]).len(), 3);
+        for id in Site::Alva.members() {
+            let target = Subject::RemoteResident(id);
+            let p = s
+                .independent_resident(id)
+                .unwrap()
+                .pose(id)
+                .unwrap()
+                .position;
+            assert_eq!(
+                pick_subject(
+                    Vec3::new(p.x, 30., p.y),
+                    Vec3::NEG_Y,
+                    &s,
+                    std::iter::empty()
+                ),
+                Some(target)
+            );
+            assert!(description(target, &s, &[]).contains("Alva farm"));
+            assert!(description(target, &s, &[]).contains("No player orders"));
+            assert_eq!(
+                household_links(target, &s, &[]),
+                vec![("Back to Alva farm".into(), site)]
+            );
+            assert!(!ResidentAction::Woodland.allowed(id, &s, None));
+        }
+        let p = s
+            .independent_resident(SECOND_GROWER)
+            .unwrap()
+            .pose(SECOND_GROWER)
+            .unwrap()
+            .position;
+        assert_eq!(
+            pick_subject(
+                Vec3::new(p.x, crate::landscape::height(p) + 0.8, p.y + 1.5),
+                Vec3::NEG_Z,
+                &s,
+                std::iter::empty()
+            ),
+            Some(Subject::RemoteResident(SECOND_GROWER))
         );
     }
 

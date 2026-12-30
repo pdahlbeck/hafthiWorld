@@ -65,7 +65,14 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     let trail_width = 0.48 + 0.14*sin(world.y*0.61) + (terrain_noise(world*4.5)-0.5)*0.24;
     let inland_wear = (1.0-smoothstep(trail_width*0.55,trail_width+0.20,abs(world.x-trail_x)))
         * smoothstep(-217.5,-216.7,world.y) * (1.0-smoothstep(-84.0,-80.0,world.y));
-    let imprint = max(local_imprint,inland_wear*0.92);
+    // Western spur from the same existing inland track to Alva.
+    let branch_t = clamp((-175.0-world.y)/104.0,0.0,1.0);
+    let branch_start = 11.0+6.0*sin(40.0*0.038)+2.0*sin(40.0*0.083);
+    let branch_x = mix(branch_start,-35.0,branch_t)
+        +2.5*sin(branch_t*6.2831853)*sin(branch_t*3.14159265);
+    let alva_wear = (1.0-smoothstep(trail_width*0.55,trail_width+0.20,abs(world.x-branch_x)))
+        *smoothstep(-281.5,-280.5,world.y)*(1.0-smoothstep(-175.0,-174.0,world.y));
+    let imprint = max(local_imprint,max(inland_wear,alva_wear)*0.92);
     let grit = terrain_noise(world*13.0);
     let tamped = terrain_noise(world*2.7)*0.72 + grit*0.28;
     let earth = mix(vec3<f32>(0.122,0.091,0.051),vec3<f32>(0.263,0.196,0.117),tamped);

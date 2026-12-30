@@ -1,4 +1,5 @@
 //! A small independent household. Own crop and received physical gifts have separate ledgers.
+use super::Site;
 use crate::{
     calendar::Calendar,
     farming::{CropPhase, Farm, GRAIN_UNITS, GrainLocation as Grain, SeedLocation as Seed},
@@ -12,6 +13,15 @@ pub const PARTNER: u32 = 1002;
 pub const CHILD: u32 = 1003;
 pub const MEMBERS: [u32; 3] = [GROWER, PARTNER, CHILD];
 const HOME: u32 = 1001;
+pub const SECOND_GROWER: u32 = 1004;
+pub const SECOND_PARTNER: u32 = 1005;
+pub const SECOND_CHILD: u32 = 1006;
+pub const SECOND_MEMBERS: [u32; 3] = [SECOND_GROWER, SECOND_PARTNER, SECOND_CHILD];
+pub fn site_for(id: u32) -> Option<Site> {
+    Site::ALL
+        .into_iter()
+        .find(|site| site.members().contains(&id))
+}
 const DOOR: Vec2 = Vec2::new(11.9, -215.9);
 const SHELF: Vec2 = Vec2::new(13.6, -215.8);
 pub const GIFT_ACCESS: Vec2 = Vec2::new(14.55, -215.25);
@@ -53,6 +63,9 @@ enum Job {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Family {
+    // Omit Lind's original implicit site from old and new Lind saves.
+    #[serde(default, skip_serializing_if = "Site::is_lind")]
+    pub site: Site,
     pub established_year: u64,
     pub farm: Farm,
     position: Vec2,
@@ -78,21 +91,28 @@ pub fn name(id: u32) -> Option<&'static str> {
         GROWER => Some("Torsten"),
         PARTNER => Some("Sigrid"),
         CHILD => Some("Yrsa"),
+        SECOND_GROWER => Some("Arvid"),
+        SECOND_PARTNER => Some("Ragna"),
+        SECOND_CHILD => Some("Disa"),
         _ => None,
     }
 }
 impl Family {
     pub fn new(year: u64) -> Self {
+        Self::new_at(Site::Lind, year)
+    }
+    pub fn new_at(site: Site, year: u64) -> Self {
         Self {
+            site,
             established_year: year,
             farm: Farm::default(),
-            position: REST,
+            position: REST + site.offset(),
             yaw: 0.,
             moving: false,
             stride_clock: 0.,
             job: Job::Rest,
             elapsed: 0.,
-            yard_clock: 0.,
+            yard_clock: if site.is_lind() { 0. } else { 5. },
             meal_clock: 0.,
             meals: 0,
             missed: 0,
@@ -101,8 +121,25 @@ impl Family {
         }
     }
 
+    fn home(&self) -> u32 {
+        if self.site.is_lind() {
+            HOME
+        } else {
+            SECOND_GROWER
+        }
+    }
+    fn meal_interval(&self) -> f64 {
+        if self.site.is_lind() {
+            MEAL_SECONDS
+        } else {
+            81.
+        }
+    }
+    fn handling_interval(&self) -> f64 {
+        if self.site.is_lind() { HANDLE } else { 2.8 }
+    }
     pub(crate) fn ruin(&mut self, date: crate::calendar::Date) -> bool {
-        if self.aftermath.is_some() {
+        if !self.site.is_lind() || self.aftermath.is_some() {
             return false;
         }
         self.aftermath = Some(Aftermath {
@@ -138,19 +175,19 @@ impl Family {
         if self.aftermath.is_some() {
             0
         } else {
-            self.farm.count(Grain::Home(HOME))
+            self.farm.count(Grain::Home(self.home()))
         }
     }
 
     pub(crate) fn give_tax(&mut self) -> Option<crate::expansion::visit::TaxSource> {
-        if self.pantry() < 2 {
+        if !self.site.is_lind() || self.pantry() < 2 {
             return None;
         }
         let index = self
             .farm
             .grain
             .iter()
-            .position(|g| *g == Grain::Home(HOME))?;
+            .position(|g| *g == Grain::Home(self.home()))?;
         self.farm.grain[index] = Grain::Taxed;
         Some(crate::expansion::visit::TaxSource {
             harvest: self.farm.harvests,
@@ -162,6 +199,9 @@ impl Family {
         let start: u64 = match id {
             GROWER => 34,
             PARTNER => 31,
+            SECOND_GROWER => 38,
+            SECOND_PARTNER => 33,
+            SECOND_CHILD => 7,
             _ => 8,
         };
         start.saturating_add(year.saturating_sub(self.established_year))
@@ -169,24 +209,25 @@ impl Family {
 
     pub fn carrying(&self, id: u32) -> bool {
         self.aftermath.is_none()
-            && id == GROWER
+            && id == self.home()
             && matches!(self.job, Job::Sow | Job::ReturnSeed | Job::Haul(_))
     }
 
     pub fn field_motion(&self, id: u32) -> bool {
         self.aftermath.is_none()
-            && id == GROWER
+            && id == self.home()
             && !self.moving
             && matches!(self.job, Job::Sow | Job::Reap)
     }
 
     fn target(&self) -> Vec2 {
-        match self.job {
-            Job::Rest => REST,
-            Job::FetchSeed | Job::ReturnSeed | Job::Haul(_) => SHELF_ACCESS,
-            Job::Sow | Job::Reap => WORK,
-            Job::PickUp(i) => ground_sack(i),
-        }
+        self.site.offset()
+            + match self.job {
+                Job::Rest => REST,
+                Job::FetchSeed | Job::ReturnSeed | Job::Haul(_) => SHELF_ACCESS,
+                Job::Sow | Job::Reap => WORK,
+                Job::PickUp(i) => ground_sack(i),
+            }
     }
 
     fn activity(&self) -> &'static str {
@@ -203,7 +244,8 @@ impl Family {
     }
 
     pub fn pose(&self, id: u32) -> Option<Pose> {
-        if id == GROWER {
+        let [grower, partner, child] = self.site.members();
+        if id == grower {
             if self.aftermath.is_some() {
                 return None;
             }
@@ -220,7 +262,7 @@ impl Family {
             });
         }
         let (points, clock, scale) = match id {
-            PARTNER => (
+            id if id == partner => (
                 [
                     DOOR,
                     DOOR + Vec2::new(0.55, 1.05),
@@ -229,7 +271,7 @@ impl Family {
                 self.yard_clock,
                 1.,
             ),
-            CHILD => (
+            id if id == child => (
                 [
                     Vec2::new(9.2, -215.2),
                     Vec2::new(9.3, -213.9),
@@ -246,13 +288,13 @@ impl Family {
         let to = points[(leg + 1) % 3];
         let d = to - from;
         let moving = t < 3.;
-        let position = from.lerp(to, (t / 3.).min(1.));
+        let position = from.lerp(to, (t / 3.).min(1.)) + self.site.offset();
         let can_pace = self
             .aftermath
             .as_ref()
             .is_none_or(|a| a.elapsed >= AFTERMATH_SECONDS);
         let facing = if self.aftermath.is_some() && !(can_pace && moving) {
-            super::CENTER - position
+            self.site.center() - position
         } else {
             d
         };
@@ -266,15 +308,15 @@ impl Family {
                 0.
             },
             activity: if self.aftermath.is_some() {
-                if id == CHILD {
+                if id == child {
                     "Displaced; staying near the ruined home"
                 } else {
                     "Mourning Torsten; home lost"
                 }
             } else {
-                match (id, moving) {
-                    (CHILD, true) => "Playing in the yard",
-                    (CHILD, false) => "Resting between games",
+                match (id == child, moving) {
+                    (true, true) => "Playing in the yard",
+                    (true, false) => "Resting between games",
                     (_, true) => "Walking around the family home",
                     _ => "Resting in the yard",
                 }
@@ -294,20 +336,22 @@ impl Family {
             self.yard_clock = (self.yard_clock + quiet_seconds * 0.4) % 24.;
             return;
         }
+        let home = self.home();
         self.yard_clock = (self.yard_clock + dt) % 24.;
         self.farm.grow(growth);
         self.meal_clock += dt;
-        while self.meal_clock >= MEAL_SECONDS {
-            self.meal_clock -= MEAL_SECONDS;
+        let interval = self.meal_interval();
+        while self.meal_clock >= interval {
+            self.meal_clock -= interval;
             if let Some(gift) = self.gifts.iter_mut().find(|g| !g.eaten) {
                 gift.eaten = true;
             } else if let Some(g) = self
                 .farm
                 .grain
                 .iter_mut()
-                .find(|g| **g == Grain::Home(HOME))
+                .find(|g| **g == Grain::Home(home))
             {
-                *g = Grain::Consumed(HOME);
+                *g = Grain::Consumed(home);
                 self.meals += 1;
             } else {
                 self.missed += 1;
@@ -329,7 +373,8 @@ impl Family {
         }
         let target = self.target();
         let delta = target - self.position;
-        let step = (dt as f32 * 1.05).min(delta.length());
+        let speed = if self.site.is_lind() { 1.05 } else { 0.96 };
+        let step = (dt as f32 * speed).min(delta.length());
         self.moving = delta.length() > 0.001;
         if self.moving {
             self.yaw = delta.x.atan2(delta.y);
@@ -347,7 +392,7 @@ impl Family {
             return;
         }
         self.elapsed += dt;
-        if self.elapsed < HANDLE {
+        if self.elapsed < self.handling_interval() {
             return;
         }
         self.elapsed = 0.;
@@ -382,7 +427,7 @@ impl Family {
                     self.farm.grain[i] = Grain::Stored;
                     assert!(self.farm.save_committed_seed(i));
                 } else {
-                    self.farm.grain[i] = Grain::Home(HOME);
+                    self.farm.grain[i] = Grain::Home(home);
                 }
                 Job::Rest
             }
@@ -392,8 +437,11 @@ impl Family {
 
     pub fn valid(&self, year: u64, taxes: &[crate::expansion::visit::TaxSource]) -> bool {
         let f = &self.farm;
-        let p = self.position;
-        self.established_year > 0
+        let p = self.position - self.site.offset();
+        let home = self.home();
+        (self.site.is_lind()
+            || (self.aftermath.is_none() && self.gifts.is_empty() && taxes.is_empty()))
+            && self.established_year > 0
             && self.established_year <= year
             && self.aftermath.as_ref().is_none_or(|a| {
                 a.date.year >= self.established_year
@@ -406,15 +454,15 @@ impl Family {
                     && a.unavailable_gifts == self.raw_gifts()
             })
             && p.is_finite()
-            && p.x >= 13.2
-            && p.x <= 16.4
-            && p.y >= -215.9
-            && p.y <= -214.
+            && p.x >= 13.2 - 0.001
+            && p.x <= 16.4 + 0.001
+            && p.y >= -215.9 - 0.001
+            && p.y <= -214. + 0.001
             && self.yaw.is_finite()
             && (0. ..=std::f32::consts::TAU).contains(&self.stride_clock)
             && (0. ..24.).contains(&self.yard_clock)
-            && (0. ..MEAL_SECONDS).contains(&self.meal_clock)
-            && (0. ..HANDLE).contains(&self.elapsed)
+            && (0. ..self.meal_interval()).contains(&self.meal_clock)
+            && (0. ..self.handling_interval()).contains(&self.elapsed)
             && (self.job != Job::Rest || self.elapsed == 0.)
             && (0. ..=crate::farming::GROW_SECONDS).contains(&f.growth)
             && !f.harvest_ordered
@@ -426,7 +474,7 @@ impl Family {
                 == usize::from(f.seed_batches_saved != 0 && f.seed_batches_saved == f.harvests)
             && f.count(Grain::Carried) == usize::from(matches!(self.job, Job::Haul(_)))
             && f.grain.iter().enumerate().all(|(i, g)| match g {
-                Grain::Home(id) | Grain::Consumed(id) => *id == HOME,
+                Grain::Home(id) | Grain::Consumed(id) => *id == home,
                 Grain::Carried => self.job == Job::Haul(i),
                 Grain::Stored
                 | Grain::Brewing(_)
@@ -454,7 +502,7 @@ impl Family {
                     .checked_mul(3)
                     .and_then(|past| {
                         past.checked_add(
-                            f.count(Grain::Consumed(HOME)) as u64 + f.count(Grain::Taxed) as u64,
+                            f.count(Grain::Consumed(home)) as u64 + f.count(Grain::Taxed) as u64,
                         )
                     })
             && (f.seeds == Seed::Carried) == matches!(self.job, Job::Sow | Job::ReturnSeed)
@@ -501,7 +549,7 @@ impl Family {
     }
 }
 
-#[derive(Component)]
+#[derive(Clone, Copy)]
 enum Part {
     Bed,
     Shelf,
@@ -511,6 +559,8 @@ enum Part {
     Gift,
     Tax,
 }
+#[derive(Component)]
+struct FarmPart(Site, Part);
 #[derive(Resource)]
 struct Colors {
     green: Handle<StandardMaterial>,
@@ -545,68 +595,75 @@ fn setup(
         green: green.clone(),
         gold,
     });
-    for row in 0..4 {
-        let p = FIELD + Vec2::new(0., row as f32 * 0.33 - 0.5);
-        commands.spawn((
-            Name::new("Lind farm soil"),
-            Mesh3d(bed.clone()),
-            MeshMaterial3d(soil.clone()),
-            at(p, 0.035).with_scale(Vec3::new(2.4, 0.065, 0.29)),
-            Visibility::Hidden,
-            Part::Bed,
-        ));
-    }
-    for (p, size, offset) in [
-        (SHELF, Vec3::new(1.45, 0.11, 0.63), 0.18),
-        (SHELF - Vec2::X * 0.52, Vec3::new(0.15, 0.18, 0.49), 0.09),
-        (SHELF + Vec2::X * 0.52, Vec3::new(0.15, 0.18, 0.49), 0.09),
-    ] {
-        commands.spawn((
-            Name::new("Lind grain rack"),
-            Mesh3d(bed.clone()),
-            MeshMaterial3d(wood.clone()),
-            at(p, offset).with_scale(size),
-            Visibility::Hidden,
-            Part::Shelf,
-        ));
-    }
-    commands.spawn((
-        Name::new("Lind barley"),
-        Mesh3d(crop),
-        MeshMaterial3d(green),
-        at(FIELD, 0.07),
-        Visibility::Hidden,
-        Part::Crop,
-    ));
     let sack = meshes.add(crate::art::grain_sack());
     let cloth = materials.add(Color::srgb(0.62, 0.48, 0.29));
-    for part in (0..GRAIN_UNITS)
-        .map(Part::Sack)
-        .chain([Part::Seed, Part::Gift, Part::Tax])
-    {
+    for site in Site::ALL {
+        let offset = site.offset();
+        for row in 0..4 {
+            let p = FIELD + offset + Vec2::new(0., row as f32 * 0.33 - 0.5);
+            commands.spawn((
+                Name::new(format!("{} soil", site.name())),
+                Mesh3d(bed.clone()),
+                MeshMaterial3d(soil.clone()),
+                at(p, 0.035).with_scale(Vec3::new(2.4, 0.065, 0.29)),
+                Visibility::Hidden,
+                FarmPart(site, Part::Bed),
+            ));
+        }
+        for (p, size, height) in [
+            (SHELF, Vec3::new(1.45, 0.11, 0.63), 0.18),
+            (SHELF - Vec2::X * 0.52, Vec3::new(0.15, 0.18, 0.49), 0.09),
+            (SHELF + Vec2::X * 0.52, Vec3::new(0.15, 0.18, 0.49), 0.09),
+        ] {
+            commands.spawn((
+                Name::new(format!("{} grain rack", site.name())),
+                Mesh3d(bed.clone()),
+                MeshMaterial3d(wood.clone()),
+                at(p + offset, height).with_scale(size),
+                Visibility::Hidden,
+                FarmPart(site, Part::Shelf),
+            ));
+        }
         commands.spawn((
-            Name::new("Lind household grain"),
-            Mesh3d(sack.clone()),
-            MeshMaterial3d(cloth.clone()),
-            Transform::default(),
+            Name::new(format!("{} barley", site.name())),
+            Mesh3d(crop.clone()),
+            MeshMaterial3d(green.clone()),
+            at(FIELD + offset, 0.07),
             Visibility::Hidden,
-            part,
+            FarmPart(site, Part::Crop),
         ));
+        let extra = [Part::Gift, Part::Tax]
+            .into_iter()
+            .filter(|_| site.is_lind());
+        for part in (0..GRAIN_UNITS)
+            .map(Part::Sack)
+            .chain([Part::Seed])
+            .chain(extra)
+        {
+            commands.spawn((
+                Name::new(format!("{} household grain", site.name())),
+                Mesh3d(sack.clone()),
+                MeshMaterial3d(cloth.clone()),
+                Transform::default(),
+                Visibility::Hidden,
+                FarmPart(site, part),
+            ));
+        }
     }
 }
 fn sync(
     s: Res<crate::simulation::Settlement>,
     colors: Res<Colors>,
     mut query: Query<(
-        &Part,
+        &FarmPart,
         &mut Transform,
         &mut Visibility,
         &mut MeshMaterial3d<StandardMaterial>,
     )>,
 ) {
-    for (part, mut tr, mut vis, mut material) in &mut query {
+    for (&FarmPart(site, part), mut tr, mut vis, mut material) in &mut query {
         *vis = Visibility::Hidden;
-        let Some(f) = &s.remote_family else {
+        let Some(f) = s.independent_family(site) else {
             continue;
         };
         // Tax already delivered to a player remains a real surviving stock.
@@ -614,8 +671,9 @@ fn sync(
         if f.aftermath.is_some() && !matches!(part, Part::Bed | Part::Tax) {
             continue;
         }
+        let offset = site.offset();
         let held = f.position + Vec2::new(f.yaw.sin(), f.yaw.cos()) * 0.34;
-        let location = match *part {
+        let location = match part {
             Part::Bed | Part::Shelf => {
                 *vis = Visibility::Inherited;
                 continue;
@@ -633,7 +691,7 @@ fn sync(
                 continue;
             }
             Part::Seed => match f.farm.seeds {
-                Seed::Stored => Some((SHELF - Vec2::X * 0.55, 0.35)),
+                Seed::Stored => Some((SHELF + offset - Vec2::X * 0.55, 0.35)),
                 Seed::Carried => Some((held, 0.96)),
                 Seed::Sown => None,
             },
@@ -646,9 +704,9 @@ fn sync(
                 continue;
             }
             Part::Sack(i) => match f.farm.grain[i] {
-                Grain::Ground => Some((ground_sack(i), 0.13)),
+                Grain::Ground => Some((ground_sack(i) + offset, 0.13)),
                 Grain::Carried => Some((held, 0.96)),
-                Grain::Home(_) => Some((shelf_sack(i), 0.35)),
+                Grain::Home(_) => Some((shelf_sack(i) + offset, 0.35)),
                 _ => None,
             },
         };
@@ -662,6 +720,44 @@ fn sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_families_walk_and_replant_without_sharing_grain_or_clocks() {
+        let mut cal = Calendar::default();
+        let mut lind = Family::new(1);
+        let mut alva = Family::new_at(Site::Alva, 1);
+        let mut alva_carry = false;
+        let mut distinct = false;
+        for _ in 0..18000 {
+            let growth = cal.advance(0.1);
+            let old = alva.position;
+            lind.advance(0.1, growth, &cal);
+            alva.advance(0.1, growth, &cal);
+            assert!(lind.valid(cal.year, &[]));
+            assert!(alva.valid(cal.year, &[]), "{alva:?}");
+            assert!(old.distance(alva.position) < 0.098);
+            for id in SECOND_MEMBERS {
+                let pose = alva.pose(id).unwrap();
+                assert!(
+                    crate::world::walkable(pose.position),
+                    "{id} {:?}",
+                    pose.position
+                );
+                assert!(lind.pose(id).is_none());
+            }
+            assert!(alva.pose(GROWER).is_none());
+            alva_carry |= alva.farm.count(Grain::Carried) == 1;
+            distinct |= lind.farm.phase != alva.farm.phase || lind.meals != alva.meals;
+        }
+        assert!(alva_carry && distinct && alva.farm.harvests >= 5 && alva.meals >= 12);
+        assert_eq!(
+            alva.meals,
+            alva.farm.harvests.saturating_sub(1) * 3
+                + alva.farm.count(Grain::Consumed(SECOND_GROWER)) as u64
+        );
+        let mut forged = alva.clone();
+        forged.farm.grain[1] = Grain::Home(GROWER);
+        assert!(!forged.valid(cal.year, &[]));
+    }
     #[test]
     fn yard_and_work_routes_stay_clear_and_family_replants_with_real_seed() {
         let mut cal = Calendar::default();

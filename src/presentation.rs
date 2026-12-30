@@ -687,7 +687,7 @@ fn hud(
         for (mut text, mut font) in &mut texts {
             font.font_size = px(16).into();
             text.0 = format!(
-                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: Lind | Strategy arrows: fast inland | G: farmstead | Z: woodland | M: timber\n{}",
+                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: Lind | F11: Alva | Strategy arrows: fast inland | G: farmstead | Z: woodland | M: timber\n{}",
                 if rig.mode == CameraMode::Strategy {
                     "STRATEGY"
                 } else {

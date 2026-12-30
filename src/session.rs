@@ -109,9 +109,14 @@ impl Snapshot {
             || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_pastures(s)
             || !s.expansion.valid_water()
-            || s.remote_family
-                .as_ref()
-                .is_some_and(|f| !f.valid(s.calendar.year, &s.expansion.tax_sources()))
+            || s.remote_family.as_ref().is_some_and(|f| {
+                f.site != crate::remote_farm::Site::Lind
+                    || !f.valid(s.calendar.year, &s.expansion.tax_sources())
+            })
+            || (s.second_remote_family.is_some() && s.remote_family.is_none())
+            || s.second_remote_family.as_ref().is_some_and(|f| {
+                f.site != crate::remote_farm::Site::Alva || !f.valid(s.calendar.year, &[])
+            })
             || !s.expansion.valid_journey(s)
             || !s.expansion.valid_visit(s)
             || !s.expansion.valid_herds(s)
@@ -4860,6 +4865,141 @@ mod tests {
         assert_eq!(after.flock.wool, before.flock.wool);
         assert_eq!(after.barter.salt, before.barter.salt);
         assert!(after.remote_family.as_ref().unwrap().pantry() >= 2);
+    }
+    #[test]
+    fn older_world_gains_alva_without_changing_lind_history_or_player_ownership() {
+        use crate::{
+            farming::GrainLocation as G,
+            inspection::{Inspection, Subject},
+            remote_farm::{
+                Site,
+                family::{SECOND_GROWER, SECOND_MEMBERS},
+            },
+        };
+        let old = std::env::var("ALVA_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let lind = before.remote_family.as_ref().unwrap();
+        let old_visit = serde_json::to_value(&before.expansion.visits).unwrap();
+        let old_gifts = serde_json::to_value(&lind.gifts).unwrap();
+        let old_tax = before.expansion.tax_sources();
+        let old_harvests = before
+            .second_remote_family
+            .as_ref()
+            .map_or(0, |f| f.farm.harvests);
+        let old_meals = before.second_remote_family.as_ref().map_or(0, |f| f.meals);
+        let original_people = before.additional_residents().collect::<Vec<_>>();
+        let export = |name: &str, data: &[u8]| {
+            if let Ok(folder) = std::env::var("ALVA_FIXTURES") {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        };
+        export("old", &old);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carrying = None;
+        let mut delivered = None;
+        let mut consumed = None;
+        for _ in 0..12000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            let f = s.independent_family(Site::Alva).unwrap();
+            assert!(f.valid(s.calendar.year, &[]));
+            assert!(SECOND_MEMBERS.iter().all(
+                |id| s.people.get(*id).is_none() && !s.additional_residents().any(|p| p == *id)
+            ));
+            if f.farm.harvests > old_harvests
+                && f.carrying(SECOND_GROWER)
+                && f.farm.count(G::Carried) == 1
+                && carrying.is_none()
+            {
+                carrying = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let f = s.independent_family(Site::Alva).unwrap();
+            if f.farm.harvests > old_harvests
+                && f.pantry() >= 2
+                && carrying.is_some()
+                && delivered.is_none()
+            {
+                delivered = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if delivered.is_some() && s.independent_family(Site::Alva).unwrap().meals > old_meals {
+                consumed = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carrying.expect("Alva carries actual harvested grain");
+        let done = delivered.expect("Alva delivers actual grain");
+        let consumed = consumed.expect("Alva consumes actual grain");
+        for (name, data) in [
+            ("carrying", &carried),
+            ("delivered", &done),
+            ("consumed", &consumed),
+        ] {
+            export(name, data);
+            Snapshot::decode(data).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.world_mut().resource_mut::<Inspection>().subject =
+                Some(Subject::RemoteFarm(Site::Alva.id()));
+            game.update();
+            assert_eq!(&bytes(&mut game), data);
+        }
+        let after = Snapshot::decode(&consumed).unwrap().settlement;
+        let now = after.remote_family.as_ref().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after.expansion.visits).unwrap(),
+            old_visit
+        );
+        assert_eq!(serde_json::to_value(&now.gifts).unwrap(), old_gifts);
+        assert_eq!(after.expansion.tax_sources(), old_tax);
+        assert!(
+            original_people
+                .iter()
+                .all(|id| after.people.get(*id).is_some())
+        );
+        if lind.aftermath.is_some() {
+            assert_eq!(
+                serde_json::to_value(&now.farm).unwrap(),
+                serde_json::to_value(&lind.farm).unwrap()
+            );
+            assert!(now.pose(crate::remote_farm::family::GROWER).is_none());
+            assert_eq!(now.pantry(), 0);
+        }
+        let f = after.second_remote_family.as_ref().unwrap();
+        assert!(f.meals > old_meals && f.farm.harvests > old_harvests && f.gifts.is_empty());
+        assert!(!crate::inspection::activate_resident_chore(
+            &mut game,
+            SECOND_GROWER,
+            "Cut timber / pause"
+        ));
+        let mut forged = Snapshot::decode(&consumed).unwrap();
+        forged
+            .settlement
+            .second_remote_family
+            .as_mut()
+            .unwrap()
+            .site = Site::Lind;
+        assert!(forged.validate().is_err());
+        let mut forged = Snapshot::decode(&consumed).unwrap();
+        forged
+            .settlement
+            .second_remote_family
+            .as_mut()
+            .unwrap()
+            .farm
+            .grain[1] = G::Home(crate::remote_farm::family::GROWER);
+        assert!(forged.validate().is_err());
     }
     #[test]
     fn expanded_landscape_does_not_change_old_simulation_snapshots() {

@@ -85,7 +85,9 @@ pub fn height(p: Vec2) -> f32 {
     }
     // Flatten only the new remote yard, with a continuous grassy verge.
     let yard = 1. - smooth(8., 15., p.distance(crate::remote_farm::CENTER));
-    original.lerp(crate::remote_farm::YARD_HEIGHT, yard)
+    let lind = original.lerp(crate::remote_farm::YARD_HEIGHT, yard);
+    let alva = 1. - smooth(8., 15., p.distance(crate::remote_farm::SECOND_CENTER));
+    lind.lerp(crate::remote_farm::SECOND_YARD_HEIGHT, alva)
 }
 pub fn normal(p: Vec2) -> Vec3 {
     let e = 0.03;

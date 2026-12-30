@@ -140,8 +140,8 @@ pub fn carried_child(s: &crate::simulation::Settlement) -> Option<Transform> {
 }
 
 pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
-    if crate::remote_farm::family::MEMBERS.contains(&id) {
-        return s.remote_family.as_ref()?.pose(id);
+    if crate::remote_farm::family::site_for(id).is_some() {
+        return s.independent_resident(id)?.pose(id);
     }
     if id == HOME_TWO_BORN {
         let age = s.people.get(id)?.age(s.calendar.year);
@@ -183,8 +183,10 @@ enum MemberVisual {
 }
 // This licensed face is male and adult. Keep it off women and children.
 fn textured_yard_actor(id: u32) -> bool {
-    id == crate::remote_farm::family::GROWER
-        || id == crate::hunting::HUNTER
+    matches!(
+        id,
+        crate::remote_farm::family::GROWER | crate::remote_farm::family::SECOND_GROWER
+    ) || id == crate::hunting::HUNTER
         || crate::expansion::member(id).is_some_and(|(_, role)| role == 0)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -195,14 +197,17 @@ enum FamilyFace {
 }
 impl FamilyFace {
     fn for_member(id: u32) -> Option<Self> {
-        if id == crate::remote_farm::family::PARTNER
-            || id == HOME_TWO_PARTNER
+        if matches!(
+            id,
+            crate::remote_farm::family::PARTNER | crate::remote_farm::family::SECOND_PARTNER
+        ) || id == HOME_TWO_PARTNER
             || crate::expansion::member(id).is_some_and(|(_, role)| role == 1)
         {
             Some(Self::Woman)
         } else if matches!(
             id,
             crate::remote_farm::family::CHILD
+                | crate::remote_farm::family::SECOND_CHILD
                 | HOME_TWO_YOUNGER
                 | 11
                 | 25
@@ -287,11 +292,14 @@ fn setup(
         .chain([crate::hunting::HUNTER, HOME_TWO_BORN])
         .chain(crate::expansion::alternate_resident_ids())
         .chain(crate::remote_farm::family::MEMBERS)
+        .chain(crate::remote_farm::family::SECOND_MEMBERS)
         .enumerate()
     {
         let wool = cloth[i % cloth.len()].clone();
-        let adult = id == crate::remote_farm::family::PARTNER
-            || id == HOME_TWO_PARTNER
+        let adult = matches!(
+            id,
+            crate::remote_farm::family::PARTNER | crate::remote_farm::family::SECOND_PARTNER
+        ) || id == HOME_TWO_PARTNER
             || textured_yard_actor(id)
             || crate::expansion::member(id).is_some_and(|(_, role)| role == 1);
         let mut body = commands.spawn((
