@@ -392,8 +392,7 @@ fn drive_graph(
             } else if settlement.expansion.forestry_felling(id) {
                 Clip::Work
             } else if settlement
-                .remote_family
-                .as_ref()
+                .independent_resident(id)
                 .is_some_and(|f| f.field_motion(id))
                 || settlement.expansion.salting_motion(id).is_some()
                 || settlement.expansion.workshop_motion(id)
@@ -523,8 +522,7 @@ fn contact_ik(
     for character in &characters {
         if let Some(id) = character.yard {
             if settlement
-                .remote_family
-                .as_ref()
+                .independent_resident(id)
                 .is_some_and(|f| f.carrying(id))
                 || settlement.expansion.gift_carrying(id)
                 || settlement.expansion.tax_carrying(id)
