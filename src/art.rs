@@ -1,6 +1,8 @@
 //! Original procedural sculpted meshes. These shapes do not define simulation or collision.
 use bevy::{asset::RenderAssetUsages, mesh::PrimitiveTopology, prelude::*};
 
+mod farmyard;
+pub(crate) use farmyard::{farmstead_gables, farmyard};
 mod booth_roof;
 pub(crate) use booth_roof::booth_roof;
 mod fishing_landing;

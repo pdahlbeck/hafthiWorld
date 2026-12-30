@@ -311,35 +311,15 @@ fn spawn_farmstead(
         MeshMaterial3d(warm_wood.clone()),
         Transform::from_xyz(2., 1.86, 2.57),
     ));
-    let gable = Mesh::new(
-        PrimitiveTopology::TriangleList,
-        RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-1.75, 0.0, 0.0], [1.75, 0.0, 0.0], [0.0, 1.12, 0.0]],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 3])
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3]);
-    for z in [-2.52, 2.52] {
-        for i in 0..15 {
-            let x = 0.32 + i as f32 * 0.24;
-            let h = (1.05 - (x - 2.).abs() * 0.60).max(0.04);
-            commands.spawn((
-                Mesh3d(cube.clone()),
-                MeshMaterial3d(timber.clone()),
-                Transform::from_xyz(x, 2.3 + h * 0.5, z).with_scale(Vec3::new(0.025, h, 0.025)),
-            ));
-        }
-    }
-    let gable = meshes.add(gable);
-    for (z, angle) in [(2.5, 0.0), (-2.5, std::f32::consts::PI)] {
-        commands.spawn((
-            Mesh3d(gable.clone()),
-            MeshMaterial3d(warm_wood.clone()),
-            Transform::from_xyz(2.0, 2.3, z).with_rotation(Quat::from_rotation_y(angle)),
-        ));
-    }
+    commands.spawn((
+        Name::new("Founding farmstead fitted plank gables"),
+        Mesh3d(meshes.add(crate::art::farmstead_gables(1))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.98,
+            ..default()
+        })),
+        Transform::from_xyz(2., 0., 0.),
+    ));
     let doorway = commands
         .spawn((
             Name::new("Founding farmstead: carved chevron doorway"),
@@ -348,6 +328,17 @@ fn spawn_farmstead(
         ))
         .id();
     crate::farmstead_detail::decorate(commands, materials, server, doorway, &cube, 1);
+    commands.spawn((
+        Name::new("Founding farmstead: personal wall and yard belongings"),
+        Mesh3d(meshes.add(crate::art::farmyard(1))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.97,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::from_xyz(2., 0., 0.).with_scale(Vec3::new(1.30, 1.24, 1.35)),
+    ));
 }
 
 fn spawn_pines(
