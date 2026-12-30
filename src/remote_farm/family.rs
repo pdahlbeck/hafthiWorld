@@ -694,7 +694,7 @@ fn sync(
                 Seed::Carried => Some((held, 0.96)),
                 Seed::Sown => None,
             },
-            Part::Gift => (f.gift_stock() > 0).then_some((SHELF + Vec2::X * 0.95, 0.14)),
+            Part::Gift => (f.gift_stock() > 0).then_some((SHELF + offset + Vec2::X * 0.95, 0.14)),
             Part::Tax => {
                 if let Some((p, y, scale)) = s.expansion.tax_pose() {
                     *vis = Visibility::Inherited;
@@ -714,6 +714,24 @@ fn sync(
             *tr = at(p, y).with_scale(Vec3::splat(0.72));
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn check_gift_visuals(world: &mut World, visible: Site, expected: bool) {
+    let mut query = world.query::<(&FarmPart, &Transform, &Visibility)>();
+    let mut count = 0;
+    for (&FarmPart(site, part), transform, visibility) in query.iter(world) {
+        if matches!(part, Part::Gift) {
+            count += 1;
+            let shown = site == visible && expected;
+            assert_eq!(*visibility == Visibility::Inherited, shown);
+            if shown {
+                let p = SHELF + site.offset() + Vec2::X * 0.95;
+                assert!(transform.translation.distance(at(p, 0.14).translation) < 0.001);
+            }
+        }
+    }
+    assert_eq!(count, Site::ALL.len());
 }
 
 #[cfg(test)]

@@ -2803,6 +2803,19 @@ mod tests {
             game.update();
             assert_eq!(&bytes(&mut game), data);
         }
+        // The visible sack must exist at Alva, not at Lind's rack.
+        // Exercise the actual Bevy presentation systems on real snapshots.
+        let mut visual = App::new();
+        visual
+            .add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>();
+        crate::remote_farm::family::install(&mut visual);
+        for (data, present) in [(&branch, false), (&delivered, true), (&eaten, false)] {
+            visual.insert_resource(Snapshot::decode(data).unwrap().settlement);
+            visual.update();
+            crate::remote_farm::family::check_gift_visuals(visual.world_mut(), Site::Alva, present);
+        }
         let finish = Snapshot::decode(&finished).unwrap();
         let s = &finish.settlement;
         assert_eq!(
