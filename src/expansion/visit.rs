@@ -739,7 +739,11 @@ impl Expansion {
         if raid_dates.len() > 1
             || raid_dates.first().copied() != aftermath.map(|a| a.date)
             || raid_dates.iter().any(|d| !d.valid_through(current))
-            || aftermath.is_some() && self.journey.is_some()
+            || aftermath.is_some()
+                && self
+                    .journey
+                    .as_ref()
+                    .is_some_and(|j| j.destination.is_lind())
         {
             return false;
         }

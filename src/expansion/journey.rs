@@ -1,9 +1,9 @@
-//! A peaceful journey to Lind. One named adult and one real local grain sack.
+//! A peaceful journey to an independent farm. One named adult and one real local grain sack.
 //! Observer speed/F10 are entirely separate from the walking simulation.
 use super::{Expansion, blocks, door, id_for, member, pantry_position, walk_actor};
 use crate::{
     farming::{GRAIN_UNITS, GrainLocation as Grain},
-    remote_farm::{self, family::GIFT_ACCESS},
+    remote_farm::{self, Site, family::GIFT_ACCESS},
     settlers::Pose,
     simulation::Settlement,
     woodland::Route,
@@ -18,6 +18,32 @@ pub(super) fn trail(i: u16) -> Vec2 {
     Vec2::new(remote_farm::trail_x(z), z)
 }
 
+const BRANCH_STEP: u16 = 190;
+fn steps(site: Site) -> u16 {
+    if site.is_lind() { STEPS } else { 398 }
+}
+fn gift_trail(site: Site, i: u16) -> Vec2 {
+    if site.is_lind() || i <= BRANCH_STEP {
+        trail(i)
+    } else {
+        let z = -80. - i as f32 * 0.5;
+        Vec2::new(remote_farm::branch_x(z), z)
+    }
+}
+fn access(site: Site) -> Vec2 {
+    GIFT_ACCESS + site.offset()
+}
+fn approach(site: Site) -> Vec2 {
+    remote_farm::APPROACH + site.offset()
+}
+fn deed(site: Site) -> crate::people::DeedKind {
+    use crate::people::DeedKind::*;
+    if site.is_lind() {
+        DeliveredFoodGift
+    } else {
+        DeliveredAlvaFoodGift
+    }
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Source {
     pub home: u32,
@@ -47,6 +73,8 @@ enum Leg {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Journey {
     pub actor: u32,
+    #[serde(default, skip_serializing_if = "Site::is_lind")]
+    pub destination: Site,
     slot: usize,
     leg: Leg,
     #[serde(with = "crate::session::vector")]
@@ -77,6 +105,16 @@ impl Journey {
         self.route = None;
     }
     fn status(&self) -> &'static str {
+        if !self.destination.is_lind() {
+            return match self.leg {
+                Leg::Queued => "Food gift queued for Alva",
+                Leg::Fetch => "Fetching a grain sack for Alva",
+                Leg::ToSeam | Leg::TrailOut => "Walking to Alva with a food gift",
+                Leg::ToShelf => "Delivering food to Alva farm",
+                Leg::ToApproach | Leg::TrailBack | Leg::ReturnHome => "Returning from Alva farm",
+                Leg::ReturnEmpty => "Returning; no spare grain",
+            };
+        }
         match self.leg {
             Leg::Queued => "Food gift queued",
             Leg::Fetch => "Fetching a grain sack for Lind",
@@ -96,12 +134,12 @@ impl Journey {
             &|p| blocks(p, e),
         )
     }
-    // A bounded 135m trail, in half-metre segments. No repeated huge A*
+    // Bounded trails in half-metre segments. No repeated huge A*
     // search and no camera shortcut, even if the player is watching elsewhere.
     fn walk_trail(&mut self, dt: f64, outbound: bool) -> bool {
         let mut budget = super::SPEED * dt as f32;
         loop {
-            let at = trail(self.waypoint);
+            let at = gift_trail(self.destination, self.waypoint);
             let d = at - self.position;
             let len = d.length();
             if len > 0.0001 {
@@ -113,7 +151,9 @@ impl Journey {
             }
             self.position = at;
             budget -= len;
-            if (outbound && self.waypoint == STEPS) || (!outbound && self.waypoint == 0) {
+            if (outbound && self.waypoint == steps(self.destination))
+                || (!outbound && self.waypoint == 0)
+            {
                 return true;
             }
             if outbound {
@@ -126,15 +166,17 @@ impl Journey {
 }
 impl Expansion {
     pub(crate) fn can_order_gift(&self, id: u32, s: &Settlement) -> bool {
+        self.can_order_gift_at(id, s, Site::Lind)
+    }
+    pub(crate) fn can_order_gift_at(&self, id: u32, s: &Settlement, site: Site) -> bool {
         self.completed_homes() >= REQUIRED_HOMES
             && self.resident_adult_slot(id).is_some()
             && self.journey.is_none()
             && self.visit.is_none()
-            && s.remote_family
-                .as_ref()
+            && s.independent_family(site)
                 .is_some_and(|f| f.aftermath.is_none() && f.gift_stock() == 0)
     }
-    pub(crate) fn order_gift(&mut self, id: u32) -> bool {
+    pub(crate) fn order_gift(&mut self, id: u32, destination: Site) -> bool {
         if self.completed_homes() < REQUIRED_HOMES || self.journey.is_some() || self.visit.is_some()
         {
             return false;
@@ -145,6 +187,7 @@ impl Expansion {
         let home = door(slot);
         self.journey = Some(Journey {
             actor: id,
+            destination,
             slot,
             leg: Leg::Queued,
             position: home,
@@ -197,18 +240,23 @@ impl Expansion {
     pub(crate) fn gift_status(&self, id: u32, s: &Settlement) -> Option<String> {
         let j = self.journey.as_ref().filter(|j| j.actor == id)?;
         Some(if j.leg == Leg::Queued {
-            if s.remote_family.as_ref().is_none_or(|f| f.gift_stock() != 0) {
-                "Gift queued: waiting for room at Lind".into()
+            if s.independent_family(j.destination)
+                .is_none_or(|f| f.aftermath.is_some() || f.gift_stock() != 0)
+            {
+                format!("Gift queued: waiting for room at {}", j.destination.name())
             } else if self.spare_grain(j.slot).is_none() {
-                "Gift queued: needs two own grain sacks".into()
+                format!(
+                    "Gift to {}: needs two own grain sacks",
+                    j.destination.name()
+                )
             } else {
-                "Gift queued: waiting for a free adult".into()
+                format!("Gift to {}: waiting for a free adult", j.destination.name())
             }
         } else {
-            format!("Lind journey: {:.0}s away", j.elapsed)
+            format!("{} journey: {:.0}s away", j.destination.name(), j.elapsed)
         })
     }
-    pub(crate) fn journey_summary(&self, s: &Settlement) -> String {
+    pub(crate) fn journey_summary(&self, s: &Settlement, site: Site) -> String {
         if let Some(j) = &self.journey {
             let name = s
                 .people
@@ -229,13 +277,16 @@ impl Expansion {
         } else if self.completed_homes() < REQUIRED_HOMES {
             format!("Gifts unlock at 8 homes ({}/8)", self.completed_homes())
         } else if s
-            .remote_family
-            .as_ref()
+            .independent_family(site)
             .is_some_and(|f| f.gift_stock() != 0)
         {
-            "Gift in Lind's pantry".into()
+            format!("Gift in {} pantry", site.name())
         } else {
-            "Select an adult: Donate food to Lind".into()
+            if site.is_lind() {
+                "Select an adult: Donate food to Lind".into()
+            } else {
+                "Select an adult: Donate food to Alva".into()
+            }
         }
     }
     pub(super) fn gift_pose(&self, id: u32) -> Option<Pose> {
@@ -271,7 +322,8 @@ impl Expansion {
         };
         if j.active()
             || self.spare_grain(j.slot).is_none()
-            || s.remote_family.as_ref().is_none_or(|f| f.gift_stock() != 0)
+            || s.independent_family(j.destination)
+                .is_none_or(|f| f.aftermath.is_some() || f.gift_stock() != 0)
         {
             return;
         }
@@ -356,13 +408,17 @@ impl Expansion {
                 }
             }
             Leg::ToShelf => {
-                if j.walk(GIFT_ACCESS, dt, self) {
+                if j.walk(access(j.destination), dt, self) {
                     let source = j.source.expect("actual carried gift");
-                    let Some(f) = s.remote_family.as_mut() else {
+                    let family = match j.destination {
+                        Site::Lind => &mut s.remote_family,
+                        Site::Alva => &mut s.second_remote_family,
+                    };
+                    let Some(f) = family.as_mut() else {
                         self.journey = Some(j);
                         return;
                     };
-                    if f.gift_stock() != 0 {
+                    if f.aftermath.is_some() || f.gift_stock() != 0 {
                         self.journey = Some(j);
                         return;
                     }
@@ -376,17 +432,14 @@ impl Expansion {
                         outbound_seconds: j.elapsed,
                         eaten: false,
                     });
-                    s.people.record(
-                        j.actor,
-                        s.calendar.date(),
-                        crate::people::DeedKind::DeliveredFoodGift,
-                    );
+                    s.people
+                        .record(j.actor, s.calendar.date(), deed(j.destination));
                     j.state(Leg::ToApproach);
                 }
             }
             Leg::ToApproach => {
-                if j.walk(remote_farm::APPROACH, dt, self) {
-                    j.waypoint = STEPS - 1;
+                if j.walk(approach(j.destination), dt, self) {
+                    j.waypoint = steps(j.destination) - 1;
                     j.state(Leg::TrailBack);
                 }
             }
@@ -411,56 +464,65 @@ impl Expansion {
     }
 
     pub(crate) fn valid_journey(&self, s: &Settlement) -> bool {
-        let history = s
-            .remote_family
-            .as_ref()
-            .map_or(&[][..], |f| f.gifts.as_slice());
-        if history.iter().enumerate().any(|(i, g)| {
-            !g.date.valid_through(s.calendar.date())
-                || !g.outbound_seconds.is_finite()
-                || super::slot_for(g.source.home).is_none()
-                || g.outbound_seconds + 2.
-                    < f64::from(
-                        GIFT_ACCESS.distance(pantry_position(g.source.home, 0)) / super::SPEED,
-                    )
-                || g.source.index >= GRAIN_UNITS
-                || g.source.harvest == 0
-                || history[..i]
+        let history = |site| {
+            s.independent_family(site)
+                .map_or(&[][..], |f| f.gifts.as_slice())
+        };
+        for site in Site::ALL {
+            let history = history(site);
+            if history.iter().enumerate().any(|(i, g)| {
+                !g.date.valid_through(s.calendar.date())
+                    || !g.outbound_seconds.is_finite()
+                    || super::slot_for(g.source.home).is_none()
+                    || g.outbound_seconds + 2.
+                        < f64::from(
+                            access(site).distance(pantry_position(g.source.home, 0)) / super::SPEED,
+                        )
+                    || g.source.index >= GRAIN_UNITS
+                    || g.source.harvest == 0
+                    || history[..i]
+                        .iter()
+                        .any(|q| q.source == g.source || q.date > g.date)
+                    || self
+                        .resident_adult_slot(g.donor)
+                        .is_none_or(|(slot, _)| id_for(slot) != g.source.home)
+                    || super::slot_for(g.source.home)
+                        .and_then(|slot| self.families.get(slot))
+                        .and_then(|f| f.field.as_ref())
+                        .is_none_or(|f| {
+                            f.farm.harvests < g.source.harvest
+                                || (f.farm.harvests == g.source.harvest
+                                    && f.farm.grain[g.source.index] != Grain::Gifted(g.source.home))
+                        })
+            }) {
+                return false;
+            }
+            if self.residents().any(|id| {
+                let from_history: Vec<_> = history
                     .iter()
-                    .any(|q| q.source == g.source || q.date > g.date)
-                || self
-                    .resident_adult_slot(g.donor)
-                    .is_none_or(|(slot, _)| id_for(slot) != g.source.home)
-                || super::slot_for(g.source.home)
-                    .and_then(|slot| self.families.get(slot))
-                    .and_then(|f| f.field.as_ref())
-                    .is_none_or(|f| {
-                        f.farm.harvests < g.source.harvest
-                            || (f.farm.harvests == g.source.harvest
-                                && f.farm.grain[g.source.index] != Grain::Gifted(g.source.home))
-                    })
-        }) {
-            return false;
+                    .filter(|g| g.donor == id)
+                    .map(|g| g.date)
+                    .collect();
+                let from_deeds: Vec<_> = s
+                    .people
+                    .get(id)
+                    .into_iter()
+                    .flat_map(|p| p.deeds.iter())
+                    .filter(|d| d.kind == deed(site))
+                    .map(|d| d.date)
+                    .collect();
+                from_history != from_deeds
+            }) {
+                return false;
+            }
+            if history.iter().filter(|g| !g.eaten).count() > 1 {
+                return false;
+            }
         }
-        if self.residents().any(|id| {
-            let from_history: Vec<_> = history
-                .iter()
-                .filter(|g| g.donor == id)
-                .map(|g| g.date)
-                .collect();
-            let from_deeds: Vec<_> = s
-                .people
-                .get(id)
-                .into_iter()
-                .flat_map(|p| p.deeds.iter())
-                .filter(|d| d.kind == crate::people::DeedKind::DeliveredFoodGift)
-                .map(|d| d.date)
-                .collect();
-            from_history != from_deeds
-        }) {
-            return false;
-        }
-        if history.iter().filter(|g| !g.eaten).count() > 1 {
+        if history(Site::Lind)
+            .iter()
+            .any(|g| history(Site::Alva).iter().any(|q| q.source == g.source))
+        {
             return false;
         }
         let j = self.journey.as_ref();
@@ -483,14 +545,17 @@ impl Expansion {
                         }),
                         Grain::Gifted(home) => {
                             home != id_for(slot)
-                                || !history.iter().any(|g| {
-                                    g.source
-                                        == Source {
-                                            home,
-                                            harvest: f.farm.harvests,
-                                            index,
-                                        }
-                                })
+                                || !Site::ALL
+                                    .into_iter()
+                                    .flat_map(|site| history(site))
+                                    .any(|g| {
+                                        g.source
+                                            == Source {
+                                                home,
+                                                harvest: f.farm.harvests,
+                                                index,
+                                            }
+                                    })
                         }
                         _ => false,
                     })
@@ -518,26 +583,27 @@ impl Expansion {
             f.yard.pose(offset).position + door(slot) - crate::homestead::DOOR
         };
         let on_trail = match j.leg {
-            Leg::TrailOut if j.waypoint > 0 && j.waypoint <= STEPS => {
+            Leg::TrailOut if j.waypoint > 0 && j.waypoint <= steps(j.destination) => {
                 crate::landscape::distance_to_segment(
                     j.position,
-                    trail(j.waypoint - 1),
-                    trail(j.waypoint),
+                    gift_trail(j.destination, j.waypoint - 1),
+                    gift_trail(j.destination, j.waypoint),
                 ) < 0.015
             }
-            Leg::TrailBack if j.waypoint < STEPS => {
+            Leg::TrailBack if j.waypoint < steps(j.destination) => {
                 crate::landscape::distance_to_segment(
                     j.position,
-                    trail(j.waypoint + 1),
-                    trail(j.waypoint),
+                    gift_trail(j.destination, j.waypoint + 1),
+                    gift_trail(j.destination, j.waypoint),
                 ) < 0.015
             }
             Leg::TrailOut | Leg::TrailBack => false,
-            Leg::ToShelf | Leg::ToApproach => j.position.distance(remote_farm::APPROACH) < 10.,
+            Leg::ToShelf | Leg::ToApproach => j.position.distance(approach(j.destination)) < 10.,
             _ => j.position.y >= -82.,
         };
         self.completed_homes() >= REQUIRED_HOMES
-            && s.remote_family.is_some()
+            && s.independent_family(j.destination)
+                .is_some_and(|f| f.aftermath.is_none())
             && j.slot == slot
             && crate::world::walkable(j.position)
             && crate::world::walkable(j.home)
@@ -549,7 +615,7 @@ impl Expansion {
                 || (j.home.distance(saved_home) < 0.001
                     && j.position.distance(j.home) <= j.elapsed as f32 * super::SPEED + 0.15))
             && j.route.as_ref().is_none_or(Route::valid)
-            && j.waypoint <= STEPS
+            && j.waypoint <= steps(j.destination)
             && (!matches!(j.leg, Leg::TrailOut | Leg::TrailBack) || j.route.is_none())
             && (j.leg != Leg::Queued || (j.elapsed == 0. && j.route.is_none()))
             && j.source.is_some() == (j.carrying() || j.delivered())
@@ -562,11 +628,11 @@ impl Expansion {
                             f.farm.harvests == source.harvest
                                 && f.farm.grain[source.index] == Grain::GiftCarried(j.actor)
                         } else {
-                            history.iter().any(|g| {
+                            history(j.destination).iter().any(|g| {
                                 g.source == source
                                     && g.donor == j.actor
                                     && j.elapsed >= g.outbound_seconds
-                                    && j.position.distance(GIFT_ACCESS)
+                                    && j.position.distance(access(j.destination))
                                         <= (j.elapsed - g.outbound_seconds) as f32 * super::SPEED
                                             + 0.15
                             })

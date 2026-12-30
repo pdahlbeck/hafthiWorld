@@ -1112,5 +1112,12 @@ stored grain and meal clock, and no player ownership or manual chores.
 With F8 off they continue working. Old saves are unchanged while paused;
 Alva initializes when simulation resumes. Existing Lind gifts, tax, group
 journeys and the persistent ruined-house history are untouched. This
-stage adds Alva as a separate inspectable living household; journeys,
-tax, donations and conflict at Alva are not yet enabled.
+stage adds Alva as a separate inspectable living household. After eight
+occupied homes, click Alva → **Donate food** → choose a named settled adult
+→ **Donate food to Alva**. The adult takes one actual own grain sack while
+leaving one at home, walks the longer western branch at the same physical
+speed, and returns after delivering it to Alva's separate gift shelf.
+Alva consumes the sack on its own ration clock. F8 gathers actual surplus;
+only one gift or group journey may be active at once. F11 is camera-only.
+Even after Lind is ruined, Alva remains a separate living recipient.
+Group visits, tax and other agreements at Alva are not yet enabled.
