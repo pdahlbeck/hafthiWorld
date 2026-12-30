@@ -7302,6 +7302,76 @@ mod tests {
     }
 
     #[test]
+    fn personal_farmyards_follow_actual_completed_houses_and_leave_saves_exact() {
+        let mut game = App::new();
+        game.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                100,
+            )))
+            .insert_resource(Time::<Fixed>::from_seconds(0.1))
+            .init_resource::<Daylight>()
+            .init_resource::<CameraRig>()
+            .add_plugins(SimulationPlugin)
+            .init_asset::<Mesh>()
+            .init_asset::<Image>()
+            .init_asset::<StandardMaterial>()
+            .add_plugins(crate::homestead::HomesteadPlugin);
+        game.update();
+        let visible_yards = |world: &mut World| {
+            let mut query = world.query::<(&Name, &Visibility)>();
+            let parts: Vec<_> = query
+                .iter(world)
+                .filter(|(name, _)| name.as_str().ends_with("personal wall and yard belongings"))
+                .map(|(_, visibility)| *visibility)
+                .collect();
+            assert_eq!(parts.len(), 9);
+            parts
+                .into_iter()
+                .filter(|v| *v != Visibility::Hidden)
+                .count()
+        };
+        assert_eq!(visible_yards(game.world_mut()), 0);
+        let full = std::env::var("DECOR_OLD_FULL")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        for (old, expected) in [
+            (Some(full), 9),
+            (
+                std::env::var("DECOR_OLD_PARTIAL")
+                    .ok()
+                    .map(|p| std::fs::read(p).unwrap()),
+                7,
+            ),
+            (
+                std::env::var("DECOR_OLD_RUIN")
+                    .ok()
+                    .map(|p| std::fs::read(p).unwrap()),
+                9,
+            ),
+        ] {
+            let Some(old) = old else {
+                continue;
+            };
+            let snapshot = Snapshot::decode(&old).unwrap();
+            let settlement = serde_json::to_value(&snapshot.settlement).unwrap();
+            let workers = serde_json::to_value(&snapshot.workers).unwrap();
+            let seconds = snapshot.seconds;
+            snapshot.restore(game.world_mut());
+            game.update();
+            assert_eq!(visible_yards(game.world_mut()), expected);
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            let restored = Snapshot::decode(&bytes(&mut game)).unwrap();
+            assert_eq!(
+                serde_json::to_value(&restored.settlement).unwrap(),
+                settlement
+            );
+            assert_eq!(serde_json::to_value(&restored.workers).unwrap(), workers);
+            assert_eq!(restored.seconds, seconds);
+            assert_eq!(visible_yards(game.world_mut()), expected);
+        }
+    }
+
+    #[test]
     fn old_hen_farms_buy_and_shear_independent_pastures() {
         use crate::{
             inspection::activate_resident_chore,

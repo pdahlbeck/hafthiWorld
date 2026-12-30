@@ -391,29 +391,17 @@ fn setup_site(
             ));
         }
     });
-    let mut gable = Mesh::new(
-        bevy::mesh::PrimitiveTopology::TriangleList,
-        bevy::asset::RenderAssetUsages::default(),
-    )
-    .with_inserted_attribute(
-        Mesh::ATTRIBUTE_POSITION,
-        vec![[-1.3, 0., 0.], [1.3, 0., 0.], [0., 0.94, 0.]],
-    )
-    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0., 0., 1.]; 3])
-    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0., 0.], [1., 0.], [0.5, 1.]]);
-    gable.generate_tangents().expect("gable UVs");
-    let gable = meshes.add(gable);
-    for (z, rotation) in [(1.72, 0.), (-1.72, std::f32::consts::PI)] {
-        commands.spawn((
-            Part { site, stage: 3 },
-            Name::new("Timber farmstead timber gable"),
-            Mesh3d(gable.clone()),
-            MeshMaterial3d(wood.clone()),
-            Transform::from_xyz(center.x, 1.825 + floor, center.y + z)
-                .with_rotation(Quat::from_rotation_y(rotation)),
-            Visibility::Hidden,
-        ));
-    }
+    commands.spawn((
+        Part { site, stage: 3 },
+        Name::new("Timber farmstead fitted plank gables"),
+        Mesh3d(meshes.add(crate::art::farmstead_gables(house))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.98,
+            ..default()
+        })),
+        Transform::from_xyz(center.x, floor, center.y),
+        Visibility::Hidden,
+    ));
     for x in [-1.26, 1.26] {
         for z in [-1.72, 1.72] {
             commands.spawn((
@@ -450,6 +438,24 @@ fn setup_site(
         ))
         .id();
     crate::farmstead_detail::decorate(commands, materials, server, doorway, &cube, house);
+    // Pure scenery; stage 4 has the same occupied-house visibility rule as
+    // the existing outdoor racks. No path, stock or save data is added.
+    commands.spawn((
+        Part { site, stage: 4 },
+        Name::new(format!(
+            "Farmstead {house}: personal wall and yard belongings"
+        )),
+        Mesh3d(meshes.add(crate::art::farmyard(house))),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            perceptual_roughness: 0.97,
+            double_sided: true,
+            cull_mode: None,
+            ..default()
+        })),
+        Transform::from_xyz(center.x, floor, center.y),
+        Visibility::Hidden,
+    ));
+
     let doorstep = center + (DOOR - CENTER);
     let shelf = doorstep + Vec2::new(-0.025, -0.25);
     commands.spawn((
@@ -595,6 +601,17 @@ mod tests {
             })
             .expect("farmstead 3 roof root");
         assert_eq!(children.len(), 3);
+        let details: Vec<_> = world
+            .query::<(Entity, &Name, &Part)>()
+            .iter(world)
+            .filter(|(_, name, part)| {
+                part.site == 1
+                    && (name.as_str() == "Timber farmstead fitted plank gables"
+                        || name.as_str().ends_with("personal wall and yard belongings"))
+            })
+            .map(|(id, _, _)| id)
+            .collect();
+        assert_eq!(details.len(), 2);
 
         for (target, visible) in [
             (Phase::Asking, false),
@@ -625,7 +642,7 @@ mod tests {
                 app.world().get::<InheritedVisibility>(root).unwrap().get(),
                 visible
             );
-            for &child in &children {
+            for &child in children.iter().chain(&details) {
                 assert!(app.world().get::<Mesh3d>(child).is_some());
                 assert_eq!(
                     app.world().get::<InheritedVisibility>(child).unwrap().get(),

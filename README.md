@@ -1078,3 +1078,18 @@ Select either adult in a settled migrant household and choose **Acquire cow**. T
 **Collect equipment** lets a named adult claim one completed, separately paid abstract equipment crate after eight occupied homes. They finish current work, physically walk to the shared equipment store, collect the existing crate and return to their previous location. The same unique paid crate identity is carried and then issued once to that person, recorded separately from toolkits. A different chore cancels an unstarted collection without removing the crate; already collected cargo still returns. Issued sets free storage room for further genuinely paid crates. The resident card shows issued equipment; no combat or real weapon types/mechanics are introduced in this stage.
 
 **Raid Lind (fictional permanent consequence).** After eight occupied homes, once at least two eligible settled adults have collected actual personal game equipment, Lind's card offers **Raid Lind**. Choose two to four equipped adults, then **Confirm raid** (the menu warns of permanent loss). Back to Lind → Cancel visit discards the selection or an unstarted trip. A confirmed group finishes its work, gathers, and walks the same real inland route; refusing tax never starts a raid. The first implemented conflict is an abstract narrative outcome, without combat controls or weapon simulation: only after the group reaches Lind does the saved event record Torsten's death and the destruction of the house. Sigrid and Yrsa survive but are displaced; after the smoke clears they pace the yard slowly. A brief stylized glow and smoke give way to a lasting damaged house, independent grain and gifts become inaccessible, and the farm no longer produces or consumes food. Its prior crop, gift and tax ledgers remain as history; no loot or new goods are credited. The group walks home and receives a dated history entry, not a reward or rank. F10, camera switching and save/load all observe the same aftermath. The site remains inspectable, including the lost resident's record, but new visits are disabled until a future recovery system exists. This is a fictional consequence, not a historical reconstruction.
+
+### Farmsteads with individual belongings
+
+The ten player farmsteads have their own permanent sidewall frame rhythms,
+pegged braces and uneven limestone edging, with a tucked-in resting ledge and
+a different hanging object beside the door (woven tray, cloth, rope, paddle or
+wooden utensils). These handcrafted, muted material details complement the
+existing individualized door motifs and thatch roofs. Fitted upright planks
+close each gable beneath the reeds, with visible timber seams rather than a
+flat dark triangle. The profiles are
+deterministic per established home, not inferred from a family member's
+specialty or rank. Only completed homes show these belongings; they are
+decorative rather than additional stores, goods or orders. The existing
+building collision, routes, resource meshes, and save data are unchanged.
+This is period-inspired original art, not an archaeological reconstruction.
