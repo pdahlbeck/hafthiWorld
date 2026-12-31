@@ -289,8 +289,14 @@ impl Settlement {
         if let Some(poultry) = &mut self.poultry {
             poultry.advance(seconds, self.household_routine);
         }
+        let water_active = self.expansion.water_active(crate::dairy::MILKER);
+        let water_queued = self.expansion.water_queued(crate::dairy::MILKER);
         if let Some(dairy) = &mut self.dairy {
-            dairy.advance(seconds, self.household_routine);
+            if water_active {
+                dairy.advance_with_lock(seconds, false, true);
+            } else {
+                dairy.advance(seconds, self.household_routine && !water_queued);
+            }
         }
         if let Some(h) = &mut self.hunt {
             h.advance(

@@ -123,13 +123,13 @@ fn setup(
         })
         .collect();
     let handle = meshes.add(crate::art::tube(&handle_points, 0.012));
-    for slot in 0..crate::expansion::SITES.len() {
+    for slot in 0..crate::expansion::water::HOME_COUNT {
         for vessel in 0..CAPACITY {
             let root = commands
                 .spawn((
                     Name::new(format!(
                         "Farmstead {} water bucket {}",
-                        crate::expansion::id_for(slot),
+                        crate::expansion::water::household(slot),
                         vessel + 1
                     )),
                     Piece::Vessel(slot, vessel),

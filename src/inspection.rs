@@ -162,7 +162,7 @@ impl ResidentAction {
             return s.poultry.is_some() && matches!(self, Self::CollectEgg | Self::FeedHens);
         }
         if id == crate::dairy::MILKER {
-            return s.dairy.is_some() && self == Self::MilkCow;
+            return s.dairy.is_some() && matches!(self, Self::MilkCow | Self::FetchWater);
         }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
@@ -421,6 +421,11 @@ impl ResidentAction {
                     }
                     Self::MilkOwnCow => "Own cow is already ordered for milking.",
                     Self::FetchWater if s.expansion.order_water(id) => {
+                        if id == crate::dairy::MILKER {
+                            if let Some(d) = &mut s.dairy {
+                                d.cancel_queued_trip();
+                            }
+                        }
                         "Water trip queued; the resident will fetch an empty bucket and bring it home filled."
                     }
                     Self::FetchWater => {
@@ -973,7 +978,10 @@ fn pick_subject<'a>(
         }
     }
     if let Some(dairy) = &s.dairy {
-        let p = dairy.milker.position;
+        let p = s
+            .expansion
+            .water_pose(crate::dairy::MILKER)
+            .map_or(dairy.milker.position, |p| p.position);
         if let Some(distance) = ray_box(
             origin,
             direction,
@@ -1325,7 +1333,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
         Subject::Well => {
             let (drawn, trips, waiting) = s.expansion.well_summary();
             format!(
-                "VILLAGE WELL\nRenewable water | {drawn} buckets drawn\nResidents on trips: {trips}\nWaiting their turn: {waiting}\nF8: household routines {}\nSelect an adult farmstead partner for Fetch water.",
+                "VILLAGE WELL\nRenewable water | {drawn} buckets drawn\nResidents on trips: {trips}\nWaiting their turn: {waiting}\nF8: household routines {}\nSelect Eilikn or a settled farmstead partner for Fetch water.",
                 if s.household_routine { "ON" } else { "OFF" }
             )
         }
@@ -1810,12 +1818,23 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     d.delivered
                 )
             });
+            let water_text = s
+                .expansion
+                .water_home(crate::expansion::water::FIRST_HOME)
+                .map_or(String::new(), |h| {
+                    format!(
+                        "\nWater: {}/{} buckets | {} used",
+                        h.stored(),
+                        crate::expansion::water::CAPACITY,
+                        h.used
+                    )
+                });
             let game = s.hunt.as_ref().map_or(0, |h| h.pantry());
             let hunt_text = s.hunt.as_ref().map_or(String::new(), |h| {
                 format!("\nGame: {game} in pantry | {} brought home", h.delivered)
             });
             format!(
-                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{fresh_text}{poultry_text}{dairy_text}{hunt_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
+                "HOUSEHOLD {id}\nResidents: {}\n{}\n\nPantry: {grain} grain / {fish} salted fish{fresh_text}{poultry_text}{dairy_text}{hunt_text}{water_text}\nFood used: {} | missed: {}\nNext ration: {}\n\nOwned firewood: {} / 3\nBurned: {} | missed: {}\n{}\nH: supply food | K: supply fuel",
                 workers.iter().filter(|w| w.home_id == id).count() + s.chore_residents().count(),
                 s.household.status(
                     grain
@@ -2143,7 +2162,9 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     {
         let _ = write!(text, "\n{standing}");
     }
-    let activity = if let Some(pose) = s.expansion.smithy_pose(id) {
+    let activity = if let Some(pose) = s.expansion.water_pose(id) {
+        Some(pose.activity)
+    } else if let Some(pose) = s.expansion.smithy_pose(id) {
         Some(pose.activity)
     } else if let Some(w) = worker {
         Some(worker_job(w))
@@ -2854,7 +2875,7 @@ mod tests {
                 .filter(|a| a.allowed(MILKER, &s, None))
                 .map(A::label)
                 .collect::<Vec<_>>(),
-            ["Milk a cow"]
+            ["Milk a cow", "Fetch water"]
         );
         assert_eq!(
             A::ALL

@@ -9,7 +9,7 @@ pub const SLOTS: usize = 3;
 pub const CAPACITY: usize = 2;
 
 pub const THRESHOLD_X: f32 = 2.0;
-const START: Vec2 = Vec2::new(THRESHOLD_X, 1.92);
+pub(crate) const START: Vec2 = Vec2::new(THRESHOLD_X, 1.92);
 const ROUTE: [Vec2; 5] = [
     Vec2::new(THRESHOLD_X, 3.40),
     Vec2::new(4.65, 3.40),
@@ -170,6 +170,10 @@ impl Dairy {
         !std::mem::replace(&mut self.manual_trip, true)
     }
 
+    pub(crate) fn cancel_queued_trip(&mut self) {
+        self.manual_trip = false;
+    }
+
     pub fn trip_queued(&self) -> bool {
         self.manual_trip
     }
@@ -226,6 +230,9 @@ impl Dairy {
     }
 
     pub fn advance(&mut self, seconds: f64, allow_new: bool) {
+        self.advance_with_lock(seconds, allow_new, false);
+    }
+    pub(crate) fn advance_with_lock(&mut self, seconds: f64, allow_new: bool, actor_away: bool) {
         if !seconds.is_finite() || seconds <= 0. {
             return;
         }
@@ -245,7 +252,9 @@ impl Dairy {
                     }
                 }
             }
-            self.advance_milker(dt, allow_new);
+            if !actor_away {
+                self.advance_milker(dt, allow_new);
+            }
         }
     }
 

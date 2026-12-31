@@ -108,7 +108,7 @@ impl Snapshot {
             || !s.expansion.valid_foresters(s)
             || !s.expansion.valid_local_poultry(s)
             || !s.expansion.valid_pastures(s)
-            || !s.expansion.valid_water()
+            || !s.expansion.valid_water(s)
             || s.remote_family.as_ref().is_some_and(|f| {
                 f.site != crate::remote_farm::Site::Lind
                     || !f.valid(s.calendar.year, &s.expansion.tax_sources())
@@ -5179,7 +5179,7 @@ mod tests {
             assert!(h.produced > 1);
             assert!(h.pantry() <= VESSELS);
         }
-        assert!(s.expansion.valid_herds(s) && s.expansion.valid_water());
+        assert!(s.expansion.valid_herds(s) && s.expansion.valid_water(s));
         let renewed = bytes(&mut game);
         let snap = Snapshot::decode(&ready).unwrap();
         let mut bad = serde_json::to_value(&snap.settlement).unwrap();
@@ -5199,6 +5199,332 @@ mod tests {
                 ("renewed.json", renewed),
             ] {
                 std::fs::write(std::path::Path::new(&dir).join(file), payload).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn founding_milker_fetches_real_water_before_second_house_and_finishes_each_cargo() {
+        use crate::{
+            dairy::{Chore, MILKER},
+            expansion::water::FIRST_HOME,
+            inspection::activate_resident_chore as click,
+            people::DeedKind,
+        };
+        let mut game = smithy_app();
+        if let Ok(path) = std::env::var("FOUNDING_WATER_EARLY_OLD") {
+            let old = std::fs::read(path).unwrap();
+            Snapshot::decode(&old).unwrap().restore(game.world_mut());
+            assert_eq!(bytes(&mut game), old);
+        } else {
+            *game.world_mut().resource_mut::<Settlement>() = Settlement::playable();
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        let old = bytes(&mut game);
+        let before = Snapshot::decode(&old).unwrap();
+        assert!(!before.settlement.homestead.arrived);
+        assert!(before.settlement.expansion.water_home(FIRST_HOME).is_none());
+        assert!(!click(&mut game, crate::poultry::CHILD, "Fetch water"));
+        assert!(click(&mut game, MILKER, "Milk a cow"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..1200 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .dairy
+                .as_ref()
+                .unwrap()
+                .milker
+                .phase
+                == Chore::Back
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        assert_eq!(
+            game.world()
+                .resource::<Settlement>()
+                .dairy
+                .as_ref()
+                .unwrap()
+                .milker
+                .phase,
+            Chore::Back
+        );
+        let first_milk = bytes(&mut game);
+        assert!(click(&mut game, MILKER, "Fetch water"));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .water_queued(MILKER)
+        );
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut filled = None;
+        let mut exited = false;
+        for _ in 0..1800 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            let d = s.dairy.as_ref().unwrap();
+            if s.expansion.water_active(MILKER) {
+                assert_eq!(d.milker.phase, Chore::Inside);
+                assert!(d.delivered >= 1);
+                exited |= s.expansion.water_pose(MILKER).unwrap().activity
+                    == "Leaving the longhouse for the well";
+            }
+            if s.expansion
+                .water_home(FIRST_HOME)
+                .is_some_and(|h| h.drawn == 1 && h.delivered == 0)
+            {
+                assert!(
+                    s.expansion
+                        .water_vessel(FIRST_HOME, 0)
+                        .is_some_and(|(_, full)| full)
+                );
+                assert_eq!(
+                    crate::settlers::pose(s, MILKER).unwrap().activity,
+                    "Carrying a full water bucket home"
+                );
+                filled = Some(bytes(&mut game));
+                break;
+            }
+        }
+        assert!(exited);
+        let filled = filled.expect("real water bucket at the well after milking");
+        Snapshot::decode(&filled).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), filled);
+        let d = game
+            .world()
+            .resource::<Settlement>()
+            .dairy
+            .as_ref()
+            .unwrap();
+        let delivered_before = d.delivered;
+        assert!(click(&mut game, MILKER, "Milk a cow"));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .water_active(MILKER)
+        );
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .dairy
+                .as_ref()
+                .unwrap()
+                .trip_queued()
+        );
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut water_home = None;
+        for _ in 0..2000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            let d = s.dairy.as_ref().unwrap();
+            if s.expansion.water_active(MILKER) {
+                assert_eq!(d.milker.phase, Chore::Inside);
+            }
+            if water_home.is_none() && s.expansion.water_home(FIRST_HOME).unwrap().stored() == 1 {
+                water_home = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.dairy.as_ref().unwrap().delivered > delivered_before
+                && s.expansion.water_home(FIRST_HOME).unwrap().used >= 1
+            {
+                break;
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let end = bytes(&mut game);
+        let s = Snapshot::decode(&end).unwrap().settlement;
+        assert!(!s.homestead.arrived);
+        assert!(s.dairy.as_ref().unwrap().delivered > delivered_before);
+        let h = s.expansion.water_home(FIRST_HOME).unwrap();
+        assert_eq!(h.drawn, 1);
+        assert_eq!(h.delivered, 1);
+        assert_eq!(h.used, 1);
+        assert!(
+            s.people
+                .get(MILKER)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BroughtWaterHome)
+                .count()
+                == 1
+        );
+        assert!(s.expansion.water_home(0).is_none());
+        let water_home = water_home.expect("actual first-home pantry vessel");
+        for saved in [&first_milk, &queued, &water_home, &end] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        let mut bad = serde_json::to_value(Snapshot::decode(&filled).unwrap().settlement).unwrap();
+        bad["expansion"]["water"][0]["trip"]["actor"] = serde_json::json!(4);
+        let invalid: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!invalid.expansion.valid_water(&invalid));
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2400 {
+            game.update();
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .water_home(FIRST_HOME)
+                .unwrap()
+                .delivered
+                > 1
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        assert!(s.expansion.water_home(FIRST_HOME).unwrap().delivered > 1);
+        assert!(s.expansion.valid_water(s));
+        let renewed = bytes(&mut game);
+        if let Ok(folder) = std::env::var("FOUNDING_WATER_FIXTURES") {
+            for (file, data) in [
+                ("old", old),
+                ("milk", first_milk),
+                ("filled", filled),
+                ("queued", queued),
+                ("delivered", water_home),
+                ("consumed", end),
+                ("renewed", renewed),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{file}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn founding_water_joins_existing_migrant_queue_without_replacing_old_records() {
+        use crate::{
+            dairy::{Chore, MILKER},
+            expansion::water::FIRST_HOME,
+            inspection::activate_resident_chore as click,
+        };
+        let old = std::env::var("FOUNDING_WATER_OLD")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        // Fallback fixture predates the original optional dairy. Authentic
+        // migration fixtures use old-version playable settlements with dairy.
+        if game.world().resource::<Settlement>().dairy.is_none() {
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .establish_yard();
+        }
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        let baseline = bytes(&mut game);
+        let prior = Snapshot::decode(&baseline).unwrap().settlement;
+        let partner = prior.expansion.member_ids(0)[1];
+        assert!(prior.expansion.water_home(FIRST_HOME).is_none());
+        assert!(click(&mut game, MILKER, "Fetch water"));
+        assert!(click(&mut game, partner, "Fetch water"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let (mut joint, mut filled) = (None, None);
+        for _ in 0..2400 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            if s.expansion.water_active(MILKER) {
+                assert_eq!(s.dairy.as_ref().unwrap().milker.phase, Chore::Inside);
+            }
+            if joint.is_none()
+                && s.expansion.water_active(MILKER)
+                && s.expansion.water_active(partner)
+            {
+                joint = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if filled.is_none()
+                && s.expansion
+                    .water_home(FIRST_HOME)
+                    .is_some_and(|h| h.drawn > h.delivered)
+            {
+                filled = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if !s.expansion.water_active(MILKER)
+                && !s.expansion.water_active(partner)
+                && s.expansion
+                    .water_home(FIRST_HOME)
+                    .is_some_and(|h| h.delivered == 1)
+                && s.expansion.water_home(0).is_some_and(|h| {
+                    h.delivered > prior.expansion.water_home(0).map_or(0, |h| h.delivered)
+                })
+            {
+                break;
+            }
+        }
+        let joint = joint.expect("actual two named concurrent trips");
+        let filled = filled.expect("founding bucket drawn");
+        game.world_mut().resource_mut::<Session>().paused = true;
+        let delivered = bytes(&mut game);
+        let s = Snapshot::decode(&delivered).unwrap().settlement;
+        assert_eq!(s.expansion.water_home(FIRST_HOME).unwrap().delivered, 1);
+        assert!(
+            s.expansion.water_home(0).unwrap().delivered
+                > prior.expansion.water_home(0).map_or(0, |h| h.delivered)
+        );
+        assert_eq!(
+            serde_json::to_value(&s.expansion.visits).unwrap(),
+            serde_json::to_value(&prior.expansion.visits).unwrap()
+        );
+        for (i, l) in prior.logs.iter().enumerate() {
+            if matches!(
+                l,
+                crate::simulation::LogLocation::CowTrade(_)
+                    | crate::simulation::LogLocation::PoultryTrade(_)
+                    | crate::simulation::LogLocation::SheepTrade(_)
+                    | crate::simulation::LogLocation::PigTrade(_)
+                    | crate::simulation::LogLocation::GoatTrade(_)
+                    | crate::simulation::LogLocation::GooseTrade(_)
+            ) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        for saved in [&joint, &filled, &delivered] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        if let Ok(folder) = std::env::var("FOUNDING_WATER_COMBINED_FIXTURES") {
+            for (file, data) in [
+                ("old", old),
+                ("joint", joint),
+                ("filled", filled),
+                ("delivered", delivered),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{file}.json")),
+                    data,
+                )
+                .unwrap();
             }
         }
     }
@@ -5248,7 +5574,7 @@ mod tests {
         for _ in 0..1800 {
             manual.update();
             let s = manual.world().resource::<Settlement>();
-            assert!(s.expansion.valid_water());
+            assert!(s.expansion.valid_water(s));
             let done = [0, 1].into_iter().all(|slot| {
                 s.expansion
                     .water_home(slot)
@@ -5317,7 +5643,7 @@ mod tests {
         for _ in 0..1400 {
             manual.update();
             let s = manual.world().resource::<Settlement>();
-            assert!(s.expansion.valid_water());
+            assert!(s.expansion.valid_water(s));
             if s.expansion.water_home(0).unwrap().delivered == 1 && !s.expansion.water_active(inga)
             {
                 break;
@@ -5345,7 +5671,7 @@ mod tests {
         for _ in 0..1000 {
             game.update();
             let s = game.world().resource::<Settlement>();
-            assert!(s.expansion.valid_water());
+            assert!(s.expansion.valid_water(s));
             let (_, trips, waiting) = s.expansion.well_summary();
             saw_queue |= waiting > 0;
             if trips >= 2
@@ -5374,7 +5700,7 @@ mod tests {
         for _ in 0..2400 {
             restored.update();
             let s = restored.world().resource::<Settlement>();
-            assert!(s.expansion.valid_water());
+            assert!(s.expansion.valid_water(s));
             if s.expansion.well_summary().1 == 0 {
                 break;
             }
@@ -5425,7 +5751,7 @@ mod tests {
         let bucket = &mut json["expansion"]["water"][0]["drawn"];
         *bucket = serde_json::json!(bucket.as_u64().unwrap() + 1);
         let invalid: Settlement = serde_json::from_value(json).unwrap();
-        assert!(!invalid.expansion.valid_water());
+        assert!(!invalid.expansion.valid_water(&invalid));
 
         if let Ok(dir) = std::env::var("WELL_FIXTURES") {
             for (file, payload) in [

@@ -395,6 +395,7 @@ impl Expansion {
             && self.wait == 0.
             && self.skill_seed.is_none()
             && self.declined == 0
+            && self.water.is_empty()
     }
     pub fn ready(&self) -> Option<usize> {
         self.families.iter().position(|f| f.phase == Phase::Asking)
@@ -870,6 +871,12 @@ fn site_clear(slot: usize, expansion: &Expansion) -> bool {
 
 pub fn advance(s: &mut Settlement, seconds: f64) {
     if !s.homestead.arrived {
+        if seconds.is_finite() && seconds > 0. {
+            let mut growth = std::mem::take(&mut s.expansion);
+            growth.claim_founding_water(s);
+            growth.advance_water(s, seconds);
+            s.expansion = growth;
+        }
         return;
     }
     salting::claim_named(s);

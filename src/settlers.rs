@@ -140,6 +140,23 @@ pub fn carried_child(s: &crate::simulation::Settlement) -> Option<Transform> {
 }
 
 pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
+    if id == crate::dairy::MILKER {
+        if let Some(pose) = s.expansion.water_pose(id) {
+            return Some(pose);
+        }
+        let m = &s.dairy.as_ref()?.milker;
+        return Some(Pose {
+            position: m.position,
+            yaw: m.facing,
+            activity: m.phase.label(),
+            scale: 1.,
+            stride: if m.phase.walking() {
+                (m.position.x * 7. + m.position.y * 5.).sin() * 0.35
+            } else {
+                0.
+            },
+        });
+    }
     if crate::remote_farm::family::site_for(id).is_some() {
         return s.independent_resident(id)?.pose(id);
     }

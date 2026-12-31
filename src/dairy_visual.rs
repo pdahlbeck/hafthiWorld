@@ -368,15 +368,22 @@ fn sync(
     let cows = std::array::from_fn::<_, COWS, _>(|i| d.cow(i));
     let m = &d.milker;
     let t = clock.0 as f32;
-    let walking = if m.phase.walking() {
+    let water_pose = settlement.expansion.water_pose(crate::dairy::MILKER);
+    let water_held = settlement
+        .expansion
+        .water_holds_bucket(crate::dairy::MILKER);
+    let water_draw = settlement.expansion.water_motion(crate::dairy::MILKER);
+    let walking = if let Some(pose) = &water_pose {
+        pose.stride / 0.35
+    } else if m.phase.walking() {
         (t * 13.0).sin()
     } else {
         0.
     };
     let crouch = if m.phase == Chore::Milking { 1. } else { 0. };
     let handling = if m.phase == Chore::Deposit { 1. } else { 0. };
-    let yaw = Quat::from_rotation_y(m.facing);
-    let at = land(m.position);
+    let yaw = Quat::from_rotation_y(water_pose.as_ref().map_or(m.facing, |p| p.yaw));
+    let at = land(water_pose.as_ref().map_or(m.position, |p| p.position));
     for (piece, mut visibility, mut tr) in &mut pieces {
         let shown =
             match *piece {
@@ -417,7 +424,11 @@ fn sync(
                     true
                 }
                 Piece::Arm(side) => {
-                    let swing = if crouch > 0. {
+                    let swing = if let Some(work) = water_draw {
+                        -0.75 + (work * 6. + side).sin() * 0.2
+                    } else if side > 0. && water_held {
+                        -0.32
+                    } else if crouch > 0. {
                         -0.87 + (t * 11. + side).sin() * 0.20
                     } else if side > 0. && m.slot.is_some() {
                         -0.15
