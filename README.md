@@ -1120,4 +1120,10 @@ speed, and returns after delivering it to Alva's separate gift shelf.
 Alva consumes the sack on its own ration clock. F8 gathers actual surplus;
 only one gift or group journey may be active at once. F11 is camera-only.
 Even after Lind is ruined, Alva remains a separate living recipient.
-Group visits, tax and other agreements at Alva are not yet enabled.
+Click **Group visit** at Alva, choose two to four named settled adults,
+then **Start visit**. They gather, walk the longer spur together, spend time
+at the farm and walk home. A completed visit establishes a friendly
+relationship only with Alva and records each visitor's dated deed;
+no free goods change hands. Existing Lind visits and gifts are untouched.
+Alva can still receive peaceful visits if Lind has been destroyed.
+Tax and other agreements at Alva are not yet enabled.

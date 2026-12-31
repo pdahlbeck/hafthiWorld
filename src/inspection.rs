@@ -551,6 +551,7 @@ pub enum Subject {
     GiftDonors(usize),
     AlvaGiftDonors(usize),
     VisitMembers(usize),
+    AlvaVisitMembers(usize),
     ToggleVisit(u32, usize),
     StartVisit,
     RequestTax,
@@ -599,6 +600,7 @@ impl Inspection {
                 | Subject::GiftDonors(_)
                 | Subject::AlvaGiftDonors(_)
                 | Subject::VisitMembers(_)
+                | Subject::AlvaVisitMembers(_)
                 | Subject::ToggleVisit(..)
                 | Subject::StartVisit
                 | Subject::RequestTax
@@ -614,7 +616,9 @@ impl Inspection {
             Some(Subject::Resident(_)) => RESIDENT_PANEL_HEIGHT,
             Some(Subject::Home | Subject::NewHome) => HOUSEHOLD_PANEL_HEIGHT,
             Some(Subject::Expansion(_)) => EXPANSION_PANEL_HEIGHT,
-            Some(Subject::RemoteFarm(_) | Subject::VisitMembers(_)) => 510.,
+            Some(
+                Subject::RemoteFarm(_) | Subject::VisitMembers(_) | Subject::AlvaVisitMembers(_),
+            ) => 510.,
             _ => PANEL_HEIGHT,
         }
     }
@@ -755,7 +759,29 @@ fn input(
             .remote_family
             .as_ref()
             .is_some_and(|f| f.aftermath.is_none());
+        let alva_remote = settlement
+            .independent_family(Site::Alva)
+            .is_some_and(|f| f.aftermath.is_none());
         match subject {
+            Some(Subject::ToggleVisit(id, page))
+                if matches!(state.subject, Some(Subject::AlvaVisitMembers(_))) =>
+            {
+                settlement
+                    .expansion
+                    .toggle_visit_member_at(id, alva_remote, Site::Alva);
+                state.subject = Some(Subject::AlvaVisitMembers(page));
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::StartVisit)
+                if matches!(state.subject, Some(Subject::AlvaVisitMembers(_))) =>
+            {
+                if settlement.expansion.start_visit_at(alva_remote, Site::Alva) {
+                    state.subject = Some(Subject::RemoteFarm(Site::Alva.id()));
+                }
+                state.claimed_click = true;
+                continue;
+            }
             Some(Subject::ToggleVisit(id, page))
                 if matches!(state.subject, Some(Subject::VisitMembers(_))) =>
             {
@@ -807,8 +833,15 @@ fn input(
                 continue;
             }
             Some(Subject::CancelVisit) => {
-                settlement.expansion.cancel_visit();
-                state.subject = Some(Subject::RemoteFarm(crate::remote_farm::ID));
+                let site = settlement
+                    .expansion
+                    .visit_destination()
+                    .unwrap_or(Site::Lind);
+                // Only the active destination's farm card offers cancellation.
+                if state.subject == Some(Subject::RemoteFarm(site.id())) {
+                    settlement.expansion.cancel_visit();
+                    state.subject = Some(Subject::RemoteFarm(site.id()));
+                }
                 state.claimed_click = true;
                 continue;
             }
@@ -1300,7 +1333,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             if let Some(f) = s.independent_family(site) {
                 if !site.is_lind() {
                     return format!(
-                        "{header}\nArvid, Ragna and Disa\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nGift: {} stored / {} eaten\n{}\nGroup visits and agreements not yet available.",
+                        "{header}\nArvid, Ragna and Disa\nRelations: {}\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nGift: {} stored / {} eaten\n{}\n{}\nTax and other agreements not yet available.",
+                        s.expansion.relationship(f),
                         f.farm.phase.label(),
                         f.farm.harvests,
                         f.pantry(),
@@ -1308,7 +1342,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                         f.missed,
                         f.gift_stock(),
                         f.gift_meals(),
-                        s.expansion.journey_summary(s, site)
+                        s.expansion.journey_summary(s, site),
+                        s.expansion.visit_summary(s, site)
                     );
                 }
                 if let Some(a) = &f.aftermath {
@@ -1323,7 +1358,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                         },
                         a.unavailable_grain,
                         a.unavailable_gifts,
-                        s.expansion.visit_summary(s),
+                        s.expansion.visit_summary(s, site),
                         s.expansion.tax_summary()
                     );
                 }
@@ -1338,7 +1373,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     f.meals,
                     f.missed,
                     s.expansion.journey_summary(s, site),
-                    s.expansion.visit_summary(s),
+                    s.expansion.visit_summary(s, site),
                     s.expansion.tax_summary()
                 )
             } else {
@@ -1347,8 +1382,21 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 )
             }
         }
-        Subject::VisitMembers(page) => {
-            let ids = s.expansion.visit_members();
+        Subject::VisitMembers(page) | Subject::AlvaVisitMembers(page) => {
+            let alva = matches!(subject, Subject::AlvaVisitMembers(_));
+            let site = if alva { Site::Alva } else { Site::Lind };
+            let available = s
+                .independent_family(site)
+                .is_some_and(|f| f.aftermath.is_none());
+            if !s.expansion.visit_editable_at(available, site) {
+                return "This group selection is no longer available. Return to the farm card."
+                    .into();
+            }
+            let ids = if s.expansion.visit_destination() == Some(site) {
+                s.expansion.visit_members()
+            } else {
+                vec![]
+            };
             let names = ids
                 .iter()
                 .filter_map(|id| s.people.get(*id).map(|p| p.name.as_str()))
@@ -1366,7 +1414,11 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 )
             } else {
                 (
-                    "VISIT LIND FARM",
+                    if alva {
+                        "VISIT ALVA FARM"
+                    } else {
+                        "VISIT LIND FARM"
+                    },
                     "A peaceful visit; no food or equipment changes hands.",
                 )
             };
@@ -1376,10 +1428,11 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 "settled adults"
             };
             format!(
-                "{title}\nSelect 2-4 {eligible} (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to Lind together.\n{purpose}\nThey are unavailable for chores until home.",
+                "{title}\nSelect 2-4 {eligible} (page {}).\nChosen {}/4: {}\nThey finish existing work, meet at the trail and walk to {} together.\n{purpose}\nThey are unavailable for chores until home.",
                 page + 1,
                 ids.len(),
-                names
+                names,
+                if alva { "Alva" } else { "Lind" }
             )
         }
         Subject::ToggleVisit(..)
@@ -2432,6 +2485,12 @@ fn household_links(
                 {
                     links.push(("Donate food".into(), Subject::AlvaGiftDonors(0)));
                 }
+                if s.expansion.visit_editable_at(true, site) {
+                    links.push(("Group visit".into(), Subject::AlvaVisitMembers(0)));
+                }
+                if s.expansion.visit_destination() == Some(site) && s.expansion.visit_cancelable() {
+                    links.push(("Cancel visit".into(), Subject::CancelVisit));
+                }
                 links
             })
             .unwrap_or_default();
@@ -2479,12 +2538,30 @@ fn household_links(
         if s.expansion.can_request_raid(true) {
             links.push(("Raid Lind".into(), Subject::RequestRaid));
         }
-        if s.expansion.visit_cancelable() {
+        if s.expansion.visit_destination() == Some(Site::Lind) && s.expansion.visit_cancelable() {
             links.push(("Cancel visit".into(), Subject::CancelVisit));
         }
         return links;
     }
-    if let Subject::VisitMembers(page) = subject {
+    if let Subject::VisitMembers(page) | Subject::AlvaVisitMembers(page) = subject {
+        let alva = matches!(subject, Subject::AlvaVisitMembers(_));
+        let site = if alva { Site::Alva } else { Site::Lind };
+        let remote = s
+            .independent_family(site)
+            .is_some_and(|f| f.aftermath.is_none());
+        if !s.expansion.visit_editable_at(remote, site) {
+            return vec![(
+                format!("Back to {}", if alva { "Alva" } else { "Lind" }),
+                Subject::RemoteFarm(site.id()),
+            )];
+        }
+        let menu = |page| {
+            if alva {
+                Subject::AlvaVisitMembers(page)
+            } else {
+                Subject::VisitMembers(page)
+            }
+        };
         let eligible: Vec<_> = s
             .expansion
             .residents()
@@ -2512,13 +2589,9 @@ fn household_links(
             })
             .collect::<Vec<_>>();
         if pages > 1 {
-            choices.push(("More".into(), Subject::VisitMembers((page + 1) % pages)));
+            choices.push(("More".into(), menu((page + 1) % pages)));
         }
-        if s.expansion.can_start_visit(
-            s.remote_family
-                .as_ref()
-                .is_some_and(|f| f.aftermath.is_none()),
-        ) {
+        if s.expansion.can_start_visit_at(remote, site) {
             choices.push((
                 if s.expansion.raid_requested() {
                     "Confirm raid".into()
@@ -2535,8 +2608,12 @@ fn household_links(
             ));
         }
         choices.push((
-            "Back to Lind".into(),
-            Subject::RemoteFarm(crate::remote_farm::ID),
+            if alva {
+                "Back to Alva".into()
+            } else {
+                "Back to Lind".into()
+            },
+            Subject::RemoteFarm(site.id()),
         ));
         return choices;
     }

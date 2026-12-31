@@ -19,10 +19,10 @@ pub(super) fn trail(i: u16) -> Vec2 {
 }
 
 const BRANCH_STEP: u16 = 190;
-fn steps(site: Site) -> u16 {
+pub(super) fn steps(site: Site) -> u16 {
     if site.is_lind() { STEPS } else { 398 }
 }
-fn gift_trail(site: Site, i: u16) -> Vec2 {
+pub(super) fn gift_trail(site: Site, i: u16) -> Vec2 {
     if site.is_lind() || i <= BRANCH_STEP {
         trail(i)
     } else {
