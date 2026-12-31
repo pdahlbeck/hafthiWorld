@@ -1,16 +1,40 @@
 //! Renewable well water is fetched by actual settled household members.
 //! Separate vessels and records avoid changing the existing food or wood ledger.
-use super::{Expansion, Phase, blocks, door, member, walk_actor};
+use super::{Expansion, Phase, blocks, door, walk_actor};
 use crate::{settlers::Pose, simulation::Settlement, woodland::Route};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub const CAPACITY: usize = 2;
+// Keep the eight old saved migrant slot numbers unchanged.
+pub const FIRST_HOME: usize = super::SITES.len();
+pub const HOME_COUNT: usize = FIRST_HOME + 1;
+pub fn household(slot: usize) -> u32 {
+    if slot == FIRST_HOME {
+        1
+    } else {
+        super::id_for(slot)
+    }
+}
+fn entrance(slot: usize) -> Vec2 {
+    if slot == FIRST_HOME {
+        crate::household::HOME_DELIVERY
+    } else {
+        door(slot)
+    }
+}
+fn queue(slot: usize) -> Vec2 {
+    QUEUE[slot]
+}
+fn doorway(p: Vec2) -> bool {
+    (p.x - crate::dairy::START.x).abs() < 0.001
+        && (crate::dairy::START.y..=crate::household::HOME_DELIVERY.y).contains(&p.y)
+}
 const FILL_SECONDS: f64 = 2.8;
 const USE_SECONDS: f64 = 38.;
 pub const CENTER: Vec2 = Vec2::new(3.3, -5.7);
 pub const DRAW: Vec2 = Vec2::new(2.35, -5.7);
-const QUEUE: [Vec2; super::SITES.len()] = [
+const QUEUE: [Vec2; HOME_COUNT] = [
     Vec2::new(2.35, -4.25),
     Vec2::new(1.45, -5.12),
     Vec2::new(1.55, -6.0),
@@ -19,6 +43,7 @@ const QUEUE: [Vec2; super::SITES.len()] = [
     Vec2::new(4.35, -6.6),
     Vec2::new(4.5, -5.65),
     Vec2::new(3.9, -4.25),
+    Vec2::new(3.15, -3.90),
 ];
 pub fn footprint(p: Vec2) -> bool {
     p.distance_squared(CENTER) < 0.69_f32.powi(2)
@@ -27,10 +52,12 @@ pub(super) fn reserved(p: Vec2, radius: f32) -> bool {
     p.distance(CENTER) < radius + 1.65 || QUEUE.iter().any(|q| p.distance(*q) < radius + 0.45)
 }
 pub fn store_position(slot: usize, vessel: usize) -> Vec2 {
-    door(slot) + Vec2::new(-0.42 + vessel as f32 * 0.27, 0.78)
+    entrance(slot) + Vec2::new(-0.42 + vessel as f32 * 0.27, 0.78)
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 enum Leg {
+    ExitHome,
+    EnterHome,
     ToQueue,
     Waiting,
     ToWell,
@@ -41,6 +68,8 @@ enum Leg {
 impl Leg {
     fn label(self) -> &'static str {
         match self {
+            Self::ExitHome => "Leaving the longhouse for the well",
+            Self::EnterHome => "Going back inside after fetching water",
             Self::ToQueue => "Walking to the village well with an empty bucket",
             Self::Waiting => "Waiting for a turn at the well",
             Self::ToWell => "Walking up to the well",
@@ -55,7 +84,12 @@ impl Leg {
     fn walking(self) -> bool {
         matches!(
             self,
-            Self::ToQueue | Self::ToWell | Self::Carry | Self::ReturnYard
+            Self::ExitHome
+                | Self::EnterHome
+                | Self::ToQueue
+                | Self::ToWell
+                | Self::Carry
+                | Self::ReturnYard
         )
     }
 }
@@ -78,6 +112,21 @@ impl Trip {
         self.route = None;
         self.work = 0.;
     }
+    // The existing dairy doorway is the only non-world-walkable strip.
+    fn walk_door(&mut self, to: Vec2, dt: f64) -> bool {
+        let d = to - self.position;
+        let step = super::SPEED * dt as f32;
+        if d.length_squared() > 0.000001 {
+            self.facing = d.x.atan2(d.y);
+        }
+        if d.length() <= step {
+            self.position = to;
+            true
+        } else {
+            self.position += d.normalize_or_zero() * step;
+            false
+        }
+    }
     fn walk(&mut self, to: Vec2, dt: f64, e: &Expansion) -> bool {
         walk_actor(
             &mut self.position,
@@ -85,7 +134,7 @@ impl Trip {
             &mut self.route,
             to,
             dt,
-            &|p| blocks(p, e),
+            &|p| blocks(p, e) || (self.actor == crate::dairy::MILKER && footprint(p)),
         )
     }
 }
@@ -141,15 +190,26 @@ impl Expansion {
     pub(crate) fn water_home(&self, slot: usize) -> Option<&WaterHome> {
         self.water.iter().find(|h| h.slot == slot)
     }
-    pub(crate) fn can_order_water(&self, id: u32) -> bool {
+    fn water_slot(&self, id: u32) -> Option<usize> {
+        if id == crate::dairy::MILKER {
+            return Some(FIRST_HOME);
+        }
         self.resident_adult_slot(id)
-            .is_some_and(|(_, offset)| offset == 1)
+            .and_then(|(slot, offset)| (offset == 1).then_some(slot))
+    }
+    pub(crate) fn can_order_water(&self, id: u32) -> bool {
+        self.water_slot(id).is_some()
+    }
+    pub(crate) fn water_queued(&self, id: u32) -> bool {
+        self.water_slot(id)
+            .and_then(|slot| self.water_home(slot))
+            .is_some_and(|h| h.queued)
     }
     pub(crate) fn order_water(&mut self, id: u32) -> bool {
         if !self.can_order_water(id) {
             return false;
         }
-        let (slot, _) = member(id).unwrap();
+        let slot = self.water_slot(id).unwrap();
         let h = self
             .water
             .iter()
@@ -169,7 +229,7 @@ impl Expansion {
         if !self.can_order_water(id) {
             return;
         }
-        let (slot, _) = member(id).unwrap();
+        let slot = self.water_slot(id).unwrap();
         if let Some(h) = self.water.iter_mut().find(|h| h.slot == slot) {
             h.queued = false;
         }
@@ -181,9 +241,9 @@ impl Expansion {
     }
     pub(crate) fn water_holds_bucket(&self, id: u32) -> bool {
         self.water.iter().any(|h| {
-            h.trip
-                .as_ref()
-                .is_some_and(|t| t.actor == id && !matches!(t.leg, Leg::Filling | Leg::ReturnYard))
+            h.trip.as_ref().is_some_and(|t| {
+                t.actor == id && !matches!(t.leg, Leg::Filling | Leg::ReturnYard | Leg::EnterHome)
+            })
         })
     }
     pub(crate) fn water_motion(&self, id: u32) -> Option<f32> {
@@ -194,7 +254,7 @@ impl Expansion {
                 .map(|t| t.work as f32)
         })
     }
-    pub(super) fn water_pose(&self, id: u32) -> Option<Pose> {
+    pub(crate) fn water_pose(&self, id: u32) -> Option<Pose> {
         let t = self
             .water
             .iter()
@@ -202,7 +262,11 @@ impl Expansion {
         Some(Pose {
             position: t.position,
             yaw: t.facing,
-            scale: super::PARTNER_SCALE,
+            scale: if id == crate::dairy::MILKER {
+                1.
+            } else {
+                super::PARTNER_SCALE
+            },
             stride: if t.leg.walking() {
                 (t.position.x * 7. + t.position.y * 5.).sin() * 0.35
             } else {
@@ -215,7 +279,7 @@ impl Expansion {
         if !self.can_order_water(id) {
             return None;
         }
-        let (slot, _) = member(id)?;
+        let slot = self.water_slot(id)?;
         let h = self.water_home(slot)?;
         let mut status = format!(
             "Water: {}/{} buckets | {} used",
@@ -244,7 +308,51 @@ impl Expansion {
                 .count(),
         )
     }
+    pub(super) fn claim_founding_water(&mut self, s: &Settlement) {
+        let Some(d) = &s.dairy else {
+            return;
+        };
+        let actor = crate::dairy::MILKER;
+        let h = self.water_home(FIRST_HOME);
+        if d.milker.phase != crate::dairy::Chore::Inside
+            || d.trip_queued()
+            || h.is_some_and(|h| h.trip.is_some() || h.stored() == CAPACITY)
+            || (!s.household_routine && !h.is_some_and(|h| h.queued))
+        {
+            return;
+        }
+        let start = crate::dairy::START;
+        let blocked = |p| blocks(p, self) || footprint(p);
+        if Route::plan_avoiding(entrance(FIRST_HOME), queue(FIRST_HOME), blocked).is_none()
+            || Route::plan_avoiding(queue(FIRST_HOME), DRAW, blocked).is_none()
+            || Route::plan_avoiding(DRAW, entrance(FIRST_HOME), blocked).is_none()
+        {
+            return;
+        }
+        let i = self
+            .water
+            .iter()
+            .position(|h| h.slot == FIRST_HOME)
+            .unwrap_or_else(|| {
+                self.water.push(WaterHome::new(FIRST_HOME));
+                self.water.len() - 1
+            });
+        let h = &mut self.water[i];
+        let vessel = h.stock.iter().position(|b| !*b).unwrap();
+        h.queued = false;
+        h.trip = Some(Trip {
+            actor,
+            vessel,
+            position: start,
+            home: start,
+            facing: d.milker.facing,
+            route: None,
+            leg: Leg::ExitHome,
+            work: 0.,
+        });
+    }
     pub(super) fn claim_water(&mut self, s: &Settlement) {
+        self.claim_founding_water(s);
         // The user can order water while routines are disabled. Automatic
         // water comes after other job claims and never displaces a real load.
         for slot in 0..self.families.len() {
@@ -316,8 +424,21 @@ impl Expansion {
             };
             let slot = self.water[i].slot;
             match t.leg {
+                Leg::ExitHome => {
+                    if t.walk_door(entrance(slot), dt) {
+                        t.state(Leg::ToQueue);
+                    }
+                }
+                Leg::EnterHome => {
+                    if t.walk_door(t.home, dt) {
+                        if let Some(d) = &mut s.dairy {
+                            d.milker.facing = t.facing;
+                        }
+                        continue;
+                    }
+                }
                 Leg::ToQueue => {
-                    if t.walk(QUEUE[slot], dt, self) {
+                    if t.walk(queue(slot), dt, self) {
                         t.state(Leg::Waiting);
                     }
                 }
@@ -341,7 +462,7 @@ impl Expansion {
                     }
                 }
                 Leg::Carry => {
-                    if t.walk(door(slot), dt, self) {
+                    if t.walk(entrance(slot), dt, self) {
                         let h = &mut self.water[i];
                         debug_assert!(!h.stock[t.vessel]);
                         h.stock[t.vessel] = true;
@@ -355,7 +476,11 @@ impl Expansion {
                                 crate::people::DeedKind::BroughtWaterHome,
                             );
                         }
-                        t.state(Leg::ReturnYard);
+                        t.state(if slot == FIRST_HOME {
+                            Leg::EnterHome
+                        } else {
+                            Leg::ReturnYard
+                        });
                     }
                 }
                 Leg::ReturnYard => {
@@ -367,8 +492,8 @@ impl Expansion {
             self.water[i].trip = Some(t);
         }
     }
-    pub(crate) fn valid_water(&self) -> bool {
-        self.water.len() <= super::SITES.len()
+    pub(crate) fn valid_water(&self, s: &Settlement) -> bool {
+        self.water.len() <= HOME_COUNT
             && self
                 .water
                 .iter()
@@ -376,11 +501,16 @@ impl Expansion {
                 .count()
                 <= 1
             && self.water.iter().enumerate().all(|(i, h)| {
-                let Some(f) = self.families.get(h.slot) else {
+                let founding = h.slot == FIRST_HOME;
+                let f = self.families.get(h.slot);
+                if founding {
+                    if s.dairy.is_none() || s.people.get(crate::dairy::MILKER).is_none() {
+                        return false;
+                    }
+                } else if !f.is_some_and(|f| f.phase == Phase::Settled) {
                     return false;
-                };
-                f.phase == Phase::Settled
-                    && self.water[..i].iter().all(|q| q.slot != h.slot)
+                }
+                self.water[..i].iter().all(|q| q.slot != h.slot)
                     && h.used.checked_add(h.stored() as u64) == Some(h.delivered)
                     && h.delivered.checked_add(u64::from(
                         h.trip.as_ref().is_some_and(|t| t.leg == Leg::Carry),
@@ -388,18 +518,38 @@ impl Expansion {
                     && (0.0..USE_SECONDS).contains(&h.use_elapsed)
                     && (h.delivered > 0 || (h.use_elapsed == 0. && h.missed == 0))
                     && h.trip.as_ref().is_none_or(|t| {
-                        t.actor == self.member_ids(h.slot)[1]
+                        t.actor
+                            == if founding {
+                                crate::dairy::MILKER
+                            } else {
+                                self.member_ids(h.slot)[1]
+                            }
+                            && if founding {
+                                s.dairy
+                                    .as_ref()
+                                    .is_some_and(|d| d.milker.phase == crate::dairy::Chore::Inside)
+                                    && t.home == crate::dairy::START
+                                    && t.leg != Leg::ReturnYard
+                            } else {
+                                !matches!(t.leg, Leg::ExitHome | Leg::EnterHome)
+                            }
                             && !h.queued
                             && t.vessel < CAPACITY
-                            && (t.leg == Leg::ReturnYard || !h.stock[t.vessel])
+                            && (matches!(t.leg, Leg::ReturnYard | Leg::EnterHome)
+                                || !h.stock[t.vessel])
                             && !self.other_specialist_active(t.actor)
                             && !self.hunt_active(t.actor)
                             && !self.skiff_active(t.actor)
                             && !self.forestry_active(t.actor)
                             && self.salter_id() != Some(t.actor)
-                            && f.supplies.as_ref().is_none_or(|p| !p.partner_away())
-                            && crate::world::walkable(t.home)
-                            && crate::world::walkable(t.position)
+                            && f.and_then(|f| f.supplies.as_ref())
+                                .is_none_or(|p| !p.partner_away())
+                            && (founding || crate::world::walkable(t.home))
+                            && if matches!(t.leg, Leg::ExitHome | Leg::EnterHome) {
+                                founding && doorway(t.position) && t.route.is_none()
+                            } else {
+                                crate::world::walkable(t.position)
+                            }
                             && !footprint(t.position)
                             && t.facing.is_finite()
                             && t.route.as_ref().is_none_or(Route::valid)
@@ -425,7 +575,7 @@ impl Expansion {
         let t = h
             .trip
             .as_ref()
-            .filter(|t| t.vessel == vessel && t.leg != Leg::ReturnYard)?;
+            .filter(|t| t.vessel == vessel && !matches!(t.leg, Leg::ReturnYard | Leg::EnterHome))?;
         let full = t.leg == Leg::Carry;
         if t.leg == Leg::Filling {
             let u = (t.work / FILL_SECONDS) as f32;
@@ -436,7 +586,11 @@ impl Expansion {
             ));
         }
         let q = Quat::from_rotation_y(t.facing);
-        let scale = super::PARTNER_SCALE;
+        let scale = if slot == FIRST_HOME {
+            1.
+        } else {
+            super::PARTNER_SCALE
+        };
         let origin = Vec3::new(
             t.position.x,
             crate::landscape::height(t.position),
@@ -444,9 +598,16 @@ impl Expansion {
         );
         // Same right-hand pose as the settler's generic forward carry.
         Some((
-            Transform::from_translation(origin + q * Vec3::new(0.255, 0.42, 0.32) * scale)
-                .with_rotation(q)
-                .with_scale(Vec3::splat(scale)),
+            Transform::from_translation(
+                origin
+                    + q * if slot == FIRST_HOME {
+                        Vec3::new(0.24, 0.365, 0.19)
+                    } else {
+                        Vec3::new(0.255, 0.42, 0.32) * scale
+                    },
+            )
+            .with_rotation(q)
+            .with_scale(Vec3::splat(scale)),
             full,
         ))
     }
@@ -466,7 +627,7 @@ mod tests {
         for (i, p) in QUEUE.iter().enumerate() {
             assert!(crate::world::walkable(*p) && !footprint(*p), "{i} {p}");
             assert!(QUEUE[..i].iter().all(|q| q.distance(*p) > 0.6));
-            assert!(Route::plan(door(i), *p).is_some());
+            assert!(Route::plan(entrance(i), *p).is_some());
             assert!(Route::plan(*p, DRAW).is_some());
             for n in 0..CAPACITY {
                 assert!(crate::world::walkable(store_position(i, n)));
