@@ -71,6 +71,7 @@ impl Traveler {
                 Leg::Waiting => return "Waiting to join an Alva visit",
                 Leg::TrailOut => return "Walking together to Alva farm",
                 Leg::Arrived => return "Visiting Alva farm",
+                Leg::TaxShelf => return "Walking to Alva's grain rack",
                 Leg::TrailBack => return "Walking home from Alva farm",
                 _ => {}
             }
@@ -161,10 +162,11 @@ pub(crate) enum TaxDecision {
     Paid(TaxGrain),
 }
 impl TaxDecision {
-    fn label(&self) -> &'static str {
+    fn label(&self, site: Site) -> &'static str {
         match self {
             Self::RefusedRelations => "Refused: no established friendship",
-            Self::RefusedFood => "Refused: Lind needs its grain",
+            Self::RefusedFood if site.is_lind() => "Refused: Lind needs its grain",
+            Self::RefusedFood => "Refused: Alva needs its grain",
             Self::Paid(_) => "Agreed: one surplus grain sack",
         }
     }
@@ -237,14 +239,20 @@ impl Expansion {
         self.visit.as_ref().is_some_and(|v| v.tax_request)
     }
     pub(crate) fn can_request_tax(&self, remote: bool) -> bool {
-        self.visit_editable(remote) && self.visit.is_none() && self.tax_stock() == 0
+        self.can_request_tax_at(remote, Site::Lind)
+    }
+    pub(crate) fn can_request_tax_at(&self, remote: bool, site: Site) -> bool {
+        self.visit_editable_at(remote, site) && self.visit.is_none() && self.tax_stock() == 0
     }
     pub(crate) fn request_tax(&mut self, remote: bool) -> bool {
-        if !self.can_request_tax(remote) {
+        self.request_tax_at(remote, Site::Lind)
+    }
+    pub(crate) fn request_tax_at(&mut self, remote: bool, site: Site) -> bool {
+        if !self.can_request_tax_at(remote, site) {
             return false;
         }
         self.visit = Some(Visit {
-            destination: Site::Lind,
+            destination: site,
             members: Vec::new(),
             phase: Phase::Draft,
             elapsed: 0.,
@@ -302,10 +310,19 @@ impl Expansion {
         }
     }
     pub(crate) fn tax_sources(&self) -> Vec<TaxSource> {
+        self.tax_sources_at(Site::Lind)
+    }
+    pub(crate) fn tax_sources_at(&self, site: Site) -> Vec<TaxSource> {
         self.visits
             .iter()
+            .filter(|r| r.destination == site)
             .filter_map(|r| r.tax.as_ref()?.grain())
-            .chain(self.visit.as_ref().and_then(|v| v.tax.as_ref()?.grain()))
+            .chain(
+                self.visit
+                    .as_ref()
+                    .filter(|v| v.destination == site)
+                    .and_then(|v| v.tax.as_ref()?.grain()),
+            )
             .map(|g| g.source)
             .collect()
     }
@@ -346,15 +363,17 @@ impl Expansion {
         let p = door(super::slot_for(g.home)?) + Vec2::new(-0.74, 0.78);
         Some((p, 0.19, 0.72))
     }
-    pub(crate) fn tax_summary(&self) -> String {
+    pub(crate) fn tax_summary(&self, site: Site) -> String {
         let paid = self
             .visits
             .iter()
+            .filter(|r| r.destination == site)
             .filter(|r| r.tax.as_ref().and_then(TaxDecision::grain).is_some())
             .count();
         let refused = self
             .visits
             .iter()
+            .filter(|r| r.destination == site)
             .filter(|r| {
                 matches!(
                     r.tax,
@@ -362,11 +381,21 @@ impl Expansion {
                 )
             })
             .count();
-        let active = self.visit.as_ref().and_then(|v| v.tax.as_ref());
-        let last = active.or_else(|| self.visits.iter().rev().find_map(|r| r.tax.as_ref()));
+        let active = self
+            .visit
+            .as_ref()
+            .filter(|v| v.destination == site)
+            .and_then(|v| v.tax.as_ref());
+        let last = active.or_else(|| {
+            self.visits
+                .iter()
+                .rev()
+                .filter(|r| r.destination == site)
+                .find_map(|r| r.tax.as_ref())
+        });
         format!(
             "Tax: {paid} paid / {refused} refused\n{}",
-            last.map_or("No tax decision yet", TaxDecision::label)
+            last.map_or("No tax decision yet", |d| d.label(site))
         )
     }
     pub(crate) fn visit_members(&self) -> Vec<u32> {
@@ -654,7 +683,7 @@ impl Expansion {
             match t.leg {
                 Leg::TaxShelf | Leg::TaxReturn => {
                     let target = if t.leg == Leg::TaxShelf {
-                        crate::remote_farm::family::SHELF_ACCESS
+                        crate::remote_farm::family::SHELF_ACCESS + site.offset()
                     } else {
                         lane_point(site, i, steps(site))
                     };
@@ -666,7 +695,12 @@ impl Expansion {
                     if d.length() <= step {
                         t.position = target;
                         if t.leg == Leg::TaxShelf {
-                            let family = s.remote_family.as_mut().expect("Lind family");
+                            let family = match site {
+                                Site::Lind => &mut s.remote_family,
+                                Site::Alva => &mut s.second_remote_family,
+                            }
+                            .as_mut()
+                            .expect("Destination family");
                             v.tax = Some(if let Some(source) = family.give_tax() {
                                 TaxDecision::Paid(TaxGrain {
                                     source,
@@ -730,7 +764,7 @@ impl Expansion {
                     assert!(family.ruin(date));
                     v.raid_date = Some(date);
                 } else if v.tax_request {
-                    let family = s.remote_family.as_ref().expect("Lind family");
+                    let family = s.independent_family(site).expect("Destination family");
                     if !self.friendly(family) {
                         v.tax = Some(TaxDecision::RefusedRelations);
                     } else if family.pantry() < 2 {
@@ -766,7 +800,15 @@ impl Expansion {
                     );
                 }
                 if let Some(TaxDecision::Paid(g)) = &v.tax {
-                    s.people.record(g.carrier, date, DeedKind::BroughtLindTax);
+                    s.people.record(
+                        g.carrier,
+                        date,
+                        if site.is_lind() {
+                            DeedKind::BroughtLindTax
+                        } else {
+                            DeedKind::BroughtAlvaTax
+                        },
+                    );
                 }
                 self.visits.push(VisitRecord {
                     destination: site,
@@ -827,7 +869,7 @@ impl Expansion {
             r.members.len() < MIN
                 || !roster_valid(&r.members)
                 || s.independent_family(r.destination).is_none()
-                || (!r.destination.is_lind() && (r.raid_date.is_some() || r.tax.is_some()))
+                || (!r.destination.is_lind() && r.raid_date.is_some())
                 || r.raid_date.is_some_and(|d| {
                     d > r.date
                         || self.visits[i + 1..].iter().any(|q| q.destination.is_lind())
@@ -898,10 +940,17 @@ impl Expansion {
         }) {
             return false;
         }
-        if self.tax_stock() > 1
-            || self.residents().any(|id| {
+        if self.tax_stock() > 1 {
+            return false;
+        }
+        for site in Site::ALL {
+            if s.independent_family(site).is_none() && !self.tax_sources_at(site).is_empty() {
+                return false;
+            }
+            if self.residents().any(|id| {
                 self.visits
                     .iter()
+                    .filter(|r| r.destination == site)
                     .filter(|r| {
                         r.tax
                             .as_ref()
@@ -914,15 +963,21 @@ impl Expansion {
                         .get(id)
                         .into_iter()
                         .flat_map(|p| p.deeds.iter())
-                        .filter(|d| d.kind == DeedKind::BroughtLindTax)
+                        .filter(|d| {
+                            d.kind
+                                == if site.is_lind() {
+                                    DeedKind::BroughtLindTax
+                                } else {
+                                    DeedKind::BroughtAlvaTax
+                                }
+                        })
                         .map(|d| d.date)
                         .collect::<Vec<_>>()
-            })
-        {
-            return false;
+            }) {
+                return false;
+            }
         }
-        if (s.remote_family.is_none() && !self.tax_sources().is_empty())
-            || s.household.tax_used != 0
+        if s.household.tax_used != 0
             || s.homestead.household.tax_used != 0
             || self
                 .families
@@ -949,8 +1004,7 @@ impl Expansion {
         if self.completed_homes() < HOMES
             || self.journey.is_some()
             || s.independent_family(site).is_none()
-            || (!site.is_lind()
-                && (v.tax_request || v.raid_request || v.tax.is_some() || v.raid_date.is_some()))
+            || (!site.is_lind() && (v.raid_request || v.raid_date.is_some()))
             || (ids.is_empty() && !((v.tax_request || v.raid_request) && v.phase == Phase::Draft))
             || (v.raid_request && (v.tax_request || ids.iter().any(|&id| !self.has_equipment(id))))
             || (v.raid_date.is_some() != (v.raid_request && v.phase == Phase::Returning))
@@ -1009,7 +1063,7 @@ impl Expansion {
                     crate::landscape::distance_to_segment(
                         t.position,
                         lane_point(site, i, steps(site)),
-                        crate::remote_farm::family::SHELF_ACCESS,
+                        crate::remote_farm::family::SHELF_ACCESS + site.offset(),
                     ) < 0.015
                 }
                 Leg::TrailOut if t.waypoint > 0 && t.waypoint <= steps(site) => {
@@ -1084,6 +1138,20 @@ impl Expansion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn both_racks_have_walkable_access_from_the_first_visitor_lane() {
+        for site in Site::ALL {
+            let from = lane_point(site, 0, steps(site));
+            let to = crate::remote_farm::family::SHELF_ACCESS + site.offset();
+            for i in 0..=50 {
+                assert!(
+                    crate::world::walkable(from.lerp(to, i as f32 / 50.)),
+                    "{site:?} {i}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn four_alva_lanes_follow_the_clear_branch_with_personal_space() {
         for site in Site::ALL {

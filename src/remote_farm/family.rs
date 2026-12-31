@@ -180,7 +180,7 @@ impl Family {
     }
 
     pub(crate) fn give_tax(&mut self) -> Option<crate::expansion::visit::TaxSource> {
-        if !self.site.is_lind() || self.pantry() < 2 {
+        if self.pantry() < 2 {
             return None;
         }
         let index = self
@@ -439,7 +439,7 @@ impl Family {
         let f = &self.farm;
         let p = self.position - self.site.offset();
         let home = self.home();
-        (self.site.is_lind() || (self.aftermath.is_none() && taxes.is_empty()))
+        (self.site.is_lind() || self.aftermath.is_none())
             && self.established_year > 0
             && self.established_year <= year
             && self.aftermath.as_ref().is_none_or(|a| {

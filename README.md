@@ -1126,4 +1126,9 @@ at the farm and walk home. A completed visit establishes a friendly
 relationship only with Alva and records each visitor's dated deed;
 no free goods change hands. Existing Lind visits and gifts are untouched.
 Alva can still receive peaceful visits if Lind has been destroyed.
-Tax and other agreements at Alva are not yet enabled.
+Choose **Request tax** at Alva to ask for a surplus grain sack after
+establishing friendly relations. The farm may refuse; the first selected
+adult collects the real sack only if Alva has at least two own sacks at pickup.
+The same shared tax-food allowance and household ration apply to both farms,
+but their source ledgers and diplomatic history are independent. Lind's
+existing agreements and aftermath are unchanged.
