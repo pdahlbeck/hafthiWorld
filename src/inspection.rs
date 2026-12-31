@@ -800,6 +800,15 @@ fn input(
                 continue;
             }
             Some(Subject::RequestTax)
+                if state.subject == Some(Subject::RemoteFarm(Site::Alva.id())) =>
+            {
+                if settlement.expansion.request_tax_at(alva_remote, Site::Alva) {
+                    state.subject = Some(Subject::AlvaVisitMembers(0));
+                }
+                state.claimed_click = true;
+                continue;
+            }
+            Some(Subject::RequestTax)
                 if matches!(
                     state.subject,
                     Some(Subject::RemoteFarm(crate::remote_farm::ID))
@@ -1333,7 +1342,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             if let Some(f) = s.independent_family(site) {
                 if !site.is_lind() {
                     return format!(
-                        "{header}\nArvid, Ragna and Disa\nRelations: {}\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nIndependent household; no player chores.\nGift: {} stored / {} eaten\n{}\n{}\nTax and other agreements not yet available.",
+                        "{header}\nArvid, Ragna and Disa\nRelations: {}\nField: {} | Harvests: {}\nOwn pantry: {}/3 sacks\nMeals: {} | Missed: {}\nGift: {} stored / {} eaten\n{}\n{}\n{}",
                         s.expansion.relationship(f),
                         f.farm.phase.label(),
                         f.farm.harvests,
@@ -1343,7 +1352,8 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                         f.gift_stock(),
                         f.gift_meals(),
                         s.expansion.journey_summary(s, site),
-                        s.expansion.visit_summary(s, site)
+                        s.expansion.visit_summary(s, site),
+                        s.expansion.tax_summary(site)
                     );
                 }
                 if let Some(a) = &f.aftermath {
@@ -1359,7 +1369,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                         a.unavailable_grain,
                         a.unavailable_gifts,
                         s.expansion.visit_summary(s, site),
-                        s.expansion.tax_summary()
+                        s.expansion.tax_summary(site)
                     );
                 }
                 format!(
@@ -1374,7 +1384,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     f.missed,
                     s.expansion.journey_summary(s, site),
                     s.expansion.visit_summary(s, site),
-                    s.expansion.tax_summary()
+                    s.expansion.tax_summary(site)
                 )
             } else {
                 format!(
@@ -1410,7 +1420,7 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
             } else if s.expansion.tax_requested() {
                 (
                     "REQUEST TAX",
-                    "Lind may refuse: friendship and two own sacks required at pickup. First selected adult carries one sack home only if agreed.",
+                    "The farm may refuse: friendship and two own sacks required at pickup. First selected adult carries one sack home only if agreed.",
                 )
             } else {
                 (
@@ -2486,7 +2496,17 @@ fn household_links(
                     links.push(("Donate food".into(), Subject::AlvaGiftDonors(0)));
                 }
                 if s.expansion.visit_editable_at(true, site) {
-                    links.push(("Group visit".into(), Subject::AlvaVisitMembers(0)));
+                    links.push((
+                        if s.expansion.tax_requested() {
+                            "Tax visitors".into()
+                        } else {
+                            "Group visit".into()
+                        },
+                        Subject::AlvaVisitMembers(0),
+                    ));
+                }
+                if s.expansion.can_request_tax_at(true, site) {
+                    links.push(("Request tax".into(), Subject::RequestTax));
                 }
                 if s.expansion.visit_destination() == Some(site) && s.expansion.visit_cancelable() {
                     links.push(("Cancel visit".into(), Subject::CancelVisit));
