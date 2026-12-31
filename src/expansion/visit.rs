@@ -1,8 +1,10 @@
 //! Visits, consensual tax requests and a fictional persistent loss event. Each person finishes their own work,
-//! walks to the meeting point, visits Lind together, and walks home.
-use super::journey::{STEPS, trail};
+//! walks to the meeting point, visits an independent farm together, and walks home.
+use super::journey::{gift_trail, steps};
 use super::{Expansion, blocks, door, member, walk_actor};
-use crate::{people::DeedKind, settlers::Pose, simulation::Settlement, woodland::Route};
+use crate::{
+    people::DeedKind, remote_farm::Site, settlers::Pose, simulation::Settlement, woodland::Route,
+};
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -63,7 +65,16 @@ impl Traveler {
     fn active(&self) -> bool {
         self.leg != Leg::Waiting
     }
-    fn status(&self) -> &'static str {
+    fn status(&self, site: Site) -> &'static str {
+        if !site.is_lind() {
+            match self.leg {
+                Leg::Waiting => return "Waiting to join an Alva visit",
+                Leg::TrailOut => return "Walking together to Alva farm",
+                Leg::Arrived => return "Visiting Alva farm",
+                Leg::TrailBack => return "Walking home from Alva farm",
+                _ => {}
+            }
+        }
         match self.leg {
             Leg::Waiting => "Waiting to join a Lind visit",
             Leg::ToSeam => "Walking to meet the other visitors",
@@ -87,10 +98,10 @@ impl Traveler {
             &|p| blocks(p, e),
         )
     }
-    fn walk_trail(&mut self, dt: f64, lane: usize, outbound: bool) -> bool {
+    fn walk_trail(&mut self, dt: f64, site: Site, lane: usize, outbound: bool) -> bool {
         let mut budget = super::SPEED * dt as f32;
         loop {
-            let at = lane_point(lane, self.waypoint);
+            let at = lane_point(site, lane, self.waypoint);
             let d = at - self.position;
             let len = d.length();
             if len > 0.0001 {
@@ -102,7 +113,7 @@ impl Traveler {
             }
             self.position = at;
             budget -= len;
-            if (outbound && self.waypoint == STEPS) || (!outbound && self.waypoint == 0) {
+            if (outbound && self.waypoint == steps(site)) || (!outbound && self.waypoint == 0) {
                 return true;
             }
             if outbound {
@@ -114,7 +125,7 @@ impl Traveler {
     }
 }
 // Personal space on the shared, clear pedestrian track: no coincident models.
-fn lane_point(lane: usize, step: u16) -> Vec2 {
+fn lane_point(site: Site, lane: usize, step: u16) -> Vec2 {
     // Slightly staggered pairs rather than four overlapping or perfectly
     // aligned character silhouettes. Sample the curve at each person's z.
     let offset = [
@@ -123,8 +134,13 @@ fn lane_point(lane: usize, step: u16) -> Vec2 {
         Vec2::new(-0.38, 1.24),
         Vec2::new(0.66, 1.59),
     ][lane];
-    let z = trail(step).y + offset.y;
-    Vec2::new(crate::remote_farm::trail_x(z) + offset.x, z)
+    let z = gift_trail(site, step).y + offset.y;
+    let x = if !site.is_lind() && z < -175. {
+        crate::remote_farm::branch_x(z)
+    } else {
+        crate::remote_farm::trail_x(z)
+    };
+    Vec2::new(x + offset.x, z)
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) struct TaxSource {
@@ -164,6 +180,8 @@ fn is_false(value: &bool) -> bool {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Visit {
+    #[serde(default, skip_serializing_if = "Site::is_lind")]
+    pub destination: Site,
     members: Vec<Traveler>,
     phase: Phase,
     elapsed: f64,
@@ -179,6 +197,8 @@ pub(crate) struct Visit {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct VisitRecord {
+    #[serde(default, skip_serializing_if = "Site::is_lind")]
+    pub destination: Site,
     pub members: Vec<u32>,
     pub date: crate::calendar::Date,
     pub outbound_seconds: f64,
@@ -193,16 +213,25 @@ impl Visit {
         self.phase = Phase::Returning;
         for t in &mut self.members {
             t.leg = Leg::TrailBack;
-            t.waypoint = STEPS - 1;
+            t.waypoint = steps(self.destination) - 1;
         }
     }
 }
 impl Expansion {
     pub(crate) fn visit_editable(&self, remote: bool) -> bool {
+        self.visit_editable_at(remote, Site::Lind)
+    }
+    pub(crate) fn visit_editable_at(&self, remote: bool, site: Site) -> bool {
         self.completed_homes() >= HOMES
             && self.journey.is_none()
             && remote
-            && self.visit.as_ref().is_none_or(|v| v.phase == Phase::Draft)
+            && self
+                .visit
+                .as_ref()
+                .is_none_or(|v| v.phase == Phase::Draft && v.destination == site)
+    }
+    pub(crate) fn visit_destination(&self) -> Option<Site> {
+        self.visit.as_ref().map(|v| v.destination)
     }
     pub(crate) fn tax_requested(&self) -> bool {
         self.visit.as_ref().is_some_and(|v| v.tax_request)
@@ -215,6 +244,7 @@ impl Expansion {
             return false;
         }
         self.visit = Some(Visit {
+            destination: Site::Lind,
             members: Vec::new(),
             phase: Phase::Draft,
             elapsed: 0.,
@@ -243,6 +273,7 @@ impl Expansion {
             return false;
         }
         self.visit = Some(Visit {
+            destination: Site::Lind,
             members: Vec::new(),
             phase: Phase::Draft,
             elapsed: 0.,
@@ -259,7 +290,7 @@ impl Expansion {
             || self
                 .visits
                 .iter()
-                .any(|r| r.tax.is_none() && r.raid_date.is_none())
+                .any(|r| r.destination == family.site && r.tax.is_none() && r.raid_date.is_none())
     }
     pub(crate) fn relationship(&self, family: &crate::remote_farm::family::Family) -> &'static str {
         if family.aftermath.is_some() {
@@ -344,13 +375,17 @@ impl Expansion {
             .map_or_else(Vec::new, |v| v.members.iter().map(|t| t.id).collect())
     }
     pub(crate) fn toggle_visit_member(&mut self, id: u32, remote: bool) -> bool {
-        if !self.visit_editable(remote)
+        self.toggle_visit_member_at(id, remote, Site::Lind)
+    }
+    pub(crate) fn toggle_visit_member_at(&mut self, id: u32, remote: bool, site: Site) -> bool {
+        if !self.visit_editable_at(remote, site)
             || self.resident_adult_slot(id).is_none()
             || (self.raid_requested() && !self.has_equipment(id))
         {
             return false;
         }
         let v = self.visit.get_or_insert_with(|| Visit {
+            destination: site,
             members: vec![],
             phase: Phase::Draft,
             elapsed: 0.,
@@ -374,14 +409,20 @@ impl Expansion {
         true
     }
     pub(crate) fn can_start_visit(&self, remote: bool) -> bool {
-        self.visit_editable(remote)
+        self.can_start_visit_at(remote, Site::Lind)
+    }
+    pub(crate) fn can_start_visit_at(&self, remote: bool, site: Site) -> bool {
+        self.visit_editable_at(remote, site)
             && self
                 .visit
                 .as_ref()
                 .is_some_and(|v| (MIN..=MAX).contains(&v.members.len()))
     }
     pub(crate) fn start_visit(&mut self, remote: bool) -> bool {
-        if !self.can_start_visit(remote) || self.raid_requested() {
+        self.start_visit_at(remote, Site::Lind)
+    }
+    pub(crate) fn start_visit_at(&mut self, remote: bool, site: Site) -> bool {
+        if !self.can_start_visit_at(remote, site) || self.raid_requested() {
             return false;
         }
         self.visit.as_mut().unwrap().phase = Phase::Gathering;
@@ -431,7 +472,7 @@ impl Expansion {
             } else if v.tax_request {
                 "Selected for a tax request".into()
             } else {
-                "Selected for a possible Lind visit".into()
+                format!("Selected for a possible {} visit", v.destination.name())
             }
         } else if !t.active() {
             "Visit queued: finish current work first".into()
@@ -449,25 +490,43 @@ impl Expansion {
                     }
                 )
             } else {
-                format!("Lind visit: {:.0}s away", t.away)
+                format!("{} visit: {:.0}s away", v.destination.name(), t.away)
             }
         })
     }
-    pub(crate) fn visit_summary(&self, s: &Settlement) -> String {
-        let history = self.visits.iter().filter(|r| r.raid_date.is_none()).count();
-        let raids = self.visits.len() - history;
-        if let Some(v) = &self.visit {
+    pub(crate) fn visit_summary(&self, s: &Settlement, site: Site) -> String {
+        let history = self
+            .visits
+            .iter()
+            .filter(|r| r.destination == site && r.raid_date.is_none())
+            .count();
+        let raids = self
+            .visits
+            .iter()
+            .filter(|r| r.destination == site && r.raid_date.is_some())
+            .count();
+        if let Some(v) = self.visit.as_ref().filter(|v| v.destination == site) {
             let phase = match v.phase {
                 Phase::Draft => "Selecting visitors",
                 Phase::Gathering => "Gathering at trail",
-                Phase::Outbound => "Walking to Lind",
+                Phase::Outbound => {
+                    if site.is_lind() {
+                        "Walking to Lind"
+                    } else {
+                        "Walking to Alva"
+                    }
+                }
                 Phase::Meeting => {
                     if v.raid_request {
                         "At Lind (raid)"
                     } else if v.tax_request {
                         "Discussing tax"
                     } else {
-                        "Visiting Lind"
+                        if site.is_lind() {
+                            "Visiting Lind"
+                        } else {
+                            "Visiting Alva"
+                        }
                     }
                 }
                 Phase::Collecting => "Collecting agreed grain",
@@ -488,6 +547,8 @@ impl Expansion {
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+        } else if self.visit.is_some() {
+            format!("Another journey is underway | Visits completed: {history}")
         } else if raids > 0 {
             format!("Visits completed: {history} | Raid completed")
         } else {
@@ -495,12 +556,8 @@ impl Expansion {
         }
     }
     pub(super) fn visit_pose(&self, id: u32) -> Option<Pose> {
-        let t = self
-            .visit
-            .as_ref()?
-            .members
-            .iter()
-            .find(|t| t.id == id && t.active())?;
+        let v = self.visit.as_ref()?;
+        let t = v.members.iter().find(|t| t.id == id && t.active())?;
         let moving = matches!(
             t.leg,
             Leg::ToSeam
@@ -522,7 +579,7 @@ impl Expansion {
             activity: if self.raid_requested() && t.leg == Leg::Arrived {
                 "At Lind during the raid"
             } else {
-                t.status()
+                t.status(v.destination)
             },
         })
     }
@@ -560,13 +617,14 @@ impl Expansion {
         {
             return;
         }
+        let site = self.visit.as_ref().unwrap().destination;
         let candidates = self.visit_members();
         for (i, id) in candidates.into_iter().enumerate() {
             if self.visit_active(id) || !self.visit_free(id) {
                 continue;
             }
             let (at, yaw) = self.visit_origin(id);
-            let Some(route) = Route::plan_avoiding(at, lane_point(i, 0), |p| blocks(p, self))
+            let Some(route) = Route::plan_avoiding(at, lane_point(site, i, 0), |p| blocks(p, self))
             else {
                 continue;
             };
@@ -587,6 +645,7 @@ impl Expansion {
             return;
         }
         v.elapsed += dt;
+        let site = v.destination;
         for (i, t) in v.members.iter_mut().enumerate() {
             if !t.active() {
                 continue;
@@ -597,7 +656,7 @@ impl Expansion {
                     let target = if t.leg == Leg::TaxShelf {
                         crate::remote_farm::family::SHELF_ACCESS
                     } else {
-                        lane_point(i, STEPS)
+                        lane_point(site, i, steps(site))
                     };
                     let d = target - t.position;
                     let step = super::SPEED * dt as f32;
@@ -627,18 +686,18 @@ impl Expansion {
                     }
                 }
                 Leg::ToSeam => {
-                    if t.walk(lane_point(i, 0), dt, self) {
+                    if t.walk(lane_point(site, i, 0), dt, self) {
                         t.leg = Leg::Staged;
                     }
                 }
                 Leg::TrailOut => {
-                    if t.walk_trail(dt, i, true) {
+                    if t.walk_trail(dt, site, i, true) {
                         t.leg = Leg::Arrived;
                         t.facing = std::f32::consts::PI;
                     }
                 }
                 Leg::TrailBack => {
-                    if t.walk_trail(dt, i, false) {
+                    if t.walk_trail(dt, site, i, false) {
                         t.leg = Leg::ToHome;
                     }
                 }
@@ -699,8 +758,10 @@ impl Expansion {
                         date,
                         if v.raid_request {
                             DeedKind::ReturnedFromLindRaid
-                        } else {
+                        } else if site.is_lind() {
                             DeedKind::VisitedLind
+                        } else {
+                            DeedKind::VisitedAlva
                         },
                     );
                 }
@@ -708,6 +769,7 @@ impl Expansion {
                     s.people.record(g.carrier, date, DeedKind::BroughtLindTax);
                 }
                 self.visits.push(VisitRecord {
+                    destination: site,
                     members,
                     date,
                     outbound_seconds: v.met_at.unwrap(),
@@ -764,16 +826,19 @@ impl Expansion {
         if self.visits.iter().enumerate().any(|(i, r)| {
             r.members.len() < MIN
                 || !roster_valid(&r.members)
+                || s.independent_family(r.destination).is_none()
+                || (!r.destination.is_lind() && (r.raid_date.is_some() || r.tax.is_some()))
                 || r.raid_date.is_some_and(|d| {
                     d > r.date
-                        || i + 1 != self.visits.len()
+                        || self.visits[i + 1..].iter().any(|q| q.destination.is_lind())
                         || r.tax.is_some()
                         || r.members.iter().any(|&id| !self.has_equipment(id))
                 })
                 || !r.date.valid_through(s.calendar.date())
                 || i > 0 && self.visits[i - 1].date > r.date
                 || !r.outbound_seconds.is_finite()
-                || r.outbound_seconds < 135. / f64::from(super::SPEED)
+                || r.outbound_seconds
+                    < f64::from(steps(r.destination)) * 0.5 / f64::from(super::SPEED)
                 || r.tax
                     .as_ref()
                     .and_then(TaxDecision::grain)
@@ -784,25 +849,38 @@ impl Expansion {
                     })
                 || !r.roundtrip_seconds.is_finite()
                 || r.roundtrip_seconds
-                    < r.outbound_seconds + MEETING + 135. / f64::from(super::SPEED)
+                    < r.outbound_seconds
+                        + MEETING
+                        + f64::from(steps(r.destination)) * 0.5 / f64::from(super::SPEED)
         }) {
             return false;
         }
-        if self.residents().any(|id| {
-            self.visits
-                .iter()
-                .filter(|r| r.raid_date.is_none() && r.members.contains(&id))
-                .map(|r| r.date)
-                .collect::<Vec<_>>()
-                != s.people
-                    .get(id)
-                    .into_iter()
-                    .flat_map(|p| p.deeds.iter())
-                    .filter(|d| d.kind == DeedKind::VisitedLind)
-                    .map(|d| d.date)
+        for site in Site::ALL {
+            if self.residents().any(|id| {
+                self.visits
+                    .iter()
+                    .filter(|r| {
+                        r.destination == site && r.raid_date.is_none() && r.members.contains(&id)
+                    })
+                    .map(|r| r.date)
                     .collect::<Vec<_>>()
-        }) {
-            return false;
+                    != s.people
+                        .get(id)
+                        .into_iter()
+                        .flat_map(|p| p.deeds.iter())
+                        .filter(|d| {
+                            d.kind
+                                == if site.is_lind() {
+                                    DeedKind::VisitedLind
+                                } else {
+                                    DeedKind::VisitedAlva
+                                }
+                        })
+                        .map(|d| d.date)
+                        .collect::<Vec<_>>()
+            }) {
+                return false;
+            }
         }
         if self.residents().any(|id| {
             self.visits
@@ -867,13 +945,16 @@ impl Expansion {
             return true;
         };
         let ids = self.visit_members();
+        let site = v.destination;
         if self.completed_homes() < HOMES
             || self.journey.is_some()
-            || s.remote_family.is_none()
+            || s.independent_family(site).is_none()
+            || (!site.is_lind()
+                && (v.tax_request || v.raid_request || v.tax.is_some() || v.raid_date.is_some()))
             || (ids.is_empty() && !((v.tax_request || v.raid_request) && v.phase == Phase::Draft))
             || (v.raid_request && (v.tax_request || ids.iter().any(|&id| !self.has_equipment(id))))
             || (v.raid_date.is_some() != (v.raid_request && v.phase == Phase::Returning))
-            || aftermath.is_some() && v.raid_date.is_none()
+            || site.is_lind() && aftermath.is_some() && v.raid_date.is_none()
             || !roster_valid(&ids)
             || (v.phase != Phase::Draft && ids.len() < MIN)
             || !v.elapsed.is_finite()
@@ -897,7 +978,9 @@ impl Expansion {
                         || member(g.carrier).is_none_or(|(slot, _)| super::id_for(slot) != g.home)
                 })
             || v.met_at.is_some_and(|t| {
-                !t.is_finite() || t < 135. / f64::from(super::SPEED) || t > v.elapsed
+                !t.is_finite()
+                    || t < f64::from(steps(site)) * 0.5 / f64::from(super::SPEED)
+                    || t > v.elapsed
             })
         {
             return false;
@@ -920,27 +1003,27 @@ impl Expansion {
             };
             let on_leg = match t.leg {
                 Leg::Waiting => t.position == t.home && t.away == 0.,
-                Leg::Staged => t.position.distance(lane_point(i, 0)) < 0.015,
-                Leg::Arrived => t.position.distance(lane_point(i, STEPS)) < 0.015,
+                Leg::Staged => t.position.distance(lane_point(site, i, 0)) < 0.015,
+                Leg::Arrived => t.position.distance(lane_point(site, i, steps(site))) < 0.015,
                 Leg::TaxShelf | Leg::TaxReturn => {
                     crate::landscape::distance_to_segment(
                         t.position,
-                        lane_point(i, STEPS),
+                        lane_point(site, i, steps(site)),
                         crate::remote_farm::family::SHELF_ACCESS,
                     ) < 0.015
                 }
-                Leg::TrailOut if t.waypoint > 0 && t.waypoint <= STEPS => {
+                Leg::TrailOut if t.waypoint > 0 && t.waypoint <= steps(site) => {
                     crate::landscape::distance_to_segment(
                         t.position,
-                        lane_point(i, t.waypoint - 1),
-                        lane_point(i, t.waypoint),
+                        lane_point(site, i, t.waypoint - 1),
+                        lane_point(site, i, t.waypoint),
                     ) < 0.015
                 }
-                Leg::TrailBack if t.waypoint < STEPS => {
+                Leg::TrailBack if t.waypoint < steps(site) => {
                     crate::landscape::distance_to_segment(
                         t.position,
-                        lane_point(i, t.waypoint + 1),
-                        lane_point(i, t.waypoint),
+                        lane_point(site, i, t.waypoint + 1),
+                        lane_point(site, i, t.waypoint),
                     ) < 0.015
                 }
                 Leg::TrailOut | Leg::TrailBack => false,
@@ -955,7 +1038,7 @@ impl Expansion {
                 && t.away.is_finite()
                 && t.away >= 0.
                 && t.away <= v.elapsed + 0.001
-                && t.waypoint <= STEPS
+                && t.waypoint <= steps(site)
                 && t.route.as_ref().is_none_or(Route::valid)
                 && (!matches!(
                     t.leg,
@@ -995,5 +1078,29 @@ impl Expansion {
                             }
                         }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn four_alva_lanes_follow_the_clear_branch_with_personal_space() {
+        for site in Site::ALL {
+            for i in 0..=steps(site) {
+                for lane in 0..MAX {
+                    let p = lane_point(site, lane, i);
+                    assert!(crate::world::walkable(p), "{site:?} {lane} {i} {p:?}");
+                    for other in 0..lane {
+                        assert!(p.distance(lane_point(site, other, i)) > 0.55);
+                    }
+                    if i > 0 {
+                        let previous = lane_point(site, lane, i - 1);
+                        let mid = (previous + p) * 0.5;
+                        assert!(crate::world::walkable(mid), "{site:?} {lane} {i}");
+                    }
+                }
+            }
+        }
     }
 }

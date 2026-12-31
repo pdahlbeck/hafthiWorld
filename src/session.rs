@@ -3191,6 +3191,306 @@ mod tests {
     }
 
     #[test]
+    fn four_named_alva_visitors_follow_the_branch_and_preserve_lind_history() {
+        use crate::{
+            inspection::{Inspection, Subject, activate_household_link as click},
+            people::DeedKind,
+            remote_farm::Site,
+        };
+        let old = std::env::var("ALVA_VISIT_OLD_SAVE")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let before = Snapshot::decode(&old).unwrap().settlement;
+        let old_visits = serde_json::to_value(&before.expansion.visits).unwrap();
+        let old_lind = before.independent_family(Site::Lind).unwrap();
+        let old_alva = before.independent_family(Site::Alva).unwrap();
+        let old_lind_gifts = serde_json::to_value(&old_lind.gifts).unwrap();
+        let old_alva_gifts = serde_json::to_value(&old_alva.gifts).unwrap();
+        let old_relation_lind = before.expansion.relationship(old_lind);
+        let actors: Vec<_> = (0..4).map(|i| before.expansion.member_ids(i)[0]).collect();
+        let child = before.expansion.member_ids(0)[2];
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        let farm = Subject::RemoteFarm(Site::Alva.id());
+        let lind = Subject::RemoteFarm(Site::Lind.id());
+        game.world_mut().resource_mut::<Inspection>().subject = Some(farm);
+        assert!(click(&mut game, Subject::AlvaVisitMembers(0)));
+        assert!(!click(&mut game, Subject::StartVisit));
+        assert!(!click(&mut game, Subject::ToggleVisit(child, 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit
+                .is_none()
+        );
+        assert!(click(&mut game, Subject::ToggleVisit(actors[0], 0)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[1], 0)));
+        assert!(click(&mut game, Subject::AlvaVisitMembers(1)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[2], 1)));
+        assert!(click(&mut game, Subject::AlvaVisitMembers(2)));
+        assert!(click(&mut game, Subject::ToggleVisit(actors[3], 2)));
+        let draft = bytes(&mut game);
+        assert!(click(&mut game, farm));
+        game.world_mut().resource_mut::<Inspection>().subject = Some(lind);
+        assert!(!click(&mut game, Subject::VisitMembers(0)));
+        assert!(!click(&mut game, Subject::CancelVisit));
+        game.world_mut().resource_mut::<Inspection>().subject = Some(farm);
+        assert!(click(&mut game, Subject::CancelVisit));
+        assert!(
+            game.world()
+                .resource::<Settlement>()
+                .expansion
+                .visit
+                .is_none()
+        );
+        Snapshot::decode(&draft).unwrap().restore(game.world_mut());
+        game.world_mut().resource_mut::<Inspection>().subject = Some(Subject::AlvaVisitMembers(2));
+        assert!(click(&mut game, Subject::StartVisit));
+        let queued = bytes(&mut game);
+        let initial = Snapshot::decode(&queued).unwrap().settlement;
+        assert_eq!(initial.expansion.visit_destination(), Some(Site::Alva));
+        assert!(actors.iter().all(|id| !initial.expansion.visit_active(*id)));
+        assert!(
+            !initial
+                .expansion
+                .can_order_gift_at(actors[0], &initial, Site::Alva)
+        );
+        assert!(!initial.expansion.can_order_gift(actors[0], &initial));
+        assert!(!initial.expansion.can_request_tax(true));
+        assert!(!initial.expansion.can_request_raid(true));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let (mut staged, mut middle, mut meeting, mut returning) = (None, None, None, None);
+        for i in 0..16000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if i % 30 == 0 {
+                assert!(s.expansion.valid_visit(s), "invalid visit at {i}");
+            }
+            if s.expansion.visit.is_none() {
+                break;
+            }
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            let away = actors.iter().all(|&id| s.expansion.visit_active(id));
+            if away {
+                assert!(actors.iter().all(|&id| s.expansion.specialist_active(id)));
+            }
+            if staged.is_none()
+                && away
+                && poses
+                    .iter()
+                    .all(|p| p.position.y < -75. && p.position.y > -90.)
+            {
+                staged = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if middle.is_none()
+                && away
+                && poses
+                    .iter()
+                    .all(|p| p.position.y < -230. && p.position.y > -245.)
+            {
+                for (j, p) in poses.iter().enumerate() {
+                    assert!((p.position.x - crate::remote_farm::branch_x(p.position.y)).abs() < 1.);
+                    assert!(
+                        poses[..j]
+                            .iter()
+                            .all(|q| q.position.distance(p.position) > 0.55)
+                    );
+                }
+                middle = Some(bytes(&mut game));
+                game.world_mut()
+                    .resource_mut::<Settlement>()
+                    .household_routine = true;
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if meeting.is_none() && poses.iter().all(|p| p.activity == "Visiting Alva farm") {
+                assert!(
+                    poses
+                        .iter()
+                        .all(|p| p.position.distance(crate::remote_farm::SECOND_APPROACH) < 2.5)
+                );
+                meeting = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            let poses: Vec<_> = actors
+                .iter()
+                .map(|&id| crate::settlers::pose(s, id).unwrap())
+                .collect();
+            if returning.is_none()
+                && poses.iter().all(|p| {
+                    p.activity == "Walking home from Alva farm"
+                        && p.position.y < -230.
+                        && p.position.y > -245.
+                })
+            {
+                returning = Some(bytes(&mut game));
+            }
+        }
+        let staged = staged.expect("four walk to the meeting point");
+        let middle = middle.expect("four real distinct travelers on western branch");
+        let meeting = meeting.expect("all four physically reach Alva");
+        let returning = returning.expect("same four physically return");
+        let final_save = bytes(&mut game);
+        let final_snapshot = Snapshot::decode(&final_save).unwrap();
+        let s = &final_snapshot.settlement;
+        assert!(s.expansion.visit.is_none());
+        assert_eq!(s.expansion.visits.len(), before.expansion.visits.len() + 1);
+        assert_eq!(
+            serde_json::to_value(&s.expansion.visits[..before.expansion.visits.len()]).unwrap(),
+            old_visits
+        );
+        let visit = s.expansion.visits.last().unwrap();
+        assert_eq!(visit.destination, Site::Alva);
+        assert_eq!(visit.members, actors);
+        assert!(visit.tax.is_none() && visit.raid_date.is_none());
+        assert!(visit.outbound_seconds > 235. && visit.roundtrip_seconds > 480.);
+        assert!(actors.iter().all(|id| !s.expansion.visit_active(*id)));
+        assert!(actors.iter().all(|id| {
+            s.people
+                .get(*id)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::VisitedAlva)
+                .count()
+                == 1
+        }));
+        let now_lind = s.independent_family(Site::Lind).unwrap();
+        let now_alva = s.independent_family(Site::Alva).unwrap();
+        assert_eq!(s.expansion.relationship(now_lind), old_relation_lind);
+        assert_eq!(s.expansion.relationship(now_alva), "Friendly");
+        assert_eq!(
+            serde_json::to_value(&now_lind.gifts).unwrap(),
+            old_lind_gifts
+        );
+        assert_eq!(
+            serde_json::to_value(&now_alva.gifts).unwrap(),
+            old_alva_gifts
+        );
+        assert_eq!(s.expansion.tax_sources(), before.expansion.tax_sources());
+        if old_lind.aftermath.is_some() {
+            assert_eq!(
+                serde_json::to_value(&now_lind.farm).unwrap(),
+                serde_json::to_value(&old_lind.farm).unwrap()
+            );
+            assert!(now_lind.pose(crate::remote_farm::family::GROWER).is_none());
+        }
+        for snapshot in [
+            &draft,
+            &queued,
+            &staged,
+            &middle,
+            &meeting,
+            &returning,
+            &final_save,
+        ] {
+            Snapshot::decode(snapshot)
+                .unwrap()
+                .restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *snapshot);
+        }
+        let mut bad = serde_json::to_value(Snapshot::decode(&middle).unwrap().settlement).unwrap();
+        bad["expansion"]["visit"]["destination"] = serde_json::json!("Lind");
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        let mut bad = serde_json::to_value(s).unwrap();
+        let records = bad["expansion"]["visits"].as_array_mut().unwrap();
+        records.last_mut().unwrap()["destination"] = serde_json::json!("Lind");
+        let bad: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!bad.expansion.valid_visit(&bad));
+        if let Ok(folder) = std::env::var("ALVA_VISIT_FIXTURES") {
+            for (name, data) in [
+                ("old", old),
+                ("draft", draft),
+                ("queued", queued),
+                ("staged", staged),
+                ("middle", middle),
+                ("meeting", meeting),
+                ("returning", returning),
+                ("final", final_save),
+            ] {
+                std::fs::write(
+                    std::path::Path::new(&folder).join(format!("{name}.json")),
+                    data,
+                )
+                .unwrap();
+            }
+        }
+        println!(
+            "Alva group visit {:.1}s outward, {:.1}s round trip",
+            visit.outbound_seconds, visit.roundtrip_seconds
+        );
+    }
+
+    #[test]
+    fn prior_active_gift_or_lind_visit_continues_without_crossing_destinations() {
+        use crate::remote_farm::Site;
+        let Ok(path) = std::env::var("ALVA_VISIT_ACTIVE_OLD") else {
+            return;
+        };
+        let old = std::fs::read(path).unwrap();
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let initial = Snapshot::decode(&old).unwrap().settlement;
+        assert!(!initial.expansion.visit_editable_at(true, Site::Alva));
+        assert!(
+            initial.expansion.journey.is_some()
+                || initial.expansion.visit_destination() == Some(Site::Lind)
+        );
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for i in 0..15000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            if i % 50 == 0 {
+                assert!(s.expansion.valid_visit(s) && s.expansion.valid_journey(s));
+            }
+            if s.expansion.visit.is_none() && s.expansion.journey.is_none() {
+                break;
+            }
+        }
+        let snap = Snapshot::decode(&bytes(&mut game)).unwrap();
+        let s = &snap.settlement;
+        assert!(s.expansion.visit.is_none() && s.expansion.journey.is_none());
+        if initial.expansion.visit.is_some() {
+            assert_eq!(s.expansion.visits.len(), initial.expansion.visits.len() + 1);
+            assert_eq!(s.expansion.visits.last().unwrap().destination, Site::Lind);
+        } else {
+            assert_eq!(
+                serde_json::to_value(&s.expansion.visits).unwrap(),
+                serde_json::to_value(&initial.expansion.visits).unwrap()
+            );
+            let j = initial.expansion.journey.as_ref().unwrap();
+            assert!(
+                s.independent_family(j.destination)
+                    .unwrap()
+                    .gifts
+                    .iter()
+                    .any(|g| Some(g.source) == j.source && g.eaten)
+            );
+        }
+    }
+
+    #[test]
     fn four_named_adults_visit_lind_together_and_walk_home_from_old_save() {
         use crate::{
             inspection::{Inspection, Subject, activate_household_link as click},
