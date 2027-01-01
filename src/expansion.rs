@@ -2256,11 +2256,15 @@ mod tests {
             .remove(&crate::settlers::HOME_TWO_BORN.to_string())
             .unwrap();
         assert_eq!(birth["birth_year"], 2);
-        // F8 now also enables water fetching. The only new personal history
-        // permitted by this existing food/fuel test is a real first delivery
-        // by each original partner; all identity and earlier deeds stay exact.
-        for slot in 0..2 {
-            let id = s.expansion.member_ids(slot)[1];
+        // F8 enables water fetching for both founding farmstead 2 and
+        // settled migrant partners. No other history or identity may change.
+        for (slot, id) in (0..2)
+            .map(|slot| (slot, s.expansion.member_ids(slot)[1]))
+            .chain(std::iter::once((
+                water::SECOND_HOME,
+                crate::settlers::HOME_TWO_PARTNER,
+            )))
+        {
             let h = s
                 .expansion
                 .water_home(slot)

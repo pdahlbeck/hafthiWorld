@@ -5204,6 +5204,287 @@ mod tests {
     }
 
     #[test]
+    fn second_home_water_keeps_children_moving_and_carries_infant_through_birth() {
+        use crate::{
+            calendar::Season,
+            expansion::water::{FIRST_HOME, SECOND_HOME},
+            inspection::activate_resident_chore as click,
+            people::DeedKind,
+            settlers::{
+                self, HOME_TWO_BORN as BABY, HOME_TWO_ELDER as CHILD, HOME_TWO_PARTNER as MOTHER,
+            },
+        };
+        let mut game = smithy_app();
+        if let Ok(path) = std::env::var("SECOND_WATER_OLD") {
+            let old = std::fs::read(path).unwrap();
+            Snapshot::decode(&old).unwrap().restore(game.world_mut());
+            assert_eq!(bytes(&mut game), old);
+        } else {
+            *game.world_mut().resource_mut::<Settlement>() = Settlement::playable();
+            assert!(!click(&mut game, MOTHER, "Fetch water"));
+            {
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                s.household_routine = false;
+                s.order_homestead();
+                for tree in 0..3 {
+                    s.request_harvest(tree);
+                }
+            }
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..8000 {
+                game.update();
+                let mut s = game.world_mut().resource_mut::<Settlement>();
+                if s.homestead.complete && !s.homestead.invited {
+                    s.order_homestead();
+                }
+                if s.homestead.arrived
+                    && s.calendar.season() == Season::Winter
+                    && s.calendar.remaining() < 7.
+                {
+                    break;
+                }
+            }
+        }
+        game.world_mut().resource_mut::<Session>().paused = true;
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        let old = bytes(&mut game);
+        let s = Snapshot::decode(&old).unwrap().settlement;
+        assert!(s.homestead.arrived && s.people.get(BABY).is_none());
+        assert!(s.homestead.family.is_some());
+        assert!(s.expansion.water_home(SECOND_HOME).is_none());
+        assert!(!click(&mut game, CHILD, "Fetch water"));
+        assert!(!click(&mut game, BABY, "Fetch water"));
+        assert!(click(&mut game, MOTHER, "Fetch water"));
+        assert!(click(&mut game, crate::dairy::MILKER, "Fetch water"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut initial = None;
+        let mut child_start = None;
+        let mut child_moved = false;
+        let mut newborn = None;
+        let mut full = None;
+        let mut delivered = None;
+        for _ in 0..2200 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            let yard = s.homestead.family.as_ref().unwrap();
+            if s.expansion.water_active(MOTHER) {
+                let rest = yard.pose(0).position;
+                let origin = *initial.get_or_insert(rest);
+                assert_eq!(rest, origin);
+                let child = settlers::pose(s, CHILD).unwrap().position;
+                child_moved |= child.distance(*child_start.get_or_insert(child)) > 0.4;
+                let mother = settlers::pose(s, MOTHER).unwrap();
+                assert_eq!(mother.scale, 1.);
+                if s.people.get(BABY).is_some() {
+                    let child = settlers::carried_child(s).unwrap();
+                    assert!(settlers::pose(s, BABY).is_none());
+                    let at = Vec2::new(child.translation.x, child.translation.z);
+                    assert!(at.distance(mother.position) < 0.4);
+                    if newborn.is_none() {
+                        newborn = Some(bytes(&mut game));
+                    }
+                }
+            }
+            let s = game.world().resource::<Settlement>();
+            if full.is_none()
+                && s.expansion
+                    .water_home(SECOND_HOME)
+                    .is_some_and(|h| h.drawn == 1 && h.delivered == 0)
+            {
+                assert!(s.expansion.water_vessel(SECOND_HOME, 0).unwrap().1);
+                assert_eq!(s.expansion.water_home(SECOND_HOME).unwrap().stored(), 0);
+                full = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion
+                .water_home(SECOND_HOME)
+                .is_some_and(|h| h.delivered == 1)
+                && !s.expansion.water_active(MOTHER)
+                && !s.expansion.water_active(crate::dairy::MILKER)
+            {
+                assert!(s.expansion.water_home(FIRST_HOME).unwrap().delivered >= 1);
+                assert_eq!(
+                    settlers::pose(s, MOTHER).unwrap().position,
+                    initial.unwrap()
+                );
+                delivered = Some(bytes(&mut game));
+                break;
+            }
+        }
+        assert!(child_moved);
+        let newborn = newborn.expect("actual birth during active water trip");
+        let full = full.expect("actual filled H2 vessel");
+        let delivered = delivered.expect("both actual buckets delivered");
+        for saved in [&queued, &newborn, &full, &delivered] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        let s = game.world().resource::<Settlement>();
+        assert_eq!(
+            s.people
+                .get(MOTHER)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BroughtWaterHome)
+                .count(),
+            1
+        );
+        assert!(s.people.get(BABY).is_some());
+        assert!(settlers::carried_child(s).is_some());
+        let mut invalid =
+            serde_json::to_value(Snapshot::decode(&full).unwrap().settlement).unwrap();
+        let water = invalid["expansion"]["water"].as_array_mut().unwrap();
+        let second = water.iter_mut().find(|h| h["slot"] == SECOND_HOME).unwrap();
+        second["trip"]["actor"] = serde_json::json!(CHILD);
+        let invalid: Settlement = serde_json::from_value(invalid).unwrap();
+        assert!(!invalid.expansion.valid_water(&invalid));
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..2500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            if s.expansion
+                .water_home(SECOND_HOME)
+                .is_some_and(|h| h.delivered > 1 && h.used > 0)
+            {
+                break;
+            }
+        }
+        let s = game.world().resource::<Settlement>();
+        assert!(
+            s.expansion
+                .water_home(SECOND_HOME)
+                .is_some_and(|h| h.delivered > 1 && h.used > 0)
+        );
+        let renewed = bytes(&mut game);
+        if let Ok(folder) = std::env::var("SECOND_WATER_FIXTURES") {
+            for (file, data) in [
+                ("old", old),
+                ("queued", queued),
+                ("newborn", newborn),
+                ("full", full),
+                ("delivered", delivered),
+                ("renewed", renewed),
+            ] {
+                std::fs::write(format!("{folder}/{file}.json"), data).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn second_home_water_restores_old_infant_and_existing_well_trips() {
+        use crate::{
+            expansion::water::SECOND_HOME,
+            inspection::activate_resident_chore as click,
+            settlers::{self, HOME_TWO_BORN as BABY, HOME_TWO_PARTNER as MOTHER},
+        };
+        let old = std::env::var("SECOND_WATER_COMBINED_OLD")
+            .map_or_else(|_| ten_house_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        let prior = Snapshot::decode(&bytes(&mut game)).unwrap().settlement;
+        assert!(prior.homestead.arrived);
+        assert!(prior.expansion.water_home(SECOND_HOME).is_none());
+        let was_infant = settlers::carried_child(&prior).is_some();
+        let prior_trips = prior.expansion.well_summary().1;
+        if prior_trips == 0
+            && let Some(slot) = prior
+                .expansion
+                .families
+                .iter()
+                .position(|f| f.phase == crate::expansion::Phase::Settled)
+        {
+            let partner = prior.expansion.member_ids(slot)[1];
+            assert!(click(&mut game, partner, "Fetch water"));
+        }
+        assert!(click(&mut game, MOTHER, "Fetch water"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut joint = None;
+        for _ in 0..3500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_water(s));
+            if s.expansion.water_active(MOTHER) && joint.is_none() {
+                if was_infant {
+                    assert!(settlers::pose(s, BABY).is_none());
+                    let child = settlers::carried_child(s).unwrap();
+                    let at = Vec2::new(child.translation.x, child.translation.z);
+                    assert!(at.distance(settlers::pose(s, MOTHER).unwrap().position) < 0.4);
+                }
+                if prior_trips > 0 {
+                    assert!(s.expansion.well_summary().1 > 1);
+                }
+                joint = Some(bytes(&mut game));
+            }
+            let s = game.world().resource::<Settlement>();
+            if s.expansion
+                .water_home(SECOND_HOME)
+                .is_some_and(|h| h.delivered == 1)
+                && s.expansion.well_summary().1 == 0
+            {
+                break;
+            }
+        }
+        let joint = joint.expect("actual second-home trip");
+        let s = game.world().resource::<Settlement>();
+        assert_eq!(s.expansion.water_home(SECOND_HOME).unwrap().delivered, 1);
+        assert_eq!(s.expansion.well_summary().1, 0);
+        for slot in 0..SECOND_HOME {
+            if let Some(old) = prior.expansion.water_home(slot) {
+                let new = s.expansion.water_home(slot).unwrap();
+                assert!(
+                    new.delivered >= old.delivered
+                        && new.drawn >= old.drawn
+                        && new.used >= old.used
+                );
+            }
+        }
+        assert_eq!(
+            serde_json::to_value(&s.expansion.visits).unwrap(),
+            serde_json::to_value(&prior.expansion.visits).unwrap()
+        );
+        for (i, l) in prior.logs.iter().enumerate() {
+            if matches!(
+                l,
+                crate::simulation::LogLocation::CowTrade(_)
+                    | crate::simulation::LogLocation::PoultryTrade(_)
+                    | crate::simulation::LogLocation::SheepTrade(_)
+                    | crate::simulation::LogLocation::PigTrade(_)
+                    | crate::simulation::LogLocation::GoatTrade(_)
+                    | crate::simulation::LogLocation::GooseTrade(_)
+            ) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        let delivered = bytes(&mut game);
+        for saved in [&joint, &delivered] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        if let Ok(folder) = std::env::var("SECOND_WATER_COMBINED_FIXTURES") {
+            for (file, data) in [("old", old), ("joint", joint), ("delivered", delivered)] {
+                std::fs::write(format!("{folder}/{file}.json"), data).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn founding_milker_fetches_real_water_before_second_house_and_finishes_each_cargo() {
         use crate::{
             dairy::{Chore, MILKER},

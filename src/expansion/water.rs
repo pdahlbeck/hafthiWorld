@@ -8,10 +8,13 @@ use serde::{Deserialize, Serialize};
 pub const CAPACITY: usize = 2;
 // Keep the eight old saved migrant slot numbers unchanged.
 pub const FIRST_HOME: usize = super::SITES.len();
-pub const HOME_COUNT: usize = FIRST_HOME + 1;
+pub const SECOND_HOME: usize = FIRST_HOME + 1;
+pub const HOME_COUNT: usize = SECOND_HOME + 1;
 pub fn household(slot: usize) -> u32 {
     if slot == FIRST_HOME {
         1
+    } else if slot == SECOND_HOME {
+        2
     } else {
         super::id_for(slot)
     }
@@ -19,6 +22,8 @@ pub fn household(slot: usize) -> u32 {
 fn entrance(slot: usize) -> Vec2 {
     if slot == FIRST_HOME {
         crate::household::HOME_DELIVERY
+    } else if slot == SECOND_HOME {
+        crate::homestead::DOOR
     } else {
         door(slot)
     }
@@ -44,6 +49,7 @@ const QUEUE: [Vec2; HOME_COUNT] = [
     Vec2::new(4.5, -5.65),
     Vec2::new(3.9, -4.25),
     Vec2::new(3.15, -3.90),
+    Vec2::new(2.40, -3.42),
 ];
 pub fn footprint(p: Vec2) -> bool {
     p.distance_squared(CENTER) < 0.69_f32.powi(2)
@@ -134,7 +140,13 @@ impl Trip {
             &mut self.route,
             to,
             dt,
-            &|p| blocks(p, e) || (self.actor == crate::dairy::MILKER && footprint(p)),
+            &|p| {
+                blocks(p, e)
+                    || (matches!(
+                        self.actor,
+                        crate::dairy::MILKER | crate::settlers::HOME_TWO_PARTNER
+                    ) && footprint(p))
+            },
         )
     }
 }
@@ -193,6 +205,9 @@ impl Expansion {
     fn water_slot(&self, id: u32) -> Option<usize> {
         if id == crate::dairy::MILKER {
             return Some(FIRST_HOME);
+        }
+        if id == crate::settlers::HOME_TWO_PARTNER {
+            return Some(SECOND_HOME);
         }
         self.resident_adult_slot(id)
             .and_then(|(slot, offset)| (offset == 1).then_some(slot))
@@ -262,7 +277,7 @@ impl Expansion {
         Some(Pose {
             position: t.position,
             yaw: t.facing,
-            scale: if id == crate::dairy::MILKER {
+            scale: if matches!(id, crate::dairy::MILKER | crate::settlers::HOME_TWO_PARTNER) {
                 1.
             } else {
                 super::PARTNER_SCALE
@@ -351,8 +366,59 @@ impl Expansion {
             work: 0.,
         });
     }
-    pub(super) fn claim_water(&mut self, s: &Settlement) {
+    fn claim_second_water(&mut self, s: &mut Settlement) {
+        let actor = crate::settlers::HOME_TWO_PARTNER;
+        if !s.homestead.arrived || s.people.get(actor).is_none() {
+            return;
+        }
+        let Some(family) = &mut s.homestead.family else {
+            return;
+        };
+        let slot = SECOND_HOME;
+        let h = self.water_home(slot);
+        if h.is_some_and(|h| h.trip.is_some() || h.stored() == CAPACITY)
+            || (!s.household_routine && !h.is_some_and(|h| h.queued))
+        {
+            return;
+        }
+        let pose = family.pose(0);
+        let start = pose.position;
+        let blocked = |p| blocks(p, self) || footprint(p);
+        let Some(route) = Route::plan_avoiding(start, queue(slot), blocked) else {
+            return;
+        };
+        if Route::plan_avoiding(queue(slot), DRAW, blocked).is_none()
+            || Route::plan_avoiding(DRAW, entrance(slot), blocked).is_none()
+            || Route::plan_avoiding(entrance(slot), start, blocked).is_none()
+        {
+            return;
+        }
+        family.freeze_mother();
+        let i = self
+            .water
+            .iter()
+            .position(|h| h.slot == slot)
+            .unwrap_or_else(|| {
+                self.water.push(WaterHome::new(slot));
+                self.water.len() - 1
+            });
+        let h = &mut self.water[i];
+        let vessel = h.stock.iter().position(|b| !*b).unwrap();
+        h.queued = false;
+        h.trip = Some(Trip {
+            actor,
+            vessel,
+            position: start,
+            home: start,
+            facing: pose.yaw,
+            route: Some(route),
+            leg: Leg::ToQueue,
+            work: 0.,
+        });
+    }
+    pub(super) fn claim_water(&mut self, s: &mut Settlement) {
         self.claim_founding_water(s);
+        self.claim_second_water(s);
         // The user can order water while routines are disabled. Automatic
         // water comes after other job claims and never displaces a real load.
         for slot in 0..self.families.len() {
@@ -502,9 +568,17 @@ impl Expansion {
                 <= 1
             && self.water.iter().enumerate().all(|(i, h)| {
                 let founding = h.slot == FIRST_HOME;
+                let second = h.slot == SECOND_HOME;
                 let f = self.families.get(h.slot);
                 if founding {
                     if s.dairy.is_none() || s.people.get(crate::dairy::MILKER).is_none() {
+                        return false;
+                    }
+                } else if second {
+                    if !s.homestead.arrived
+                        || s.homestead.family.is_none()
+                        || s.people.get(crate::settlers::HOME_TWO_PARTNER).is_none()
+                    {
                         return false;
                     }
                 } else if !f.is_some_and(|f| f.phase == Phase::Settled) {
@@ -521,6 +595,8 @@ impl Expansion {
                         t.actor
                             == if founding {
                                 crate::dairy::MILKER
+                            } else if second {
+                                crate::settlers::HOME_TWO_PARTNER
                             } else {
                                 self.member_ids(h.slot)[1]
                             }
@@ -530,6 +606,11 @@ impl Expansion {
                                     .is_some_and(|d| d.milker.phase == crate::dairy::Chore::Inside)
                                     && t.home == crate::dairy::START
                                     && t.leg != Leg::ReturnYard
+                            } else if second {
+                                s.homestead.family.as_ref().is_some_and(|f| {
+                                    f.mother_has_clock()
+                                        && f.pose(0).position.distance(t.home) < 0.001
+                                }) && !matches!(t.leg, Leg::ExitHome | Leg::EnterHome)
                             } else {
                                 !matches!(t.leg, Leg::ExitHome | Leg::EnterHome)
                             }
@@ -586,7 +667,7 @@ impl Expansion {
             ));
         }
         let q = Quat::from_rotation_y(t.facing);
-        let scale = if slot == FIRST_HOME {
+        let scale = if slot == FIRST_HOME || slot == SECOND_HOME {
             1.
         } else {
             super::PARTNER_SCALE
@@ -602,6 +683,8 @@ impl Expansion {
                 origin
                     + q * if slot == FIRST_HOME {
                         Vec3::new(0.24, 0.365, 0.19)
+                    } else if slot == SECOND_HOME {
+                        Vec3::new(0.254, 0.486, 0.32)
                     } else {
                         Vec3::new(0.255, 0.42, 0.32) * scale
                     },

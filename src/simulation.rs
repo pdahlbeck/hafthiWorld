@@ -271,7 +271,11 @@ impl Settlement {
         );
         if self.homestead.arrived {
             if let Some(family) = self.homestead.family.as_mut() {
-                family.advance(seconds);
+                family.advance_with_mother(
+                    seconds,
+                    self.expansion
+                        .water_active(crate::settlers::HOME_TWO_PARTNER),
+                );
             }
             self.homestead.household.hearth.advance(
                 (seconds - growth_seconds).max(0.0),
