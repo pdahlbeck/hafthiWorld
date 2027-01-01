@@ -164,6 +164,9 @@ impl ResidentAction {
         if id == crate::dairy::MILKER {
             return s.dairy.is_some() && matches!(self, Self::MilkCow | Self::FetchWater);
         }
+        if id == crate::settlers::HOME_TWO_PARTNER {
+            return s.homestead.arrived && s.homestead.family.is_some() && self == Self::FetchWater;
+        }
         if id == crate::hunting::HUNTER {
             return s.hunt.is_some() && self == Self::Hunt;
         }
@@ -1545,8 +1548,12 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 .filter_map(|id| s.people.get(id).map(|p| p.name.as_str()))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let water = s
+                .expansion
+                .water_status(crate::settlers::HOME_TWO_PARTNER)
+                .map_or(String::new(), |v| format!("\n{v}"));
             format!(
-                "SECOND FARMSTEAD\nTimber delivered: {} / {}\nBuilt: {}\nResidents: {names}\n\nPantry: {} portions\nFood used: {} | missed: {}\nFirewood: {} | burned: {}\n\nG: order building\nA family moves in when built.{request}",
+                "SECOND FARMSTEAD\nTimber delivered: {} / {}\nBuilt: {}\nResidents: {names}\n\nPantry: {} portions{water}\nFood used: {} | missed: {}\nFirewood: {} | burned: {}\n\nG: order building\nA family moves in when built.{request}",
                 s.homestead_timbers(),
                 crate::homestead::TIMBER_COST,
                 h.complete,
@@ -1761,7 +1768,11 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 return "Resident unavailable".into();
             };
             let header = resident_header(s, id, "Household: 2");
-            format!("{header}\n\n{}", pose.activity)
+            let water = s
+                .expansion
+                .water_status(id)
+                .map_or(String::new(), |v| format!("\n{v}"));
+            format!("{header}\n\n{}{water}", pose.activity)
         }
         Subject::Resident(id) => {
             let Some(w) = workers.iter().find(|w| w.id == id) else {

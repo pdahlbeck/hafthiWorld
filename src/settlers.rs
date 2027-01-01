@@ -41,6 +41,8 @@ const PERIOD: f64 = 18.8;
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct FamilyYard {
     seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mother_seconds: Option<f64>,
 }
 
 pub struct Pose {
@@ -53,12 +55,29 @@ pub struct Pose {
 
 impl FamilyYard {
     pub fn advance(&mut self, dt: f64) {
+        self.advance_with_mother(dt, false);
+    }
+    pub fn advance_with_mother(&mut self, dt: f64, away: bool) {
         if dt.is_finite() && dt > 0.0 {
+            if away {
+                self.freeze_mother();
+            } else if let Some(t) = &mut self.mother_seconds {
+                *t = (*t + dt) % PERIOD;
+            }
             self.seconds = (self.seconds + dt) % PERIOD;
         }
     }
+    pub fn freeze_mother(&mut self) {
+        self.mother_seconds.get_or_insert(self.seconds);
+    }
+    pub fn mother_has_clock(&self) -> bool {
+        self.mother_seconds.is_some()
+    }
     pub fn valid(&self) -> bool {
         (0.0..PERIOD).contains(&self.seconds)
+            && self
+                .mother_seconds
+                .is_none_or(|t| (0.0..PERIOD).contains(&t))
     }
     pub fn pose(&self, i: usize) -> Pose {
         let activities = if i == 0 {
@@ -68,7 +87,11 @@ impl FamilyYard {
         };
         self.sample(
             YARDS[i],
-            [0.0, 4.0, 8.0][i],
+            if i == 0 {
+                self.mother_seconds.unwrap_or(self.seconds)
+            } else {
+                self.seconds + [0.0, 4.0, 8.0][i]
+            },
             [1.0, 0.72, 0.58][i],
             activities,
         )
@@ -88,17 +111,17 @@ impl FamilyYard {
             (CHILD_YARD, ["Resting between games", "Playing in the yard"])
         };
         // Same saved yard clock, but no dependency on the mother's pose.
-        Some(self.sample(path, 11.0, scale, activities))
+        Some(self.sample(path, self.seconds + 11.0, scale, activities))
     }
 
     fn sample(
         &self,
         path: [Vec2; 3],
-        offset: f64,
+        elapsed: f64,
         scale: f32,
         activities: [&'static str; 2],
     ) -> Pose {
-        let mut t = (self.seconds + offset) % PERIOD;
+        let mut t = elapsed % PERIOD;
         for (leg, d) in TIMES.into_iter().enumerate() {
             if t < d || leg == 5 {
                 let from = path[leg / 2];
@@ -129,13 +152,21 @@ pub fn carried_child(s: &crate::simulation::Settlement) -> Option<Transform> {
     if child.age(s.calendar.year) >= 2 {
         return None;
     }
-    let mother = s.homestead.family.as_ref()?.pose(0);
+    let mother = pose(s, HOME_TWO_PARTNER)?;
     let at = mother.position;
     let facing = Quat::from_rotation_y(mother.yaw);
     let origin = Vec3::new(at.x, crate::landscape::height(at), at.y);
     Some(
-        Transform::from_translation(origin + facing * Vec3::new(0.06, 1.15, 0.255))
-            .with_rotation(facing * Quat::from_rotation_z(-0.49)),
+        Transform::from_translation(
+            origin
+                + facing
+                    * if s.expansion.water_active(HOME_TWO_PARTNER) {
+                        Vec3::new(-0.15, 1.15, 0.255)
+                    } else {
+                        Vec3::new(0.06, 1.15, 0.255)
+                    },
+        )
+        .with_rotation(facing * Quat::from_rotation_z(-0.49)),
     )
 }
 
@@ -168,7 +199,9 @@ pub fn pose(s: &crate::simulation::Settlement, id: u32) -> Option<Pose> {
         return Some(s.hunt.as_ref()?.pose());
     }
     if let Some(i) = HOME_TWO_MEMBERS.iter().position(|&member| member == id) {
-        Some(s.homestead.family.as_ref()?.pose(i))
+        s.expansion
+            .water_pose(id)
+            .or_else(|| Some(s.homestead.family.as_ref()?.pose(i)))
     } else {
         crate::expansion::pose(s, id)
     }
@@ -680,7 +713,10 @@ fn sync(
                                 matches!(h.catch, crate::hunting::Catch::Carried(_))
                             }))
                             || crate::expansion::is_carrying(&s.expansion, id));
-                    let cradling = id == HOME_TWO_PARTNER && arm && carried_child(&s).is_some();
+                    let cradling = id == HOME_TWO_PARTNER
+                        && arm
+                        && carried_child(&s).is_some()
+                        && (!s.expansion.water_active(id) || side > 0.);
                     let pitch = if s.expansion.skiff_afloat(id) {
                         if arm {
                             if s.expansion.skiff_rowing(id) {
