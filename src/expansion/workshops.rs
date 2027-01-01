@@ -26,6 +26,10 @@ fn project_key(id: u32, kind: Trade, skill: Option<Skill>) -> u32 {
     }
 }
 const BREW_TIME: f64 = 12.;
+pub(crate) const ALE_CAPACITY: usize = 3;
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub(crate) enum Trade {
     Boat,
@@ -73,10 +77,40 @@ pub(super) struct Workshop {
     timber_cargo: Option<usize>,
     // The local grain slot and actual harvest generation, not a created sack.
     grain: Option<(usize, u64)>,
+    // The original batch keeps its legacy identity forever. Extra vessels
+    // use distinct source slots/generations, including after a later harvest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    extra_ale: Vec<(usize, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repeat_grain: Option<(usize, u64)>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    repeat_brew: bool,
 }
 impl Workshop {
     pub(super) fn actor(&self) -> u32 {
         self.id.checked_sub(BASIC_BOAT_BASE).unwrap_or(self.id)
+    }
+    fn ale_count(&self) -> usize {
+        usize::from(self.beer) + self.extra_ale.len()
+    }
+    fn completed_grain(&self) -> impl Iterator<Item = (usize, u64)> + '_ {
+        self.grain
+            .filter(|_| self.beer)
+            .into_iter()
+            .chain(self.extra_ale.iter().copied())
+    }
+    fn carried_grain(&self) -> Option<(usize, u64)> {
+        if self.beer {
+            self.repeat_grain
+        } else {
+            self.grain
+        }
+    }
+    fn wants_grain(&self) -> bool {
+        self.kind == Trade::Brewery
+            && self.built
+            && (self.leg == Leg::AwaitGrain
+                || (self.leg == Leg::Done && self.repeat_brew && self.ale_count() < ALE_CAPACITY))
     }
     fn build_time(&self) -> f64 {
         if self.id >= BASIC_BOAT_BASE {
@@ -125,6 +159,9 @@ impl Workshop {
             Leg::CarryGrain => "Carrying grain to the brew house",
             Leg::Brew => "Brewing a batch at the brew house",
             Leg::Done if self.kind == Trade::Boat => "Boat complete on its trestles",
+            Leg::Done if self.ale_count() == ALE_CAPACITY => "Brew house: ale store full",
+            Leg::Done if self.repeat_brew => "Brew house: waiting for surplus home grain",
+            Leg::Done if self.ale_count() > 1 => "Brew house: ale batches ready",
             Leg::Done => "Brew house: one batch of ale ready",
         }
     }
@@ -254,8 +291,52 @@ impl Expansion {
             beer: false,
             timber_cargo: None,
             grain: None,
+            extra_ale: Vec::new(),
+            repeat_grain: None,
+            repeat_brew: false,
         });
         true
+    }
+    pub(crate) fn can_repeat_brew(&self, id: u32) -> bool {
+        self.workshops.iter().any(|j| {
+            j.actor() == id && j.kind == Trade::Brewery && j.beer && j.ale_count() < ALE_CAPACITY
+        })
+    }
+    pub(crate) fn repeat_brewing(&mut self, id: u32) -> &'static str {
+        if !self.can_repeat_brew(id) {
+            return "A finished first batch and room for ale are required.";
+        }
+        let job = self
+            .workshops
+            .iter_mut()
+            .find(|j| j.actor() == id && j.kind == Trade::Brewery)
+            .unwrap();
+        job.repeat_brew = !job.repeat_brew;
+        if job.repeat_brew {
+            "Repeat brewing enabled; waits for actual surplus grain and a free brewer."
+        } else {
+            "Repeat brewing paused; the current load will be finished."
+        }
+    }
+    pub(crate) fn pause_brew_repeat(&mut self, id: u32) {
+        if let Some(j) = self
+            .workshops
+            .iter_mut()
+            .find(|j| j.actor() == id && j.kind == Trade::Brewery)
+        {
+            j.repeat_brew = false;
+        }
+    }
+    pub(crate) fn ale_stock(&self, id: u32) -> Option<(usize, bool)> {
+        self.workshops
+            .iter()
+            .find(|j| j.actor() == id && j.kind == Trade::Brewery && j.built)
+            .map(|j| (j.ale_count(), j.repeat_brew))
+    }
+    pub(super) fn brew_surplus_needed(&self, slot: usize) -> bool {
+        self.workshops
+            .iter()
+            .any(|j| j.wants_grain() && member(j.actor()).is_some_and(|(s, _)| s == slot))
     }
     pub(crate) fn workshop_status(&self, id: u32) -> Option<&'static str> {
         self.workshops
@@ -384,7 +465,7 @@ impl Expansion {
             let j = &self.workshops[i];
             let next = match j.leg {
                 Leg::Waiting if spare_timber(s) => Leg::FetchWood,
-                Leg::AwaitGrain if local_grain(self, j.id).is_some() => Leg::FetchGrain,
+                _ if j.wants_grain() && local_grain(self, j.id).is_some() => Leg::FetchGrain,
                 _ => continue,
             };
             let (slot, offset) = member(j.actor()).expect("known specialist");
@@ -476,7 +557,11 @@ impl Expansion {
                         if let Some((index, harvest)) = local_grain(self, j.id) {
                             self.families[slot].field.as_mut().unwrap().farm.grain[index] =
                                 G::Brewing(j.id);
-                            j.grain = Some((index, harvest));
+                            if j.beer {
+                                j.repeat_grain = Some((index, harvest));
+                            } else {
+                                j.grain = Some((index, harvest));
+                            }
                             j.state(Leg::CarryGrain);
                         } else {
                             j.state(Leg::Back);
@@ -491,10 +576,19 @@ impl Expansion {
                 Leg::Brew => {
                     j.elapsed += dt;
                     if j.elapsed >= BREW_TIME {
-                        let (index, _) = j.grain.expect("actual barley batch");
+                        let source = j.carried_grain().expect("actual barley batch");
+                        let (index, _) = source;
                         self.families[slot].field.as_mut().unwrap().farm.grain[index] =
                             G::Brewed(home);
-                        j.beer = true;
+                        if j.beer {
+                            j.extra_ale
+                                .push(j.repeat_grain.take().expect("real repeat grain"));
+                        } else {
+                            j.beer = true;
+                        }
+                        if j.ale_count() == ALE_CAPACITY {
+                            j.repeat_brew = false;
+                        }
                         s.people
                             .record(j.id, s.calendar.date(), DeedKind::BrewedAle);
                         j.state(Leg::Back);
@@ -530,8 +624,9 @@ impl Expansion {
                 && (!j.built || j.wood == TIMBER)
                 && (j.leg != Leg::Assemble
                     || (j.wood == TIMBER && !j.built && (0.0..j.build_time()).contains(&j.elapsed)))
-                && (j.leg != Leg::Brew
-                    || (j.built && !j.beer && (0.0..BREW_TIME).contains(&j.elapsed)))
+                && (!matches!(j.leg, Leg::FetchGrain | Leg::CarryGrain | Leg::Brew)
+                    || (j.kind == Trade::Brewery && j.built && j.ale_count() < ALE_CAPACITY))
+                && (j.leg != Leg::Brew || (0.0..BREW_TIME).contains(&j.elapsed))
                 && (matches!(j.leg, Leg::Assemble | Leg::Brew) || j.elapsed == 0.)
                 && (j.timber_cargo.is_some() == (j.leg == Leg::CarryWood))
                 && j.timber_cargo
@@ -539,6 +634,9 @@ impl Expansion {
                 && (j.kind == Trade::Brewery
                     || (!j.beer
                         && j.grain.is_none()
+                        && j.extra_ale.is_empty()
+                        && j.repeat_grain.is_none()
+                        && !j.repeat_brew
                         && !matches!(
                             j.leg,
                             Leg::AwaitGrain | Leg::FetchGrain | Leg::CarryGrain | Leg::Brew
@@ -546,22 +644,53 @@ impl Expansion {
                 && (!j.beer || (j.built && j.grain.is_some()))
                 && (j.leg != Leg::Done || (j.built && (j.kind == Trade::Boat || j.beer)))
                 && (j.leg != Leg::AwaitGrain || (j.kind == Trade::Brewery && j.built && !j.beer))
-                && j.grain.is_none_or(|(index, harvest)| {
+                && j.ale_count() <= ALE_CAPACITY
+                && (j.beer
+                    || (j.extra_ale.is_empty() && j.repeat_grain.is_none() && !j.repeat_brew))
+                && (!j.repeat_brew || j.ale_count() < ALE_CAPACITY)
+                && (j.carried_grain().is_some() == matches!(j.leg, Leg::CarryGrain | Leg::Brew))
+                && j.completed_grain().all(|(index, harvest)| {
                     f.field.as_ref().is_some_and(|field| {
                         let farm = &field.farm;
                         harvest > 0
                             && harvest <= farm.harvests
                             && index < farm.grain.len()
-                            && if j.beer {
-                                harvest < farm.harvests || farm.grain[index] == G::Brewed(home)
-                            } else {
-                                harvest == farm.harvests
-                                    && farm.grain[index] == G::Brewing(j.id)
-                                    && matches!(j.leg, Leg::CarryGrain | Leg::Brew)
-                            }
+                            && (harvest < farm.harvests || farm.grain[index] == G::Brewed(home))
                     })
                 })
-                && (!matches!(j.leg, Leg::CarryGrain | Leg::Brew) || j.grain.is_some())
+                && j.carried_grain().is_none_or(|(index, harvest)| {
+                    f.field.as_ref().is_some_and(|field| {
+                        let farm = &field.farm;
+                        harvest > 0
+                            && harvest == farm.harvests
+                            && index < farm.grain.len()
+                            && farm.grain[index] == G::Brewing(j.id)
+                    })
+                })
+                && {
+                    let sources: Vec<_> = j.completed_grain().chain(j.carried_grain()).collect();
+                    sources.iter().enumerate().all(|(n, source)| {
+                        !sources[..n].contains(source)
+                            && !self.workshops[..i].iter().any(|k| {
+                                member(k.actor()).is_some_and(|(other, _)| other == slot)
+                                    && k.completed_grain()
+                                        .chain(k.carried_grain())
+                                        .any(|x| x == *source)
+                            })
+                    })
+                }
+                && s.people.get(j.actor()).is_some_and(|p| {
+                    p.deeds
+                        .iter()
+                        .filter(|d| d.kind == DeedKind::BrewedAle)
+                        .count()
+                        == self
+                            .workshops
+                            .iter()
+                            .filter(|k| k.actor() == j.actor())
+                            .map(Workshop::ale_count)
+                            .sum::<usize>()
+                })
                 && (!j.active()
                     || (self.salter_id() != Some(j.actor())
                         && if offset == 0 {
@@ -586,15 +715,14 @@ impl Expansion {
                         G::Brewing(id) => self.workshops.iter().any(|j| {
                             j.id == id
                                 && member(id).is_some_and(|(s, _)| s == slot)
-                                && !j.beer
-                                && j.grain == Some((index, field.farm.harvests))
+                                && j.carried_grain() == Some((index, field.farm.harvests))
                         }),
                         G::Brewed(home) => {
                             home == id_for(slot)
                                 && self.workshops.iter().any(|j| {
                                     member(j.actor()).is_some_and(|(s, _)| s == slot)
-                                        && j.beer
-                                        && j.grain == Some((index, field.farm.harvests))
+                                        && j.completed_grain()
+                                            .any(|source| source == (index, field.farm.harvests))
                                 })
                         }
                         _ => true,
@@ -626,7 +754,7 @@ enum Part {
     Wall,
     Roof,
     Vat,
-    Ale,
+    Ale(u8),
 }
 #[derive(Component)]
 struct Visual {
@@ -835,28 +963,30 @@ fn setup(
                     Transform::from_xyz(-0.25, y, 0.37).with_scale(Vec3::new(0.83, 0.08, 0.83)),
                 );
             }
-            // A small wooden keg with dark bands and an amber top appears
-            // only after the real sack has been used.
-            add(
-                Part::Ale,
-                cylinder.clone(),
-                lumber.clone(),
-                Transform::from_xyz(0.43, 0.33, 1.0).with_scale(Vec3::new(0.44, 0.54, 0.44)),
-            );
-            for y in [0.17, 0.48] {
+            // One distinct visible keg per actual completed batch.
+            for n in 0..ALE_CAPACITY as u8 {
+                let x = 0.43 - 0.53 * n as f32;
                 add(
-                    Part::Ale,
+                    Part::Ale(n),
                     cylinder.clone(),
-                    hoop.clone(),
-                    Transform::from_xyz(0.43, y, 1.0).with_scale(Vec3::new(0.46, 0.06, 0.46)),
+                    lumber.clone(),
+                    Transform::from_xyz(x, 0.33, 1.0).with_scale(Vec3::new(0.44, 0.54, 0.44)),
+                );
+                for y in [0.17, 0.48] {
+                    add(
+                        Part::Ale(n),
+                        cylinder.clone(),
+                        hoop.clone(),
+                        Transform::from_xyz(x, y, 1.0).with_scale(Vec3::new(0.46, 0.06, 0.46)),
+                    );
+                }
+                add(
+                    Part::Ale(n),
+                    cylinder.clone(),
+                    beer.clone(),
+                    Transform::from_xyz(x, 0.607, 1.0).with_scale(Vec3::new(0.35, 0.025, 0.35)),
                 );
             }
-            add(
-                Part::Ale,
-                cylinder.clone(),
-                beer.clone(),
-                Transform::from_xyz(0.43, 0.607, 1.0).with_scale(Vec3::new(0.35, 0.025, 0.35)),
-            );
         }
     }
 }
@@ -868,7 +998,7 @@ fn sync(
     for (v, mut t, mut visible) in &mut q {
         let id = s.expansion.member_ids(v.slot)[v.offset];
         let kind = match v.part {
-            Part::Foundation | Part::Post | Part::Wall | Part::Roof | Part::Vat | Part::Ale => {
+            Part::Foundation | Part::Post | Part::Wall | Part::Roof | Part::Vat | Part::Ale(_) => {
                 Trade::Brewery
             }
             _ => Trade::Boat,
@@ -901,7 +1031,7 @@ fn sync(
             Part::Foundation | Part::Post => j.kind == Trade::Brewery && j.wood >= 1,
             Part::Wall => j.kind == Trade::Brewery && j.wood >= 2,
             Part::Roof | Part::Vat => j.kind == Trade::Brewery && j.built,
-            Part::Ale => j.kind == Trade::Brewery && j.beer,
+            Part::Ale(n) => j.kind == Trade::Brewery && (n as usize) < j.ale_count(),
         };
         *visible = if show {
             Visibility::Inherited

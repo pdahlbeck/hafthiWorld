@@ -138,7 +138,7 @@ impl LocalField {
         dt: f64,
         s: &mut Settlement,
         grower: u32,
-        gather_gift_surplus: bool,
+        gather_craft_or_gift_surplus: bool,
         blocked: &impl Fn(Vec2) -> bool,
     ) -> bool {
         let home = id_for(slot);
@@ -161,7 +161,7 @@ impl LocalField {
                 .iter()
                 .position(|g| *g == GrainLocation::Ground)
                 && (self.farm.seeds == SeedLocation::Sown
-                    || (gather_gift_surplus && self.food(home) < 2)
+                    || (gather_craft_or_gift_surplus && self.food(home) < 2)
                     || self.food(home)
                         + s.farm.count(GrainLocation::Home(home))
                         + s.fishery.count(crate::fishing::FishLocation::Home(home))

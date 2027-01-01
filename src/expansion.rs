@@ -496,6 +496,8 @@ impl Expansion {
             .journey
             .as_ref()
             .and_then(journey::Journey::queued_slot);
+        let brew_surplus: [bool; SITES.len()] =
+            std::array::from_fn(|slot| self.brew_surplus_needed(slot));
         for (slot, f) in self.families.iter_mut().enumerate() {
             let home_id = id_for(slot);
             match f.phase {
@@ -585,7 +587,7 @@ impl Expansion {
                                 seconds,
                                 s,
                                 grower,
-                                gift_slot == Some(slot),
+                                gift_slot == Some(slot) || brew_surplus[slot],
                                 &obstacle,
                             );
                         f.field = Some(field);
