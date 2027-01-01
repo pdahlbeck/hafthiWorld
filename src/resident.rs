@@ -527,6 +527,7 @@ fn contact_ik(
                 || settlement.expansion.gift_carrying(id)
                 || settlement.expansion.tax_carrying(id)
                 || settlement.expansion.equipment_carrying(id)
+                || settlement.expansion.ale_carrying(id)
             {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     for (i, chain) in character.arms.iter().enumerate() {
@@ -535,7 +536,9 @@ fn contact_ik(
                             solve_chain(
                                 *chain,
                                 actor.transform_point3(
-                                    if settlement.expansion.equipment_carrying(id) {
+                                    if settlement.expansion.equipment_carrying(id)
+                                        || settlement.expansion.ale_carrying(id)
+                                    {
                                         Vec3::new(side * 0.24, 0.86, 0.37)
                                     } else {
                                         Vec3::new(side * 0.13, 0.97, 0.33)

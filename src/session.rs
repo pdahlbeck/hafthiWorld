@@ -1817,6 +1817,9 @@ mod tests {
 
     #[test]
     fn old_brewer_repeats_real_surplus_batches_and_preserves_old_keg() {
+        full_ale_fixture();
+    }
+    fn full_ale_fixture() -> Vec<u8> {
         use crate::{
             expansion::workshops::ALE_CAPACITY,
             farming::{GrainLocation as G, SeedLocation},
@@ -1996,7 +1999,279 @@ mod tests {
                 ("carrying", carrying),
                 ("paused", paused),
                 ("second", second),
-                ("full", full),
+                ("full", full.clone()),
+            ] {
+                std::fs::write(format!("{folder}/{file}.json"), payload).unwrap();
+            }
+        }
+        full
+    }
+
+    #[test]
+    fn old_active_brew_completes_before_new_ale_delivery() {
+        use crate::inspection::activate_resident_chore as click;
+        let mut game = smithy_app();
+        if let Ok(path) = std::env::var("ALE_ACTIVE_OLD") {
+            let old = std::fs::read(path).unwrap();
+            Snapshot::decode(&old).unwrap().restore(game.world_mut());
+            assert_eq!(bytes(&mut game), old);
+        } else {
+            Snapshot::decode(&first_ale_fixture())
+                .unwrap()
+                .restore(game.world_mut());
+            assert!(click(&mut game, 9, "Brew repeat / pause"));
+            game.world_mut()
+                .resource_mut::<Settlement>()
+                .household_routine = true;
+            game.world_mut().resource_mut::<Session>().paused = false;
+            for _ in 0..20000 {
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                if s.expansion.workshop_status(9) == Some("Carrying grain to the brew house") {
+                    break;
+                }
+            }
+            game.world_mut().resource_mut::<Session>().paused = true;
+        }
+        let old = bytes(&mut game);
+        let source = |s: &Settlement| {
+            serde_json::to_value(&s.expansion).unwrap()["workshops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["id"] == 9)
+                .unwrap()
+                .clone()
+        };
+        let prior = source(&Snapshot::decode(&old).unwrap().settlement);
+        assert_eq!(prior["leg"], "CarryGrain");
+        assert!(click(&mut game, 9, "Deliver ale / pause"));
+        let s = game.world().resource::<Settlement>();
+        assert_eq!(source(s)["repeat_grain"], prior["repeat_grain"]);
+        assert_eq!(s.expansion.household_ale(3), (0, 0));
+        assert!(s.expansion.specialist_active(9));
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        for _ in 0..3000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_workshops(s));
+            if s.expansion.ale_carrying(9) {
+                assert_eq!(source(s)["extra_ale"][0], prior["repeat_grain"]);
+                assert_eq!(s.expansion.ale_stock(9).unwrap().0, 1);
+                carried = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carried.expect("same brewer finishes grain first then collects real keg");
+        Snapshot::decode(&carried)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), carried);
+    }
+
+    #[test]
+    fn old_full_ale_store_delivers_and_reuses_real_keg_after_household_occasion() {
+        use crate::{
+            expansion::workshops::ALE_CAPACITY, inspection::activate_resident_chore as click,
+            people::DeedKind,
+        };
+        let old = std::env::var("ALE_USE_OLD")
+            .map_or_else(|_| full_ale_fixture(), |p| std::fs::read(p).unwrap());
+        let mut game = smithy_app();
+        Snapshot::decode(&old).unwrap().restore(game.world_mut());
+        assert_eq!(bytes(&mut game), old);
+        let original = Snapshot::decode(&old).unwrap().settlement;
+        assert_eq!(original.expansion.ale_stock(9), Some((3, false)));
+        let workshop = |s: &Settlement| {
+            serde_json::to_value(&s.expansion).unwrap()["workshops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["id"] == 9)
+                .unwrap()
+                .clone()
+        };
+        let initial = workshop(&original);
+        assert_eq!(initial["extra_ale"].as_array().unwrap().len(), 2);
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = false;
+        assert!(!click(&mut game, 11, "Deliver ale / pause"));
+        assert!(!click(&mut game, 17, "Deliver ale / pause"));
+        assert!(click(&mut game, 9, "Deliver ale / pause"));
+        let queued = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut carried = None;
+        for _ in 0..3000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_workshops(s));
+            if s.expansion.ale_carrying(9) {
+                assert_eq!(s.expansion.ale_stock(9).unwrap().0, 2);
+                assert_eq!(s.expansion.household_ale(3), (0, 0));
+                assert_eq!(workshop(s)["grain"], initial["grain"]);
+                assert_eq!(workshop(s)["extra_ale"], initial["extra_ale"]);
+                carried = Some(bytes(&mut game));
+                break;
+            }
+        }
+        let carried = carried.expect("actual existing keg carried from brew house");
+        Snapshot::decode(&carried)
+            .unwrap()
+            .restore(game.world_mut());
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        game.update();
+        assert_eq!(bytes(&mut game), carried);
+        assert!(click(&mut game, 9, "Deliver ale / pause"));
+        let paused = bytes(&mut game);
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut delivered = None;
+        for _ in 0..2500 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_workshops(s));
+            if delivered.is_none() && s.expansion.household_ale(3) == (1, 0) {
+                assert_eq!(s.expansion.ale_stock(9).unwrap().0, 2);
+                assert_eq!(workshop(s)["ale_delivered"], 1);
+                delivered = Some(bytes(&mut game));
+            }
+            if game
+                .world()
+                .resource::<Settlement>()
+                .expansion
+                .household_ale(3)
+                == (0, 1)
+            {
+                break;
+            }
+        }
+        let delivered = delivered.expect("physically delivered to pantry");
+        let used = bytes(&mut game);
+        let s = Snapshot::decode(&used).unwrap().settlement;
+        assert_eq!(s.expansion.household_ale(3), (0, 1));
+        assert_eq!(workshop(&s)["ale_used"], 1);
+        assert_eq!(workshop(&s)["ale_delivered"], 1);
+        assert_eq!(s.expansion.ale_stock(9), Some((2, false)));
+        assert_eq!(
+            s.people
+                .get(9)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BroughtAleHome)
+                .count(),
+            1
+        );
+        assert_eq!(s.expansion.household_ale(4), (0, 0));
+        for saved in [&queued, &carried, &paused, &delivered, &used] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        assert!(click(&mut game, 9, "Brew repeat / pause"));
+        game.world_mut()
+            .resource_mut::<Settlement>()
+            .household_routine = true;
+        game.world_mut().resource_mut::<Session>().paused = false;
+        let mut refilling = None;
+        for _ in 0..25000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_workshops(s));
+            if refilling.is_none() && workshop(s)["leg"] == "CarryGrain" {
+                assert_eq!(s.expansion.ale_stock(9).unwrap().0, 2);
+                refilling = Some(bytes(&mut game));
+            }
+            if game.world().resource::<Settlement>().expansion.ale_stock(9)
+                == Some((ALE_CAPACITY, false))
+                && !game
+                    .world()
+                    .resource::<Settlement>()
+                    .expansion
+                    .specialist_active(9)
+            {
+                break;
+            }
+        }
+        let refilling = refilling.expect("a new real grain source for reused vessel");
+        let refilled = bytes(&mut game);
+        let s = Snapshot::decode(&refilled).unwrap().settlement;
+        let j = workshop(&s);
+        assert_eq!(s.expansion.ale_stock(9), Some((3, false)));
+        assert_eq!(s.expansion.household_ale(3), (0, 1));
+        assert_eq!(j["grain"], initial["grain"]);
+        assert_eq!(
+            &j["extra_ale"].as_array().unwrap()[..2],
+            initial["extra_ale"].as_array().unwrap()
+        );
+        assert!(j["extra_ale"][2][1].as_u64() > initial["extra_ale"][1][1].as_u64());
+        assert_eq!(
+            s.people
+                .get(9)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::BrewedAle)
+                .count(),
+            4
+        );
+        for (i, l) in original.logs.iter().enumerate() {
+            if matches!(l, crate::simulation::LogLocation::WorkshopBuilt(_)) {
+                assert_eq!(s.logs[i], *l);
+            }
+        }
+        for saved in [&refilling, &refilled] {
+            Snapshot::decode(saved).unwrap().restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), *saved);
+        }
+        let mut bad = serde_json::to_value(&s).unwrap();
+        let j = bad["expansion"]["workshops"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|j| j["id"] == 9)
+            .unwrap();
+        j["ale_used"] = serde_json::json!(2);
+        let invalid: Settlement = serde_json::from_value(bad).unwrap();
+        assert!(!invalid.expansion.valid_workshops(&invalid));
+        // Explicit renewal can be enabled even at capacity when delivery is on.
+        assert!(click(&mut game, 9, "Deliver ale / pause"));
+        assert!(click(&mut game, 9, "Brew repeat / pause"));
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for _ in 0..25000 {
+            game.update();
+            let s = game.world().resource::<Settlement>();
+            assert!(s.expansion.valid_workshops(s));
+            if s.expansion.household_ale(3).1 >= 2
+                && workshop(s)["extra_ale"].as_array().unwrap().len() >= 4
+            {
+                break;
+            }
+        }
+        let ongoing = bytes(&mut game);
+        let s = Snapshot::decode(&ongoing).unwrap().settlement;
+        assert!(s.expansion.household_ale(3).1 >= 2);
+        assert!(workshop(&s)["extra_ale"].as_array().unwrap().len() >= 4);
+        if let Ok(folder) = std::env::var("ALE_USE_FIXTURES") {
+            for (file, payload) in [
+                ("old", old),
+                ("queued", queued),
+                ("carried", carried),
+                ("paused", paused),
+                ("delivered", delivered),
+                ("used", used),
+                ("refilling", refilling),
+                ("refilled", refilled),
+                ("ongoing", ongoing),
             ] {
                 std::fs::write(format!("{folder}/{file}.json"), payload).unwrap();
             }
