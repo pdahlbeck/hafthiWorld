@@ -37,6 +37,10 @@ fn is_zero_time(v: &f64) -> bool {
 pub fn ale_store_position(slot: usize) -> Vec2 {
     door(slot) + Vec2::new(0.55, 0.65)
 }
+// Stop next to the keg, not at its centre, when placing it on the ground.
+fn ale_drop_access(slot: usize) -> Vec2 {
+    ale_store_position(slot) + Vec2::new(0., 0.48)
+}
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -627,9 +631,9 @@ impl Expansion {
             if next == Leg::FetchAle {
                 let obstacle = |p| blocks(p, self) || crate::expansion::water::footprint(p);
                 if Route::plan_avoiding(at, j.ale_pickup(self), obstacle).is_none()
-                    || Route::plan_avoiding(j.ale_pickup(self), ale_store_position(slot), obstacle)
+                    || Route::plan_avoiding(j.ale_pickup(self), ale_drop_access(slot), obstacle)
                         .is_none()
-                    || Route::plan_avoiding(ale_store_position(slot), at, obstacle).is_none()
+                    || Route::plan_avoiding(ale_drop_access(slot), at, obstacle).is_none()
                 {
                     continue;
                 }
@@ -730,7 +734,7 @@ impl Expansion {
                     }
                 }
                 Leg::CarryAle => {
-                    if j.walk(ale_store_position(slot), dt, self) {
+                    if j.walk(ale_drop_access(slot), dt, self) {
                         j.ale_delivered += 1;
                         s.people
                             .record(j.actor(), s.calendar.date(), DeedKind::BroughtAleHome);
@@ -1338,6 +1342,9 @@ mod tests {
             let at = ale_store_position(slot);
             assert!(crate::world::walkable(at));
             assert!(Route::plan(door(slot), at).is_some());
+            assert!(crate::world::walkable(ale_drop_access(slot)));
+            assert!(Route::plan(door(slot), ale_drop_access(slot)).is_some());
+            assert!(at.distance(ale_drop_access(slot)) >= 0.47);
             for n in 0..super::super::water::CAPACITY {
                 assert!(at.distance(super::super::water::store_position(slot, n)) > 0.5);
             }
