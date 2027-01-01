@@ -91,6 +91,7 @@ fn main() -> AppExit {
                 },
                 ..default()
             }),
+            close_when_requested: false,
             ..default()
         }))
         .insert_resource(ClearColor(Color::srgb(0.64, 0.75, 0.76)))

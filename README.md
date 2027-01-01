@@ -164,7 +164,7 @@ Click **Test speed: 1x / 4x** above the pause/save panel, or press **F7**, to
 switch test speed. Work, forest/crop growth, seasons, voyages and food/firewood
 consumption all run four times faster. Camera movement, sunlight and the sea
 stay at normal speed. Space pauses either speed. In first person, use F7 or
-release the mouse with Esc to click the button.
+open and close the pause menu with Esc to release the mouse and click the button.
 
 The setting starts at 1x on launch and is not written into save files. F9 retains
 your current test-speed choice and loads the world paused, as before.
@@ -297,7 +297,7 @@ macOS uses Metal; Linux needs a working graphics driver/display and Bevy's nativ
 | M | Cycle timber priority and open its inspector | Same order while mouse is captured |
 | U | Request collection of the shore visitor's four paid wool bundles | Same order while mouse is captured |
 | B | Order the fixed timber rack (two logs) | Same order while mouse is captured |
-| Escape | Quit gracefully | Release mouse; press again to return to strategy |
+| Escape | Pause menu: Continue, Save game, Quit game... | Same menu, releases mouse; click the world to recapture |
 
 The default HUD is compact. Press **F2** for the full counters used in the older smoke checks below. Clicking a resident, the house or a visible boat in strategy opens its inspector; tree selection and production keys retain their existing meaning.
 
@@ -365,9 +365,9 @@ Linux software-Vulkan smoke captures for this milestone are in `docs/screenshots
 2. Click the **Tree 1** and **Harvest** buttons (or press **1**, **F**). Order **Build rack** immediately, before any timber reaches storage. The rack must wait for timber.
 3. Observe the worker reach the selected tree and swing the axe. After felling, its crown disappears, the stump remains and two logs appear. The worker picks up one; it disappears from the ground and is visibly carried.
 4. Press **Tab** while carrying. Verify the same worker ID, task and material counts. Follow the worker on foot. It unloads at the stockpile, later picks up stored timber and carries it to the rack. Two installed posts and then the finished crossbeam demonstrate delivery and assembly.
-5. Return with Tab: the original strategy pose returns. Try ordering **F/B** from first person while the mouse is captured. Escape releases the mouse; F/B should then do nothing. Focus loss must release the mouse and suppress orders until recaptured.
+5. Return with Tab: the original strategy pose returns. Try ordering **F/B** from first person while the mouse is captured. Escape opens the pause menu and releases the mouse; Continue returns to the same view with mouse released, F/B should then do nothing until recaptured. Focus loss must release the mouse and suppress orders until recaptured.
 6. Reissue harvest for the felled tree and build for the completed rack. No additional logs or costs should appear. Select the other two trees and order harvest; after all work finishes, **stored = 4, installed = 2**, the sum of all locations remains six, and the worker idles.
-7. Existing walking/house/limestone/shore collision, camera pan/orbit/zoom and graceful Escape/window-close exit should continue to work.
+7. Existing walking/house/limestone/shore collision, camera pan/orbit/zoom and Escape should open a pause menu, and a window-close request should ask before exiting.
 
 ## First crop cycle (next scoped milestone)
 
@@ -627,7 +627,7 @@ Screenshots: [solo catch already underway](docs/screenshots/crew-solo-job.png), 
 
 **Space** pauses/resumes settlement work, recruitment, grazing, crop growth, seasons, food and winter fuel clocks together. The status panel above the order bar says **PAUSED** or **RUNNING**. Camera movement, Tab, order queuing and the separate T/Y presentation sunlight remain usable. Orders issued while paused begin when resumed. Focus is required for session keys; first-person mouse capture is not.
 
-**F5** writes one local save slot, `hafthi-save.json`, in the working directory (the repository root when using the command above). It replaces the previous successful save. **F9** loads that slot and always leaves the simulation **paused**; press Space when ready. No automatic loading or saving occurs at startup/exit. Missing, truncated, damaged or unsupported-version saves show an error in the status panel and leave the current session untouched.
+**F5** writes one local save slot, `hafthi-save.json`, in the working directory (the repository root when using the command above). It replaces the previous successful save. **F9** loads that slot and always leaves the simulation **paused**; press Space when ready. Esc opens a modal pause menu: Continue restores the previous paused/running state, Save game writes the same F5 slot, and Quit game opens a separate confirmation with Save and quit, Quit without saving, and Back. A native window-close request goes to the same confirmation; a failed save never exits. In first person Esc releases the pointer; Continue leaves the camera in the same view, with the pointer free until recaptured. Game and presentation input are blocked while the menu is open. No automatic loading or saving occurs at startup/exit. Missing, truncated, damaged or unsupported-version saves show an error in the status panel and leave the current session untouched.
 
 The snapshot includes both residents' stable domain IDs, roles, positions, tasks, partial work timers, carried item slots, exclusive coastal ownership, pending orders, every material location, processing/crop progress, calendar and household/fuel timers, counters, and presentation sunlight. Loading retains the current camera view, selected tree and render quality. Existing resident ECS entities are reused by domain ID; the helper and its visible body are removed/created as needed when moving between solo and two-resident saves. Bevy entity numbers are runtime details and need not survive restarting the application.
 

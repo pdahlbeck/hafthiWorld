@@ -283,12 +283,16 @@ fn issue_orders(
     mut pending: ResMut<PendingOrders>,
     mut ui: ResMut<OrderState>,
     mut settlement: ResMut<Settlement>,
+    session: Option<Res<crate::session::Session>>,
 ) {
     let actions = std::mem::take(&mut pending.0);
     let Ok(window) = windows.single() else {
         return;
     };
-    if !window.focused || (input.rig.mode == CameraMode::FirstPerson && !input.rig.captured) {
+    if session.as_ref().is_some_and(|s| s.blocks_input())
+        || !window.focused
+        || (input.rig.mode == CameraMode::FirstPerson && !input.rig.captured)
+    {
         return;
     }
     if input.rig.mode == CameraMode::Strategy {

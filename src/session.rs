@@ -4,7 +4,10 @@ use crate::{
     simulation::{Settlement, SimulationClock, Worker, WorkerRole},
     world::Daylight,
 };
-use bevy::{prelude::*, window::PrimaryWindow};
+use bevy::{
+    prelude::*,
+    window::{PrimaryWindow, WindowCloseRequested},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
@@ -19,6 +22,64 @@ pub struct Session {
     pub paused: bool,
     pub fast: bool,
     message: String,
+    menu: Option<PauseMenu>,
+    // Suppress the closing click/key for the rest of the same frame.
+    menu_guard: bool,
+}
+impl Session {
+    pub fn blocks_input(&self) -> bool {
+        self.menu.is_some() || self.menu_guard
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuPage {
+    Paused,
+    ConfirmQuit,
+}
+struct PauseMenu {
+    page: MenuPage,
+    was_paused: bool,
+    feedback: String,
+}
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+enum PauseAction {
+    Continue,
+    Save,
+    Quit,
+    Back,
+    SaveQuit,
+    DiscardQuit,
+}
+impl PauseAction {
+    fn page(self) -> MenuPage {
+        match self {
+            Self::Continue | Self::Save | Self::Quit => MenuPage::Paused,
+            Self::Back | Self::SaveQuit | Self::DiscardQuit => MenuPage::ConfirmQuit,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Continue => "Continue",
+            Self::Save => "Save game",
+            Self::Quit => "Quit game...",
+            Self::Back => "Back",
+            Self::SaveQuit => "Save and quit",
+            Self::DiscardQuit => "Quit without saving",
+        }
+    }
+}
+#[derive(Resource, Default)]
+struct PendingPause {
+    action: Option<PauseAction>,
+    close: bool,
+}
+#[derive(Component)]
+pub(crate) struct PauseOverlay;
+#[derive(Component)]
+enum PauseText {
+    Title,
+    Detail,
+    Feedback,
 }
 pub fn running(session: Res<Session>) -> bool {
     !session.paused
@@ -28,10 +89,18 @@ impl Plugin for SessionPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Session>()
             .init_resource::<PendingSpeed>()
+            .init_resource::<PendingPause>()
+            .add_message::<WindowCloseRequested>()
             .add_observer(queue_speed)
-            .add_systems(Startup, setup)
-            .add_systems(PreUpdate, controls.after(bevy::input::InputSystems))
-            .add_systems(Update, status.after(CameraInput));
+            .add_observer(queue_pause_action)
+            .add_systems(Startup, (setup, setup_pause_menu))
+            .add_systems(
+                PreUpdate,
+                (collect_close_requests, controls)
+                    .chain()
+                    .after(bevy::input::InputSystems),
+            )
+            .add_systems(Update, (status, pause_menu_status).after(CameraInput));
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -387,16 +456,137 @@ fn queue_speed(
         pending.0 = true;
     }
 }
+fn queue_pause_action(
+    event: On<bevy::ui_widgets::Activate>,
+    buttons: Query<&PauseAction>,
+    session: Res<Session>,
+    mut pending: ResMut<PendingPause>,
+) {
+    if let (Ok(action), Some(menu)) = (buttons.get(event.entity), session.menu.as_ref()) {
+        if action.page() == menu.page {
+            pending.action = Some(*action);
+        }
+    }
+}
+fn collect_close_requests(
+    mut requests: MessageReader<WindowCloseRequested>,
+    windows: Query<(), With<PrimaryWindow>>,
+    mut pending: ResMut<PendingPause>,
+) {
+    if requests
+        .read()
+        .any(|request| windows.contains(request.window))
+    {
+        pending.close = true;
+    }
+}
+fn open_menu(world: &mut World, page: MenuPage) {
+    let mut session = world.resource_mut::<Session>();
+    if let Some(menu) = &mut session.menu {
+        menu.page = page;
+    } else {
+        session.menu = Some(PauseMenu {
+            page,
+            was_paused: session.paused,
+            feedback: String::new(),
+        });
+    }
+    session.paused = true;
+    session.menu_guard = true;
+    if let Some(mut rig) = world.get_resource_mut::<crate::camera::CameraRig>() {
+        rig.captured = false;
+    }
+}
+fn close_menu(world: &mut World) {
+    let mut session = world.resource_mut::<Session>();
+    if let Some(menu) = session.menu.take() {
+        session.paused = menu.was_paused;
+        session.menu_guard = true;
+    }
+}
+fn menu_action(world: &mut World, action: PauseAction, path: &Path) {
+    if !world
+        .resource::<Session>()
+        .menu
+        .as_ref()
+        .is_some_and(|menu| menu.page == action.page())
+    {
+        return;
+    }
+    match action {
+        PauseAction::Continue => close_menu(world),
+        PauseAction::Quit => open_menu(world, MenuPage::ConfirmQuit),
+        PauseAction::Back => open_menu(world, MenuPage::Paused),
+        PauseAction::DiscardQuit => {
+            world.write_message(AppExit::Success);
+        }
+        PauseAction::Save | PauseAction::SaveQuit => {
+            let result = write_save(path, &Snapshot::capture(world));
+            match result {
+                Ok(()) if action == PauseAction::SaveQuit => {
+                    world.write_message(AppExit::Success);
+                }
+                Ok(()) => {
+                    let mut session = world.resource_mut::<Session>();
+                    session.message = "Session saved".into();
+                    session.menu.as_mut().unwrap().feedback = "Game saved.".into();
+                }
+                Err(error) => {
+                    warn!("{error}");
+                    world
+                        .resource_mut::<Session>()
+                        .menu
+                        .as_mut()
+                        .unwrap()
+                        .feedback = format!("Save failed. Game is still open. {error}");
+                }
+            }
+        }
+    }
+}
 fn controls(world: &mut World) {
+    controls_with_path(world, Path::new(SAVE_FILE));
+}
+fn controls_with_path(world: &mut World, path: &Path) {
+    world.resource_mut::<Session>().menu_guard = false;
+    let pending = world
+        .get_resource_mut::<PendingPause>()
+        .map(|mut p| std::mem::take(&mut *p))
+        .unwrap_or_default();
     let button = world
         .get_resource_mut::<PendingSpeed>()
         .map(|mut p| std::mem::take(&mut p.0))
         .unwrap_or(false);
+    // A native close request may arrive as the window loses focus.
+    if pending.close {
+        open_menu(world, MenuPage::ConfirmQuit);
+        return;
+    }
     if !world
         .query_filtered::<&Window, With<PrimaryWindow>>()
         .iter(world)
         .any(|w| w.focused)
     {
+        return;
+    }
+    let keys = world.resource::<ButtonInput<KeyCode>>();
+    let escape = keys.just_pressed(KeyCode::Escape);
+    let menu_save = keys.just_pressed(KeyCode::F5);
+    let page = world.resource::<Session>().menu.as_ref().map(|m| m.page);
+    if escape {
+        match page {
+            None => open_menu(world, MenuPage::Paused),
+            Some(MenuPage::ConfirmQuit) => open_menu(world, MenuPage::Paused),
+            Some(MenuPage::Paused) => close_menu(world),
+        }
+        return;
+    }
+    if let Some(page) = page {
+        if let Some(action) = pending.action {
+            menu_action(world, action, path);
+        } else if menu_save && page == MenuPage::Paused {
+            menu_action(world, PauseAction::Save, path);
+        }
         return;
     }
     let keys = world.resource::<ButtonInput<KeyCode>>();
@@ -417,7 +607,7 @@ fn controls(world: &mut World) {
     }
     // Loading takes priority if both keys arrive in the same frame.
     let result = if load {
-        match read_save(Path::new(SAVE_FILE)) {
+        match read_save(path) {
             Ok(snapshot) => {
                 snapshot.restore(world);
                 Ok("Session loaded (paused)".to_string())
@@ -425,8 +615,7 @@ fn controls(world: &mut World) {
             Err(error) => Err(error),
         }
     } else if save {
-        write_save(Path::new(SAVE_FILE), &Snapshot::capture(world))
-            .map(|_| "Session saved".to_string())
+        write_save(path, &Snapshot::capture(world)).map(|_| "Session saved".to_string())
     } else {
         return;
     };
@@ -538,6 +727,164 @@ fn status(
             Color::srgb(0.50, 0.33, 0.10)
         } else {
             Color::srgb(0.24, 0.30, 0.23)
+        };
+    }
+}
+
+fn setup_pause_menu(mut commands: Commands) {
+    commands
+        .spawn((
+            PauseOverlay,
+            GlobalZIndex(1000),
+            BackgroundColor(Color::srgba(0.025, 0.038, 0.036, 0.78)),
+            bevy::picking::Pickable {
+                should_block_lower: true,
+                is_hoverable: false,
+            },
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|overlay| {
+            overlay
+                .spawn((
+                    BackgroundColor(Color::srgb(0.10, 0.15, 0.13)),
+                    BorderColor::all(Color::srgb(0.53, 0.46, 0.31)),
+                    Node {
+                        width: px(420),
+                        max_width: percent(90),
+                        padding: UiRect::all(px(28)),
+                        border: UiRect::all(px(1)),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(12),
+                        ..default()
+                    },
+                ))
+                .with_children(|panel| {
+                    panel.spawn((
+                        PauseText::Title,
+                        Text::new("PAUSED"),
+                        TextFont {
+                            font_size: px(28).into(),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.96, 0.91, 0.78)),
+                    ));
+                    panel.spawn((
+                        PauseText::Detail,
+                        Text::new(""),
+                        TextFont {
+                            font_size: px(16).into(),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.88, 0.89, 0.84)),
+                    ));
+                    for action in [
+                        PauseAction::Continue,
+                        PauseAction::Save,
+                        PauseAction::Quit,
+                        PauseAction::Back,
+                        PauseAction::SaveQuit,
+                        PauseAction::DiscardQuit,
+                    ] {
+                        panel
+                            .spawn((
+                                action,
+                                bevy::ui_widgets::Button,
+                                bevy::ui_widgets::ActivateOnPress,
+                                bevy::picking::hover::Hovered::default(),
+                                BackgroundColor(Color::srgb(0.25, 0.30, 0.22)),
+                                Node {
+                                    width: percent(100),
+                                    padding: UiRect::axes(px(12), px(11)),
+                                    justify_content: JustifyContent::Center,
+                                    ..default()
+                                },
+                            ))
+                            .with_children(|button| {
+                                button.spawn((
+                                    Text::new(action.label()),
+                                    TextFont {
+                                        font_size: px(18).into(),
+                                        ..default()
+                                    },
+                                    TextColor(Color::WHITE),
+                                ));
+                            });
+                    }
+                    panel.spawn((
+                        PauseText::Feedback,
+                        Text::new(""),
+                        TextFont {
+                            font_size: px(15).into(),
+                            ..default()
+                        },
+                        TextColor(Color::srgb(0.97, 0.80, 0.52)),
+                    ));
+                });
+        });
+}
+
+fn pause_menu_status(
+    session: Res<Session>,
+    mut overlay: Query<&mut Node, (With<PauseOverlay>, Without<PauseAction>)>,
+    mut buttons: Query<
+        (
+            &PauseAction,
+            &mut Node,
+            &mut BackgroundColor,
+            &bevy::picking::hover::Hovered,
+        ),
+        Without<PauseOverlay>,
+    >,
+    mut labels: Query<(&PauseText, &mut Text)>,
+) {
+    for mut node in &mut overlay {
+        node.display = if session.menu.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    let Some(menu) = &session.menu else {
+        return;
+    };
+    for (action, mut node, mut color, hovered) in &mut buttons {
+        node.display = if action.page() == menu.page {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        color.0 = match (*action, hovered.get()) {
+            (PauseAction::DiscardQuit, true) => Color::srgb(0.55, 0.29, 0.19),
+            (PauseAction::DiscardQuit, false) => Color::srgb(0.35, 0.18, 0.14),
+            (_, true) => Color::srgb(0.50, 0.41, 0.20),
+            (_, false) => Color::srgb(0.25, 0.30, 0.22),
+        };
+    }
+    for (label, mut text) in &mut labels {
+        text.0 = match label {
+            PauseText::Title => {
+                if menu.page == MenuPage::Paused {
+                    "GAME PAUSED".into()
+                } else {
+                    "QUIT GAME?".into()
+                }
+            }
+            PauseText::Detail => {
+                if menu.page == MenuPage::Paused {
+                    "The village is paused. Esc returns to the game.".into()
+                } else {
+                    "Save before leaving, or lose progress since the last save.".into()
+                }
+            }
+            PauseText::Feedback => menu.feedback.clone(),
         };
     }
 }
@@ -1006,6 +1353,186 @@ mod tests {
         assert!(loaded.world().resource::<Session>().paused);
         assert!(!loaded.world().resource::<Session>().fast); // Test preference is not game progress.
     }
+    fn pause_test_app() -> App {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut game = smithy_app();
+        game.init_resource::<PendingPause>()
+            .init_resource::<PendingSpeed>()
+            .add_message::<WindowCloseRequested>()
+            .add_observer(queue_pause_action);
+        game.world_mut().run_system_once(setup_pause_menu).unwrap();
+        game
+    }
+    fn pause_key(game: &mut App, path: &Path, key: KeyCode) {
+        let mut keys = game.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.reset_all();
+        keys.press(key);
+        drop(keys);
+        controls_with_path(game.world_mut(), path);
+        game.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+    fn pause_click(game: &mut App, path: &Path, action: PauseAction) {
+        use bevy::ui_widgets::Activate;
+        let entity = game
+            .world_mut()
+            .query::<(Entity, &PauseAction)>()
+            .iter(game.world())
+            .find(|(_, a)| **a == action)
+            .unwrap()
+            .0;
+        game.world_mut().trigger(Activate { entity });
+        controls_with_path(game.world_mut(), path);
+    }
+    fn pause_page(game: &App) -> Option<MenuPage> {
+        game.world()
+            .resource::<Session>()
+            .menu
+            .as_ref()
+            .map(|m| m.page)
+    }
+
+    #[test]
+    fn escape_opens_modal_freezes_world_and_preserves_prior_pause_in_both_views() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut game = pause_test_app();
+        let path = Path::new("unused-no-save.json");
+        let before = bytes(&mut game);
+        assert!(!game.world().resource::<Session>().paused);
+        pause_key(&mut game, path, KeyCode::Escape);
+        assert!(pause_page(&game) == Some(MenuPage::Paused));
+        assert!(game.world().resource::<Session>().paused);
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        game.world_mut().run_system_once(pause_menu_status).unwrap();
+        assert_eq!(
+            game.world_mut()
+                .query_filtered::<&Node, With<PauseOverlay>>()
+                .single(game.world())
+                .unwrap()
+                .display,
+            Display::Flex
+        );
+        // Space and F9 cannot resume or overwrite the world behind the menu.
+        pause_key(&mut game, path, KeyCode::Space);
+        pause_key(&mut game, path, KeyCode::F9);
+        pause_key(&mut game, path, KeyCode::F7);
+        game.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyZ);
+        for _ in 0..6 {
+            game.update();
+        }
+        assert_eq!(bytes(&mut game), before);
+        assert!(!game.world().resource::<Session>().fast);
+        game.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        pause_click(&mut game, path, PauseAction::Quit);
+        assert!(pause_page(&game) == Some(MenuPage::ConfirmQuit));
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        pause_key(&mut game, path, KeyCode::Escape);
+        assert!(pause_page(&game) == Some(MenuPage::Paused));
+        pause_click(&mut game, path, PauseAction::Continue);
+        assert!(pause_page(&game).is_none());
+        assert!(!game.world().resource::<Session>().paused);
+        assert!(game.world().resource::<Session>().blocks_input());
+        assert_eq!(bytes(&mut game), before);
+        // A world already paused must stay paused; first-person escape only
+        // changes modal/cursor state, not the camera mode or simulation.
+        game.world_mut().resource_mut::<Session>().paused = true;
+        game.world_mut().resource_mut::<CameraRig>().toggle();
+        assert!(game.world().resource::<CameraRig>().captured);
+        pause_key(&mut game, path, KeyCode::Escape);
+        assert!(!game.world().resource::<CameraRig>().captured);
+        assert_eq!(
+            game.world().resource::<CameraRig>().mode,
+            crate::camera::CameraMode::FirstPerson
+        );
+        pause_key(&mut game, path, KeyCode::Escape);
+        assert!(pause_page(&game).is_none());
+        assert!(game.world().resource::<Session>().paused);
+        assert_eq!(
+            game.world().resource::<CameraRig>().mode,
+            crate::camera::CameraMode::FirstPerson
+        );
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+    }
+
+    #[test]
+    fn quit_confirmation_saves_exact_state_and_never_exits_if_save_fails() {
+        let dir = std::env::temp_dir().join(format!("hafthi-menu-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("slot.json");
+        let mut game = pause_test_app();
+        pause_key(&mut game, &path, KeyCode::Escape);
+        let original = bytes(&mut game);
+        pause_click(&mut game, &path, PauseAction::Save);
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert!(pause_page(&game) == Some(MenuPage::Paused));
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        // A quit action from the hidden confirmation page is ignored.
+        pause_click(&mut game, &path, PauseAction::DiscardQuit);
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        pause_click(&mut game, &path, PauseAction::Quit);
+        assert!(pause_page(&game) == Some(MenuPage::ConfirmQuit));
+        fs::write(dir.join("slot.json.tmp"), b"occupied").unwrap();
+        pause_click(&mut game, &path, PauseAction::SaveQuit);
+        assert!(pause_page(&game) == Some(MenuPage::ConfirmQuit));
+        assert!(
+            game.world()
+                .resource::<Session>()
+                .menu
+                .as_ref()
+                .unwrap()
+                .feedback
+                .contains("Save failed")
+        );
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_file(dir.join("slot.json.tmp")).unwrap();
+        pause_click(&mut game, &path, PauseAction::SaveQuit);
+        assert!(!game.world().resource::<Messages<AppExit>>().is_empty());
+        assert_eq!(read_save(&path).unwrap().encode().unwrap(), original);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn native_close_request_confirms_even_when_focus_lost_and_discard_does_not_save() {
+        use bevy::ecs::system::RunSystemOnce;
+        let path =
+            std::env::temp_dir().join(format!("hafthi-menu-discard-{}.json", std::process::id()));
+        let mut game = pause_test_app();
+        let original = bytes(&mut game);
+        fs::write(&path, &original).unwrap();
+        for _ in 0..6 {
+            game.update();
+        }
+        assert_ne!(bytes(&mut game), original);
+        let window = game
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>()
+            .single(game.world())
+            .unwrap();
+        game.world_mut().get_mut::<Window>(window).unwrap().focused = false;
+        game.world_mut()
+            .write_message(WindowCloseRequested { window });
+        game.world_mut()
+            .run_system_once(collect_close_requests)
+            .unwrap();
+        controls_with_path(game.world_mut(), &path);
+        assert!(pause_page(&game) == Some(MenuPage::ConfirmQuit));
+        assert!(game.world().resource::<Session>().paused);
+        assert!(game.world().resource::<Messages<AppExit>>().is_empty());
+        game.world_mut().get_mut::<Window>(window).unwrap().focused = true;
+        pause_click(&mut game, &path, PauseAction::Back);
+        pause_click(&mut game, &path, PauseAction::Quit);
+        pause_click(&mut game, &path, PauseAction::DiscardQuit);
+        assert!(!game.world().resource::<Messages<AppExit>>().is_empty());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn speed_button_and_f7_respect_focus_and_do_not_unpause() {
         use bevy::{ecs::system::RunSystemOnce, ui_widgets::Activate};

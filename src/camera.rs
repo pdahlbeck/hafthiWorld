@@ -203,7 +203,7 @@ fn controls(
     mut rig: ResMut<CameraRig>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     mut camera: Query<&mut Transform, With<WorldCamera>>,
-    mut exit: MessageWriter<AppExit>,
+    session: Option<Res<crate::session::Session>>,
     settlement: Option<Res<crate::simulation::Settlement>>,
     inspection: Option<Res<crate::inspection::Inspection>>,
     ui_buttons: Query<&bevy::picking::hover::Hovered, With<bevy::ui_widgets::Button>>,
@@ -215,7 +215,11 @@ fn controls(
     if !window.focused {
         rig.captured = false;
     }
-    if window.focused {
+    let modal = session.as_ref().is_some_and(|s| s.blocks_input());
+    if modal {
+        rig.captured = false;
+    }
+    if window.focused && !modal {
         if input.keys.just_pressed(KeyCode::Tab) {
             rig.toggle();
         }
@@ -224,8 +228,6 @@ fn controls(
                 rig.captured = false;
             } else if rig.mode == CameraMode::FirstPerson {
                 rig.toggle();
-            } else {
-                exit.write(AppExit::Success);
             }
         } else if rig.mode == CameraMode::FirstPerson
             && input.buttons.just_pressed(MouseButton::Left)

@@ -18,7 +18,11 @@ type UiRoots<'w, 's> = Query<
         &'static mut Visibility,
         Option<&'static PreviousVisibility>,
     ),
-    (With<Node>, Without<ChildOf>),
+    (
+        With<Node>,
+        Without<ChildOf>,
+        Without<crate::session::PauseOverlay>,
+    ),
 >;
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
@@ -26,8 +30,12 @@ fn toggle(
     mut mode: ResMut<Cinematic>,
     mut commands: Commands,
     mut roots: UiRoots,
+    session: Option<Res<crate::session::Session>>,
 ) {
-    if !windows.single().is_ok_and(|w| w.focused) || !keys.just_pressed(KeyCode::F4) {
+    if session.as_ref().is_some_and(|s| s.blocks_input())
+        || !windows.single().is_ok_and(|w| w.focused)
+        || !keys.just_pressed(KeyCode::F4)
+    {
         return;
     }
     mode.0 = !mode.0;
