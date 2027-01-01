@@ -49,6 +49,7 @@ enum ResidentAction {
     BuildBoat,
     BuildBrewery,
     RepeatBrew,
+    ServeAle,
     BuildSmithy,
     WorkSmithy,
     ForgeEquipment,
@@ -71,7 +72,7 @@ enum ResidentAction {
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 41] = [
+    const ALL: [Self; 42] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -93,6 +94,7 @@ impl ResidentAction {
         Self::BuildBoat,
         Self::BuildBrewery,
         Self::RepeatBrew,
+        Self::ServeAle,
         Self::BuildSmithy,
         Self::WorkSmithy,
         Self::ForgeEquipment,
@@ -137,6 +139,7 @@ impl ResidentAction {
             Self::BuildBoat => "Build boat",
             Self::BuildBrewery => "Build brew house & brew",
             Self::RepeatBrew => "Brew repeat / pause",
+            Self::ServeAle => "Deliver ale / pause",
             Self::BuildSmithy => "Build shared smithy",
             Self::WorkSmithy => "Work shared smithy",
             Self::ForgeEquipment => "Forge weapons",
@@ -235,6 +238,9 @@ impl ResidentAction {
             return s.expansion.can_collect_tools(id)
                 && (id > 3 || worker.is_some_and(|w| w.id == id));
         }
+        if self == Self::ServeAle {
+            return s.expansion.can_serve_ale(id);
+        }
         if self == Self::RepeatBrew {
             return s.expansion.can_repeat_brew(id);
         }
@@ -312,8 +318,9 @@ impl ResidentAction {
         if self != Self::CollectTools {
             s.expansion.cancel_queued_tools(id);
         }
-        if self != Self::RepeatBrew {
+        if !matches!(self, Self::RepeatBrew | Self::ServeAle) {
             s.expansion.pause_brew_repeat(id);
+            s.expansion.pause_ale_deliveries(id);
         }
         if !matches!(self, Self::RepeatSmithy | Self::WorkSmithy) {
             s.expansion.pause_smithy_repeat(id);
@@ -504,6 +511,7 @@ impl ResidentAction {
                     }
                     Self::RepeatSmithy => s.expansion.repeat_smithy(id),
                     Self::RepeatBrew => s.expansion.repeat_brewing(id),
+                    Self::ServeAle => s.expansion.serve_ale(id),
                     Self::CollectEquipment if s.expansion.order_collect_equipment(id) => {
                         "Equipment collection ordered; the selected adult will collect a real stored crate."
                     }
@@ -1602,6 +1610,10 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                     home.hearth.status(s.calendar.season(), wood)
                 ));
             }
+            let (ale, occasions) = s.expansion.household_ale(home_id);
+            if ale > 0 || occasions > 0 {
+                let _ = write!(details, "\nAle at home: {ale}/1 | occasions: {occasions}");
+            }
             if s.expansion.tax_food(home_id) > 0 {
                 details.push_str("\nAgreed tax: 1 grain sack in pantry");
             }
@@ -2352,12 +2364,19 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
     if let Some(status) = s.expansion.water_status(id) {
         let _ = write!(text, "\n{status}");
     }
+    if let Some((stored, used)) = home.map(|h| s.expansion.household_ale(h)) {
+        if stored > 0 || used > 0 {
+            let _ = write!(text, "\nAle at home: {stored}/1 | occasions: {used}");
+        }
+    }
     if let Some((count, repeat)) = s.expansion.ale_stock(id) {
+        let service = s.expansion.ale_home_status(id).is_some_and(|(_, _, on)| on);
         let _ = write!(
             text,
-            "\nAle: {count}/{} stored | repeat {}",
+            "\nAle: {count}/{} stored | brew {} | deliver {}",
             crate::expansion::workshops::ALE_CAPACITY,
-            if repeat { "ON" } else { "OFF" }
+            if repeat { "ON" } else { "OFF" },
+            if service { "ON" } else { "OFF" }
         );
     }
     if let Some(status) = s.expansion.workshop_status(id) {
