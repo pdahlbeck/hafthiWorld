@@ -493,6 +493,7 @@ fn daylight(
     mut day: ResMut<Daylight>,
     mut suns: Query<(&mut Transform, &mut DirectionalLight), With<Sun>>,
     environment: DaylightEnvironment,
+    session: Option<Res<crate::session::Session>>,
 ) {
     let DaylightEnvironment {
         mut ambient,
@@ -500,13 +501,14 @@ fn daylight(
         quality,
         mut fog,
     } = environment;
-    if keys.just_pressed(KeyCode::KeyT) {
+    let modal = session.as_ref().is_some_and(|s| s.blocks_input());
+    if !modal && keys.just_pressed(KeyCode::KeyT) {
         day.running = !day.running;
     }
-    if keys.just_pressed(KeyCode::KeyY) {
+    if !modal && keys.just_pressed(KeyCode::KeyY) {
         day.hour = (day.hour + 3.0).rem_euclid(24.0);
     }
-    if day.running {
+    if day.running && !modal {
         day.hour = (day.hour + time.delta_secs() / 150.0).rem_euclid(24.0);
     }
     let elevation = ((day.hour - 6.0) / 24.0 * std::f32::consts::TAU).sin();

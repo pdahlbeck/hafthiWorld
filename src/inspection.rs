@@ -745,6 +745,7 @@ fn input(
     mut pending: ResMut<PendingInspection>,
     mut resident_actions: ResMut<PendingResidentActions>,
     mut orders: ResMut<OrderState>,
+    session: Option<Res<crate::session::Session>>,
 ) {
     state.claimed_click = false;
     let actions = std::mem::take(&mut pending.0);
@@ -755,7 +756,8 @@ fn input(
         state.subject = Some(Subject::Home);
     }
     let Ok(window) = windows.single() else { return };
-    if !window.focused {
+    if !window.focused || session.as_ref().is_some_and(|s| s.blocks_input()) {
+        state.claimed_click = true;
         return;
     }
     if input.keys.just_pressed(KeyCode::F2) {

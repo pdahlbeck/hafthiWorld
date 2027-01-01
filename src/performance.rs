@@ -208,6 +208,7 @@ fn measure(
     keys: Res<ButtonInput<KeyCode>>,
     mut text: Query<(&mut Text, &mut Node), With<PerformanceText>>,
     mut exit: MessageWriter<AppExit>,
+    session: Option<Res<crate::session::Session>>,
 ) {
     if metrics.failed {
         exit.write(AppExit::error());
@@ -222,7 +223,7 @@ fn measure(
             metrics.recent.pop_front();
         }
     }
-    if keys.just_pressed(KeyCode::F3) {
+    if !session.as_ref().is_some_and(|s| s.blocks_input()) && keys.just_pressed(KeyCode::F3) {
         metrics.visible = !metrics.visible;
     }
     if let Ok((mut text, mut node)) = text.single_mut() {
