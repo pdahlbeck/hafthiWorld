@@ -269,6 +269,43 @@ pub(crate) fn prepared_wool() -> Mesh {
     result.expect("aligned wool fibres")
 }
 
+// A modest piece of naturally coloured fabric. The subtle crosswise yarn
+// texture comes from the same procedural mesh in both the panel and folded form.
+fn wool_cloth_colour(u: f32, v: f32) -> [f32; 4] {
+    let edge = (u < 0.06 || u > 0.94) as u8 as f32;
+    let weave = (u * 138.).sin() * (v * 202.).sin();
+    let value = 0.91 + 0.065 * weave - 0.10 * edge;
+    [value, value * 0.96, value * 0.90, 1.]
+}
+pub(crate) fn loom_cloth() -> Mesh {
+    let shape = |u: f32, v: f32| {
+        Vec3::new(
+            (u - 0.5) * 0.57,
+            -v * 0.53,
+            (u * 25. + v * 8.).sin() * 0.005,
+        )
+    };
+    let mut m = surface(52, 48, shape, wool_cloth_colour, false);
+    m.merge(&surface(52, 48, shape, wool_cloth_colour, true))
+        .unwrap();
+    m
+}
+pub(crate) fn folded_wool_cloth() -> Mesh {
+    // One continuous strip with three alternating folds, not three cloth items.
+    let shape = |u: f32, v: f32| {
+        let fold = v * std::f32::consts::PI * 3.;
+        Vec3::new(
+            (u - 0.5) * 0.32 + (v * 11.).sin() * 0.009,
+            0.018 + v * 0.078 + (u * 28.).sin() * 0.003,
+            -0.123 * fold.cos(),
+        )
+    };
+    let mut m = surface(36, 72, shape, wool_cloth_colour, false);
+    m.merge(&surface(36, 72, shape, wool_cloth_colour, true))
+        .unwrap();
+    m
+}
+
 // A loose oval skein, made of individually wound strands and a cross-tie.
 // The central opening distinguishes yarn from the earlier flat combed fibres.
 pub(crate) fn wool_yarn_skein() -> Mesh {

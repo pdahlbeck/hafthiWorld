@@ -521,16 +521,19 @@ fn contact_ik(
 ) {
     for character in &characters {
         if let Some(id) = character.yard {
-            if let Some(t) = settlement.expansion.spinning_elapsed(id) {
+            let spinning = settlement.expansion.spinning_elapsed(id);
+            if let Some(t) = spinning.or_else(|| settlement.expansion.weaving_elapsed(id)) {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     for (i, chain) in character.arms.iter().enumerate() {
                         let side = if i == 0 { 1. } else { -1. };
                         if let Some(chain) = chain {
                             solve_chain(
                                 *chain,
-                                actor.transform_point3(crate::expansion::Expansion::spinning_grip(
-                                    side, t,
-                                )),
+                                actor.transform_point3(if spinning.is_some() {
+                                    crate::expansion::Expansion::spinning_grip(side, t)
+                                } else {
+                                    crate::expansion::Expansion::weaving_grip(side, t)
+                                }),
                                 actor.transform_point3(Vec3::new(side * 0.35, 0.8, 0.10)),
                                 1.,
                                 &mut transforms,

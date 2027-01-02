@@ -267,6 +267,7 @@ pub(super) fn site_clear(e: &Expansion, site: Vec2) -> bool {
     // All future family plots and fields retain their room. Keep the two
     // existing landings, shared store, paths and other workshop sites clear.
     !super::water::reserved(site, 1.8)
+        && !e.textile_site_reserved(site, 1.8)
         && !e.herd_site_reserved(site, 1.8)
         && !e.poultry_site_reserved(site)
         && !e.pasture_site_reserved(site, 1.8)
