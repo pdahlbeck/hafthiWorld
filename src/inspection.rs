@@ -46,6 +46,7 @@ enum ResidentAction {
     SowOwnField,
     ReapOwnField,
     GatherCraft,
+    PrepareWool,
     BuildBoat,
     BuildBrewery,
     RepeatBrew,
@@ -72,7 +73,7 @@ enum ResidentAction {
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 42] = [
+    const ALL: [Self; 43] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -91,6 +92,7 @@ impl ResidentAction {
         Self::SowOwnField,
         Self::ReapOwnField,
         Self::GatherCraft,
+        Self::PrepareWool,
         Self::BuildBoat,
         Self::BuildBrewery,
         Self::RepeatBrew,
@@ -136,6 +138,7 @@ impl ResidentAction {
             Self::SowOwnField => "Sow own field",
             Self::ReapOwnField => "Harvest own field",
             Self::GatherCraft => "Gather craft wool",
+            Self::PrepareWool => "Prepare wool",
             Self::BuildBoat => "Build boat",
             Self::BuildBrewery => "Build brew house & brew",
             Self::RepeatBrew => "Brew repeat / pause",
@@ -267,6 +270,9 @@ impl ResidentAction {
                 },
             );
         }
+        if self == Self::PrepareWool {
+            return s.expansion.can_prepare_wool(id, s.flock.craft_location());
+        }
         if self == Self::GatherCraft {
             return s.expansion.can_order_craft(id)
                 && !matches!(
@@ -305,6 +311,9 @@ impl ResidentAction {
         }
         if !matches!(self, Self::MilkOwnCow | Self::MilkOwnGoat) {
             s.expansion.cancel_queued_milk(id);
+        }
+        if self != Self::PrepareWool {
+            s.expansion.cancel_queued_preparation(id);
         }
         if self != Self::FetchWater {
             s.expansion.cancel_queued_water(id);
@@ -541,6 +550,13 @@ impl ResidentAction {
                             "Work ordered. Will finish current work and bring spare timber to the workshop."
                         } else {
                             "No clear workshop plot or the job is already ordered."
+                        }
+                    }
+                    Self::PrepareWool => {
+                        if s.expansion.order_prepare_wool(id, s.flock.craft_location()) {
+                            "Wool preparation queued. The weaver will work with the family’s actual clipped wool."
+                        } else {
+                            "No raw craft wool available."
                         }
                     }
                     Self::GatherCraft
@@ -1929,9 +1945,14 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 Some(CraftLocation::Carried(id)) => {
                     text.push_str(&format!("\nCraft wool: on way to farm {id}"))
                 }
-                Some(CraftLocation::Home(id)) => {
-                    text.push_str(&format!("\nCraft wool: at farm {id}"))
-                }
+                Some(CraftLocation::Home(id)) => text.push_str(&format!(
+                    "\nCraft wool: {} at farm {id}",
+                    if s.expansion.wool_prepared() {
+                        "prepared"
+                    } else {
+                        "raw"
+                    }
+                )),
                 None => {}
             }
             text
@@ -2380,6 +2401,11 @@ fn resident_card(id: u32, s: &Settlement, crew: &[&Worker]) -> String {
             if repeat { "ON" } else { "OFF" },
             if service { "ON" } else { "OFF" }
         );
+    }
+    if let Some(status) = s.expansion.textile_status(id) {
+        if !s.expansion.textile_active(id) {
+            let _ = write!(text, "\n{status}");
+        }
     }
     if let Some(status) = s.expansion.workshop_status(id) {
         if !s.expansion.specialist_active(id) {

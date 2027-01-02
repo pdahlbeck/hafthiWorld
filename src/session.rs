@@ -171,6 +171,7 @@ impl Snapshot {
             || !s.expansion.valid(&s.logs, s.homestead.arrived)
             || !crate::expansion::valid_supplies(s)
             || !s.expansion.valid_salter(s)
+            || !s.expansion.valid_textile(s)
             || !s.expansion.valid_workshops(s)
             || !s.expansion.valid_skiffs()
             || !s.expansion.valid_hunts()
@@ -10057,6 +10058,10 @@ mod tests {
 
     #[test]
     fn named_weaver_snapshot_keeps_the_same_reserved_and_carried_wool() {
+        raw_wool_fixture();
+    }
+
+    fn raw_wool_fixture() -> Vec<u8> {
         use crate::{
             expansion::{Phase, Skill, SupplyOrder},
             livestock::CraftLocation,
@@ -10125,6 +10130,112 @@ mod tests {
             game.update();
             assert_eq!(bytes(&mut game), snap);
             game.world_mut().resource_mut::<Session>().paused = false;
+        }
+        bytes(&mut game)
+    }
+
+    #[test]
+    fn named_weaver_prepares_the_same_owned_batch_across_views() {
+        use crate::{
+            inspection::activate_resident_chore,
+            livestock::{CraftLocation, WoolLocation},
+            people::DeedKind,
+        };
+        let old = std::env::var("WEAVER_OLD_SAVE")
+            .ok()
+            .map(|p| std::fs::read(p).unwrap())
+            .unwrap_or_else(raw_wool_fixture);
+        let mut game = smithy_app();
+        let initial = Snapshot::decode(&old).unwrap();
+        let source = initial.settlement.flock.craft_source_for_test();
+        let trade = initial.settlement.flock.wool;
+        let id = 10;
+        assert_eq!(
+            initial.settlement.flock.craft_location(),
+            Some(CraftLocation::Home(3))
+        );
+        assert!(!initial.settlement.expansion.wool_prepared());
+        initial.restore(game.world_mut());
+        game.update();
+        assert_eq!(bytes(&mut game), old);
+        assert!(!activate_resident_chore(&mut game, 9, "Prepare wool"));
+        assert!(!activate_resident_chore(&mut game, 11, "Prepare wool"));
+        assert!(activate_resident_chore(&mut game, id, "Prepare wool"));
+        // Pending work can be replaced; an active physical batch cannot be dropped.
+        assert!(activate_resident_chore(&mut game, id, "Bring firewood"));
+        assert!(activate_resident_chore(&mut game, id, "Prepare wool"));
+        let mut exports = vec![("old.json", old), ("queued.json", bytes(&mut game))];
+        game.world_mut().resource_mut::<Session>().paused = false;
+        for (name, target) in [
+            ("carrying.json", "Carrying raw wool to the workbench"),
+            ("working.json", "Separating and preparing wool fibres"),
+            (
+                "prepared.json",
+                "Prepared wool: one batch ready for spinning",
+            ),
+        ] {
+            for _ in 0..1800 {
+                game.update();
+                let s = game.world().resource::<Settlement>();
+                assert!(s.expansion.valid_textile(s));
+                if s.expansion.textile_status(id) == Some(target) {
+                    break;
+                }
+            }
+            let snap = bytes(&mut game);
+            let restored = Snapshot::decode(&snap).unwrap();
+            let s = &restored.settlement;
+            assert_eq!(s.expansion.textile_status(id), Some(target));
+            assert_eq!(s.flock.craft_location(), Some(CraftLocation::Home(3)));
+            assert_eq!(s.flock.craft_source_for_test(), source);
+            // The other sheep may still be shorn by the original crew as time
+            // passes. No prepared fibres consume or reset the separate rolls.
+            for (i, roll) in trade.iter().enumerate() {
+                if *roll == WoolLocation::Stored {
+                    assert_eq!(s.flock.wool[i], *roll);
+                }
+            }
+            assert_eq!(s.expansion.wool_prepared(), name == "prepared.json");
+            if name == "carrying.json" {
+                assert!(s.expansion.textile_carrying(id));
+                assert!(s.expansion.textile_wool_position().is_some());
+            }
+            if name == "working.json" {
+                assert!(s.expansion.textile_elapsed(id).is_some());
+                let mut invalid: SaveFile = serde_json::from_slice(&snap).unwrap();
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(&invalid.payload).unwrap();
+                payload["settlement"]["expansion"]["preparation"]["actor"] = serde_json::json!(11);
+                invalid.payload = serde_json::to_string(&payload).unwrap();
+                invalid.checksum = checksum(invalid.payload.as_bytes());
+                assert!(Snapshot::decode(&serde_json::to_vec(&invalid).unwrap()).is_err());
+            }
+            restored.restore(game.world_mut());
+            game.world_mut().resource_mut::<CameraRig>().toggle();
+            game.update();
+            assert_eq!(bytes(&mut game), snap);
+            exports.push((name, snap));
+            if name == "carrying.json" {
+                assert!(activate_resident_chore(&mut game, id, "Bring firewood"));
+            }
+            game.world_mut().resource_mut::<Session>().paused = false;
+        }
+        let s = game.world().resource::<Settlement>();
+        assert_eq!(
+            s.people
+                .get(id)
+                .unwrap()
+                .deeds
+                .iter()
+                .filter(|d| d.kind == DeedKind::PreparedWool)
+                .count(),
+            1
+        );
+        assert!(!activate_resident_chore(&mut game, id, "Prepare wool"));
+        if let Ok(dir) = std::env::var("WEAVER_FIXTURES") {
+            for (name, snap) in exports {
+                std::fs::write(std::path::Path::new(&dir).join(name), snap).unwrap();
+            }
         }
     }
 
