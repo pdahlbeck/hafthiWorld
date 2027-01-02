@@ -294,10 +294,13 @@ enum LivestockVisual {
 struct PastureSite(usize); // 0 founding, 1.. migrant slots
 #[derive(Component)]
 struct TextileBench;
+#[derive(Component)]
+struct TextileSpindle;
 #[derive(Resource)]
 struct CraftMeshes {
     raw: Handle<Mesh>,
     prepared: Handle<Mesh>,
+    yarn: Handle<Mesh>,
 }
 #[derive(Resource)]
 struct CoatColors {
@@ -427,9 +430,11 @@ fn setup(
     }
     let raw = meshes.add(crate::art::craft_wool_locks());
     let prepared = meshes.add(crate::art::prepared_wool());
+    let yarn = meshes.add(crate::art::wool_yarn_skein());
     commands.insert_resource(CraftMeshes {
         raw: raw.clone(),
         prepared,
+        yarn,
     });
     commands.spawn((
         PastureSite(0),
@@ -486,6 +491,37 @@ fn setup(
                     ));
                 }
             }
+        });
+    // A small clay/stone whorl on a tapered wooden shaft. Its spin and
+    // hanging thread are driven by the actual saved work phase, not wall time.
+    let shaft = meshes.add(Cylinder::new(0.012, 0.30));
+    let whorl = meshes.add(Cylinder::new(0.055, 0.025));
+    let thread = meshes.add(Cylinder::new(0.003, 0.14));
+    let stone = materials.add(Color::srgb(0.49, 0.42, 0.32));
+    let yarn_colour = materials.add(Color::srgb(0.85, 0.75, 0.56));
+    commands
+        .spawn((
+            TextileSpindle,
+            Transform::default(),
+            Visibility::Hidden,
+            Name::new("Hand spindle and suspended thread"),
+        ))
+        .with_children(|c| {
+            c.spawn((
+                Mesh3d(shaft),
+                MeshMaterial3d(plank.clone()),
+                Transform::from_xyz(0., 0., 0.),
+            ));
+            c.spawn((
+                Mesh3d(whorl),
+                MeshMaterial3d(stone),
+                Transform::from_xyz(0., -0.085, 0.),
+            ));
+            c.spawn((
+                Mesh3d(thread),
+                MeshMaterial3d(yarn_colour),
+                Transform::from_xyz(0., 0.21, 0.),
+            ));
         });
     commands.insert_resource(CoatColors { fleece, shorn });
 }
@@ -624,11 +660,16 @@ fn sync(
             }
             LivestockVisual::CraftWool => {
                 if let Some(mut mesh) = mesh {
-                    mesh.0 = if settlement.expansion.wool_prepared() {
-                        craft_meshes.prepared.clone()
+                    let wanted = if settlement.expansion.wool_spun() {
+                        &craft_meshes.yarn
+                    } else if settlement.expansion.wool_prepared() {
+                        &craft_meshes.prepared
                     } else {
-                        craft_meshes.raw.clone()
+                        &craft_meshes.raw
                     };
+                    if mesh.0 != *wanted {
+                        mesh.0 = wanted.clone();
+                    }
                 }
                 let position = settlement
                     .expansion
@@ -647,6 +688,7 @@ fn sync(
                     });
                 if let Some(position) = position {
                     transform.translation = position;
+                    transform.rotation = settlement.expansion.textile_wool_rotation();
                     *visible = Visibility::Visible;
                 } else {
                     *visible = Visibility::Hidden;
@@ -702,11 +744,26 @@ fn sync(
 
 fn sync_textile_bench(
     settlement: Res<Settlement>,
-    mut benches: Query<(&mut Transform, &mut Visibility), With<TextileBench>>,
+    mut benches: Query<
+        (&mut Transform, &mut Visibility),
+        (With<TextileBench>, Without<TextileSpindle>),
+    >,
+    mut spindles: Query<
+        (&mut Transform, &mut Visibility),
+        (With<TextileSpindle>, Without<TextileBench>),
+    >,
 ) {
     for (mut transform, mut visible) in &mut benches {
         if let Some(p) = settlement.expansion.textile_bench() {
             transform.translation = Vec3::new(p.x, crate::landscape::height(p), p.y);
+            *visible = Visibility::Inherited;
+        } else {
+            *visible = Visibility::Hidden;
+        }
+    }
+    for (mut transform, mut visible) in &mut spindles {
+        if let Some(t) = settlement.expansion.spindle_transform() {
+            *transform = t;
             *visible = Visibility::Inherited;
         } else {
             *visible = Visibility::Hidden;

@@ -46,6 +46,7 @@ pub enum DeedKind {
     ReturnedFromLindRaid,
     BroughtOwnMilk,
     PreparedWool,
+    SpunWool,
 }
 impl DeedKind {
     pub fn label(self) -> &'static str {
@@ -87,6 +88,7 @@ impl DeedKind {
             Self::ReturnedFromLindRaid => "Returned after the destruction of Lind farm",
             Self::BroughtLindTax => "Brought agreed tax grain home from Lind",
             Self::BroughtAlvaTax => "Brought agreed tax grain home from Alva",
+            Self::SpunWool => "Spun a skein of wool yarn",
             Self::PreparedWool => "Prepared the family’s wool fibres",
             Self::BroughtOwnMilk => "Brought the first milk from the family cow home",
         }
