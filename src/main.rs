@@ -41,6 +41,7 @@ mod settlers;
 mod shipping;
 mod shore_cycles;
 mod simulation;
+mod soundscape;
 mod surfaces;
 mod terrain_material;
 mod trade;
@@ -126,6 +127,7 @@ fn main() -> AppExit {
             water::WaterPlugin,
             cinematic::CinematicPlugin,
             surfaces::SurfacePlugin,
+            soundscape::SoundscapePlugin,
             terrain_material::GroundPlugin,
         ))
         .run()

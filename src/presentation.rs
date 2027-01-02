@@ -664,6 +664,7 @@ fn hud(
     s: Res<Settlement>,
     orders: Res<OrderState>,
     clock: Res<SimulationClock>,
+    sound: Option<Res<crate::soundscape::Soundscape>>,
     workers: Query<(Entity, &Worker)>,
     mut texts: Query<(&mut Text, &mut TextFont), With<StatusText>>,
 ) {
@@ -687,7 +688,7 @@ fn hud(
         for (mut text, mut font) in &mut texts {
             font.font_size = px(16).into();
             text.0 = format!(
-                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: Lind | F11: Alva | Strategy arrows: fast inland | G: farmstead | Z: woodland | M: timber\n{}",
+                "hafthiWorld | {} | Year {} {} | {:.1}s\nResidents {} | Food at homes {} | Timber stored {} | Tree {}\nTab: views | I: inspect | F2: details | F3: timing | F10: Lind | F11: Alva | F12: sound {} | Strategy arrows: fast inland | G: farmstead | Z: woodland | M: timber\n{}",
                 if rig.mode == CameraMode::Strategy {
                     "STRATEGY"
                 } else {
@@ -712,6 +713,11 @@ fn hud(
                         .sum::<usize>(),
                 s.stored(),
                 orders.selected + 1,
+                if sound.as_ref().is_none_or(|s| s.enabled) {
+                    "ON"
+                } else {
+                    "OFF"
+                },
                 feedback
             );
         }

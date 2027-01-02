@@ -105,6 +105,18 @@ impl CameraRig {
         self.yaw = 0.;
         self.pitch = 0.;
     }
+    /// Ground-level acoustic observer. Orbiting/zooming never moves residents
+    /// or sends the listener far offshore with the elevated strategy camera.
+    pub(crate) fn sound_listener(&self) -> (Vec2, Quat, f32) {
+        match self.mode {
+            CameraMode::Strategy => {
+                let s = &self.strategy;
+                let gain = (1.03 - s.distance / 160.).clamp(0.48, 1.);
+                (s.focus.xz(), Quat::from_rotation_y(s.yaw), gain)
+            }
+            CameraMode::FirstPerson => (self.position, Quat::from_rotation_y(self.yaw), 1.),
+        }
+    }
     fn transform(&self) -> Transform {
         match self.mode {
             CameraMode::Strategy => {
