@@ -1132,3 +1132,16 @@ adult collects the real sack only if Alva has at least two own sacks at pickup.
 The same shared tax-food allowance and household ration apply to both farms,
 but their source ledgers and diplomatic history are independent. Lind's
 existing agreements and aftermath are unchanged.
+
+### Wool preparation
+The separate loose craft-wool batch already collected by a settled Weaving
+specialist can now be worked with **Prepare wool** in that resident's card.
+The weaver finishes any current trip, picks up their family's actual wool,
+carries it to a small wooden workbench, prepares the fibres and returns to
+the yard. The prepared fibre remains a single owned batch at the bench;
+it does not yet become yarn or cloth. Choosing another chore cancels only
+a queued preparation; once work starts, the physical batch is completed
+before leaving. The four coastal wool trade rolls are unchanged. Older
+saves without a preparation order retain their original stock. This
+workbench and combs are plausible game art, not a reconstruction of a
+particular Gotlandic find.

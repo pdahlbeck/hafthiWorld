@@ -709,7 +709,8 @@ fn sync(
                         && !timber
                         && (side < 0.
                             || s.expansion.equipment_carrying(id)
-                            || s.expansion.ale_carrying(id))
+                            || s.expansion.ale_carrying(id)
+                            || s.expansion.textile_carrying(id))
                         && ((id == crate::hunting::HUNTER
                             && s.hunt.as_ref().is_some_and(|h| {
                                 matches!(h.catch, crate::hunting::Catch::Carried(_))

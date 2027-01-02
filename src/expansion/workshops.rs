@@ -496,7 +496,8 @@ impl Expansion {
         self.water_active(id) || self.other_specialist_active(id)
     }
     pub(super) fn other_specialist_active(&self, id: u32) -> bool {
-        self.gift_active(id)
+        self.textile_active(id)
+            || self.gift_active(id)
             || self.visit_active(id)
             || self.herd_active(id)
             || self.pasture_active(id)
@@ -523,15 +524,18 @@ impl Expansion {
         })
     }
     pub(crate) fn workshop_elapsed(&self, id: u32) -> Option<f32> {
-        self.smithy_motion(id).or_else(|| {
-            self.workshops
-                .iter()
-                .find(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
-                .map(|j| j.elapsed as f32)
-        })
+        self.textile_elapsed(id)
+            .or_else(|| self.smithy_motion(id))
+            .or_else(|| {
+                self.workshops
+                    .iter()
+                    .find(|j| j.actor() == id && matches!(j.leg, Leg::Assemble | Leg::Brew))
+                    .map(|j| j.elapsed as f32)
+            })
     }
     pub(crate) fn workshop_motion(&self, id: u32) -> bool {
-        self.smithy_motion(id).is_some()
+        self.textile_elapsed(id).is_some()
+            || self.smithy_motion(id).is_some()
             || self
                 .workshops
                 .iter()

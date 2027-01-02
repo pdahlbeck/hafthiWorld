@@ -11,6 +11,7 @@ mod skiffs;
 mod skills;
 mod smithy;
 mod supplies;
+pub(crate) mod textiles;
 pub(crate) mod visit;
 pub(crate) mod water;
 pub(crate) mod workshops;
@@ -154,6 +155,8 @@ pub struct Expansion {
     named_salting: Option<salting::NamedOrder>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     workshops: Vec<workshops::Workshop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preparation: Option<textiles::Preparation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     skiffs: Vec<skiffs::Skiff>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -427,6 +430,7 @@ impl Expansion {
         self.claim_hunts(s, seconds);
         self.claim_foresters(s);
         self.claim_herds(s);
+        self.claim_textile(s);
         self.claim_water(s);
         let active: Vec<u32> = self
             .residents()
@@ -620,6 +624,7 @@ impl Expansion {
         }
         self.advance_salter(s, seconds);
         self.advance_workshops(s, seconds);
+        self.advance_textile(s, seconds);
         self.advance_smithy(s, seconds);
         self.advance_skiffs(s, seconds);
         self.advance_hunts(s, seconds);
@@ -999,6 +1004,9 @@ pub fn pose(s: &Settlement, id: u32) -> Option<Pose> {
         return Some(pose);
     }
     if let Some(pose) = s.expansion.skiff_pose(id) {
+        return Some(pose);
+    }
+    if let Some(pose) = s.expansion.textile_pose(id) {
         return Some(pose);
     }
     if let Some(pose) = s.expansion.workshop_pose(id) {

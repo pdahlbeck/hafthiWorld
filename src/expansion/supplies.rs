@@ -630,6 +630,7 @@ pub(crate) fn is_carrying(expansion: &Expansion, id: u32) -> bool {
         || expansion.smithy_carrying(id)
         || expansion.hunt_carrying(id)
         || expansion.skiff_carrying(id)
+        || expansion.textile_carrying(id)
         || expansion.workshop_carrying(id)
         || super::member(id).is_some_and(|(slot, offset)| {
             expansion.member_ids(slot)[offset] == id

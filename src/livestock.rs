@@ -180,6 +180,11 @@ impl Flock {
             .map(|w| w.position)
     }
 
+    #[cfg(test)]
+    pub(crate) fn craft_source_for_test(&self) -> Option<Vec2> {
+        self.craft_wool.map(|w| w.position)
+    }
+
     pub(crate) fn craft_location(&self) -> Option<CraftLocation> {
         self.craft_wool.map(|w| w.location)
     }
@@ -271,7 +276,8 @@ pub fn fence_blocks(p: Vec2) -> bool {
 pub struct LivestockPlugin;
 impl Plugin for LivestockPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, setup).add_systems(Update, sync);
+        app.add_systems(Startup, setup)
+            .add_systems(Update, (sync, sync_textile_bench));
     }
 }
 #[derive(Component)]
@@ -286,6 +292,13 @@ enum LivestockVisual {
 }
 #[derive(Component)]
 struct PastureSite(usize); // 0 founding, 1.. migrant slots
+#[derive(Component)]
+struct TextileBench;
+#[derive(Resource)]
+struct CraftMeshes {
+    raw: Handle<Mesh>,
+    prepared: Handle<Mesh>,
+}
 #[derive(Resource)]
 struct CoatColors {
     fleece: Handle<StandardMaterial>,
@@ -412,9 +425,15 @@ fn setup(
             ));
         }
     }
+    let raw = meshes.add(crate::art::craft_wool_locks());
+    let prepared = meshes.add(crate::art::prepared_wool());
+    commands.insert_resource(CraftMeshes {
+        raw: raw.clone(),
+        prepared,
+    });
     commands.spawn((
         PastureSite(0),
-        Mesh3d(meshes.add(crate::art::craft_wool_locks())),
+        Mesh3d(raw),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(0.83, 0.73, 0.59),
             perceptual_roughness: 0.98,
@@ -425,6 +444,49 @@ fn setup(
         LivestockVisual::CraftWool,
         Name::new("Loose craft wool at the sheepfold"),
     ));
+    // A small wooden workbench with two trestles and a pair of abstract fibre combs.
+    commands
+        .spawn((
+            TextileBench,
+            Transform::default(),
+            Visibility::Hidden,
+            Name::new("Wool preparation bench"),
+        ))
+        .with_children(|table| {
+            for z in [-0.15, 0.15] {
+                table.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(0., 0.65, z).with_scale(Vec3::new(0.87, 0.10, 0.30)),
+                ));
+            }
+            for x in [-0.32, 0.32] {
+                for z in [-0.19, 0.19] {
+                    table.spawn((
+                        Mesh3d(cube.clone()),
+                        MeshMaterial3d(plank.clone()),
+                        Transform::from_xyz(x, 0.32, z).with_scale(Vec3::new(0.10, 0.64, 0.10)),
+                    ));
+                }
+            }
+            for (x, z, angle) in [(0.29, -0.15, 0.3), (-0.29, -0.16, -0.32)] {
+                table.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(x, 0.735, z)
+                        .with_rotation(Quat::from_rotation_y(angle))
+                        .with_scale(Vec3::new(0.09, 0.045, 0.24)),
+                ));
+                for i in -2..=2 {
+                    table.spawn((
+                        Mesh3d(cube.clone()),
+                        MeshMaterial3d(dark.clone()),
+                        Transform::from_xyz(x + i as f32 * 0.015, 0.765, z + 0.07)
+                            .with_scale(Vec3::new(0.009, 0.075, 0.018)),
+                    ));
+                }
+            }
+        });
     commands.insert_resource(CoatColors { fleece, shorn });
 }
 type LivestockParts<'w, 's> = Query<
@@ -436,15 +498,17 @@ type LivestockParts<'w, 's> = Query<
         &'static mut Transform,
         &'static mut Visibility,
         Option<&'static mut MeshMaterial3d<StandardMaterial>>,
+        Option<&'static mut Mesh3d>,
     ),
 >;
 fn sync(
     settlement: Res<Settlement>,
     workers: Query<&Worker>,
     colors: Res<CoatColors>,
+    craft_meshes: Res<CraftMeshes>,
     mut parts: LivestockParts,
 ) {
-    for (part, site, mut transform, mut visible, material) in &mut parts {
+    for (part, site, mut transform, mut visible, material, mesh) in &mut parts {
         let local = site
             .0
             .checked_sub(1)
@@ -559,16 +623,28 @@ fn sync(
                 transform.rotation = Quat::from_rotation_y(local.angle());
             }
             LivestockVisual::CraftWool => {
-                let position = match flock.craft_location() {
-                    Some(CraftLocation::Carried(home)) => {
-                        crate::expansion::craft_carrier(&settlement.expansion, home)
-                    }
-                    Some(CraftLocation::Home(home)) => crate::expansion::craft_home_position(home)
-                        .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y)),
-                    _ => flock
-                        .craft_wool_at()
-                        .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y)),
-                };
+                if let Some(mut mesh) = mesh {
+                    mesh.0 = if settlement.expansion.wool_prepared() {
+                        craft_meshes.prepared.clone()
+                    } else {
+                        craft_meshes.raw.clone()
+                    };
+                }
+                let position = settlement
+                    .expansion
+                    .textile_wool_position()
+                    .or_else(|| match flock.craft_location() {
+                        Some(CraftLocation::Carried(home)) => {
+                            crate::expansion::craft_carrier(&settlement.expansion, home)
+                        }
+                        Some(CraftLocation::Home(home)) => {
+                            crate::expansion::craft_home_position(home)
+                                .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y))
+                        }
+                        _ => flock
+                            .craft_wool_at()
+                            .map(|p| Vec3::new(p.x, crate::landscape::height(p) + 0.05, p.y)),
+                    });
                 if let Some(position) = position {
                     transform.translation = position;
                     *visible = Visibility::Visible;
@@ -620,6 +696,20 @@ fn sync(
                     std::f32::consts::FRAC_PI_2 + (i % 3) as f32 * 0.12 - 0.12,
                 );
             }
+        }
+    }
+}
+
+fn sync_textile_bench(
+    settlement: Res<Settlement>,
+    mut benches: Query<(&mut Transform, &mut Visibility), With<TextileBench>>,
+) {
+    for (mut transform, mut visible) in &mut benches {
+        if let Some(p) = settlement.expansion.textile_bench() {
+            transform.translation = Vec3::new(p.x, crate::landscape::height(p), p.y);
+            *visible = Visibility::Inherited;
+        } else {
+            *visible = Visibility::Hidden;
         }
     }
 }

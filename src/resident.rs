@@ -528,6 +528,7 @@ fn contact_ik(
                 || settlement.expansion.tax_carrying(id)
                 || settlement.expansion.equipment_carrying(id)
                 || settlement.expansion.ale_carrying(id)
+                || settlement.expansion.textile_carrying(id)
             {
                 if let Some(actor) = current_world(character.actor, &transforms, &parents) {
                     for (i, chain) in character.arms.iter().enumerate() {

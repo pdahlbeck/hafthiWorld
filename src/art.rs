@@ -239,6 +239,36 @@ pub(crate) fn craft_wool_locks() -> Mesh {
     result.expect("four loose fleece locks")
 }
 
+// A single small spread of aligned, combed fibres, visibly different from loose locks.
+pub(crate) fn prepared_wool() -> Mesh {
+    let mut result = None;
+    for n in 0..9 {
+        let z = (n as f32 - 4.) * 0.031;
+        join_detail(
+            &mut result,
+            surface(
+                16,
+                10,
+                |u, v| {
+                    let a = v * std::f32::consts::TAU;
+                    let fade = (std::f32::consts::PI * u).sin().max(0.03);
+                    Vec3::new(
+                        (u - 0.5) * (0.43 + 0.025 * (n % 3) as f32),
+                        0.035 + a.cos() * 0.023 * fade,
+                        z + a.sin() * 0.025 * fade + (u * 10. + n as f32).sin() * 0.012,
+                    )
+                },
+                |u, v| {
+                    let tint = 0.90 + 0.08 * (u * 47. + v * 29. + n as f32).sin();
+                    [tint, tint, tint * 0.94, 1.]
+                },
+                true,
+            ),
+        );
+    }
+    result.expect("aligned wool fibres")
+}
+
 // Folded, uneven fleece with short locks and two cords cutting into its shape.
 pub(crate) fn fleece_bundle() -> Mesh {
     let mut result = None;
