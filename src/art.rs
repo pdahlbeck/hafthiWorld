@@ -269,6 +269,59 @@ pub(crate) fn prepared_wool() -> Mesh {
     result.expect("aligned wool fibres")
 }
 
+// A loose oval skein, made of individually wound strands and a cross-tie.
+// The central opening distinguishes yarn from the earlier flat combed fibres.
+pub(crate) fn wool_yarn_skein() -> Mesh {
+    let mut result = None;
+    for n in 0..12 {
+        let row = (n % 4) as f32;
+        let layer = (n / 4) as f32;
+        join_detail(
+            &mut result,
+            surface(
+                56,
+                8,
+                |u, v| {
+                    let a = u * std::f32::consts::TAU;
+                    let b = v * std::f32::consts::TAU;
+                    let rx = 0.185 + row * 0.012 + layer * 0.004;
+                    let rz = 0.078 + row * 0.012;
+                    let thick = 0.008;
+                    Vec3::new(
+                        (rx + thick * b.cos()) * a.cos(),
+                        0.018 + layer * 0.014 + thick * b.sin() + (a * 3. + n as f32).sin() * 0.003,
+                        (rz + thick * b.cos()) * a.sin(),
+                    )
+                },
+                |u, v| {
+                    let tint = 0.91 + 0.07 * (u * 79. + v * 19. + n as f32).sin();
+                    [tint, tint, tint * 0.93, 1.]
+                },
+                true,
+            ),
+        );
+    }
+    join_detail(
+        &mut result,
+        surface(
+            20,
+            8,
+            |u, v| {
+                let a = u * std::f32::consts::TAU;
+                let b = v * std::f32::consts::TAU;
+                Vec3::new(
+                    0.195 + (0.031 + 0.007 * b.cos()) * a.cos(),
+                    0.032 + (0.033 + 0.007 * b.cos()) * a.sin(),
+                    0.007 * b.sin(),
+                )
+            },
+            |_, _| [0.76, 0.70, 0.58, 1.],
+            true,
+        ),
+    );
+    result.expect("one continuous-looking wound skein")
+}
+
 // Folded, uneven fleece with short locks and two cords cutting into its shape.
 pub(crate) fn fleece_bundle() -> Mesh {
     let mut result = None;

@@ -1145,3 +1145,16 @@ before leaving. The four coastal wool trade rolls are unchanged. Older
 saves without a preparation order retain their original stock. This
 workbench and combs are plausible game art, not a reconstruction of a
 particular Gotlandic find.
+
+### Spinning
+Once the family's named Weaving specialist has prepared the actual loose
+craft-wool batch, select **Spin wool** on the same resident. They collect the
+prepared fibres from their workbench, carry them a short way to a clear
+working spot, and spin with a visible hand spindle. After completing the
+work they carry the resulting skein back to the bench. There is only one
+physical batch: the prepared fibres become yarn, not an additional stock
+item. Queued work can be replaced; an active job completes its real cargo.
+The old four trade rolls and older raw/prepared saves are unchanged. This
+is a small fictional craft simulation with a plausible spindle and whorl;
+it is not a reconstruction of a particular Gotland find. Woven cloth and
+renewable craft material remain future stages.
