@@ -691,6 +691,7 @@ impl Expansion {
             })
             .find(|h| {
                 h.safe(self)
+                    && !self.textile_site_reserved(h.centre, h.species.radius())
                     && Route::plan_avoiding(TRADE_WORK, h.gate(), |p| blocks(p, self)).is_some()
                     && Route::plan_avoiding(h.gate(), home, |p| blocks(p, self)).is_some()
             })

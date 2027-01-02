@@ -48,6 +48,7 @@ enum ResidentAction {
     GatherCraft,
     PrepareWool,
     SpinWool,
+    WeaveCloth,
     BuildBoat,
     BuildBrewery,
     RepeatBrew,
@@ -74,7 +75,7 @@ enum ResidentAction {
     CancelGift,
 }
 impl ResidentAction {
-    const ALL: [Self; 44] = [
+    const ALL: [Self; 45] = [
         Self::Woodland,
         Self::Sow,
         Self::Reap,
@@ -95,6 +96,7 @@ impl ResidentAction {
         Self::GatherCraft,
         Self::PrepareWool,
         Self::SpinWool,
+        Self::WeaveCloth,
         Self::BuildBoat,
         Self::BuildBrewery,
         Self::RepeatBrew,
@@ -142,6 +144,7 @@ impl ResidentAction {
             Self::GatherCraft => "Gather craft wool",
             Self::PrepareWool => "Prepare wool",
             Self::SpinWool => "Spin wool",
+            Self::WeaveCloth => "Weave cloth",
             Self::BuildBoat => "Build boat",
             Self::BuildBrewery => "Build brew house & brew",
             Self::RepeatBrew => "Brew repeat / pause",
@@ -273,6 +276,9 @@ impl ResidentAction {
                 },
             );
         }
+        if self == Self::WeaveCloth {
+            return s.expansion.can_weave_cloth(id);
+        }
         if self == Self::SpinWool {
             return s.expansion.can_spin_wool(id);
         }
@@ -317,6 +323,9 @@ impl ResidentAction {
         }
         if !matches!(self, Self::MilkOwnCow | Self::MilkOwnGoat) {
             s.expansion.cancel_queued_milk(id);
+        }
+        if self != Self::WeaveCloth {
+            s.expansion.cancel_queued_weaving(id);
         }
         if self != Self::SpinWool {
             s.expansion.cancel_queued_spinning(id);
@@ -559,6 +568,13 @@ impl ResidentAction {
                             "Work ordered. Will finish current work and bring spare timber to the workshop."
                         } else {
                             "No clear workshop plot or the job is already ordered."
+                        }
+                    }
+                    Self::WeaveCloth => {
+                        if s.expansion.order_weave_cloth(id) {
+                            "Weaving queued: the weaver will work with the family's actual yarn."
+                        } else {
+                            "No finished skein or clear space for the loom."
                         }
                     }
                     Self::SpinWool => {
@@ -1963,7 +1979,9 @@ fn description(subject: Subject, s: &Settlement, workers: &[&Worker]) -> String 
                 }
                 Some(CraftLocation::Home(id)) => text.push_str(&format!(
                     "\nCraft wool: {} at farm {id}",
-                    if s.expansion.wool_spun() {
+                    if s.expansion.wool_woven() {
+                        "woven cloth"
+                    } else if s.expansion.wool_spun() {
                         "spun yarn"
                     } else if s.expansion.wool_prepared() {
                         "prepared"

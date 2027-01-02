@@ -205,6 +205,7 @@ impl Expansion {
             })
             .find(|p| {
                 !super::water::reserved(p.centre, RADIUS)
+                    && !self.textile_site_reserved(p.centre, RADIUS)
                     && !self.herd_site_reserved(p.centre, RADIUS)
                     && p.safe(self)
                     && Route::plan_avoiding(TRADE_WORK, p.map(PASTURE_GATE), |q| blocks(q, self))

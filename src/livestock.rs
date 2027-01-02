@@ -293,14 +293,19 @@ enum LivestockVisual {
 #[derive(Component)]
 struct PastureSite(usize); // 0 founding, 1.. migrant slots
 #[derive(Component)]
-struct TextileBench;
-#[derive(Component)]
-struct TextileSpindle;
+enum TextileTool {
+    Bench,
+    Spindle,
+    Loom,
+    Warp,
+}
 #[derive(Resource)]
 struct CraftMeshes {
     raw: Handle<Mesh>,
     prepared: Handle<Mesh>,
     yarn: Handle<Mesh>,
+    panel: Handle<Mesh>,
+    cloth: Handle<Mesh>,
 }
 #[derive(Resource)]
 struct CoatColors {
@@ -435,6 +440,8 @@ fn setup(
         raw: raw.clone(),
         prepared,
         yarn,
+        panel: meshes.add(crate::art::loom_cloth()),
+        cloth: meshes.add(crate::art::folded_wool_cloth()),
     });
     commands.spawn((
         PastureSite(0),
@@ -452,7 +459,7 @@ fn setup(
     // A small wooden workbench with two trestles and a pair of abstract fibre combs.
     commands
         .spawn((
-            TextileBench,
+            TextileTool::Bench,
             Transform::default(),
             Visibility::Hidden,
             Name::new("Wool preparation bench"),
@@ -501,7 +508,7 @@ fn setup(
     let yarn_colour = materials.add(Color::srgb(0.85, 0.75, 0.56));
     commands
         .spawn((
-            TextileSpindle,
+            TextileTool::Spindle,
             Transform::default(),
             Visibility::Hidden,
             Name::new("Hand spindle and suspended thread"),
@@ -514,14 +521,83 @@ fn setup(
             ));
             c.spawn((
                 Mesh3d(whorl),
-                MeshMaterial3d(stone),
+                MeshMaterial3d(stone.clone()),
                 Transform::from_xyz(0., -0.085, 0.),
             ));
             c.spawn((
                 Mesh3d(thread),
-                MeshMaterial3d(yarn_colour),
+                MeshMaterial3d(yarn_colour.clone()),
                 Transform::from_xyz(0., 0.21, 0.),
             ));
+        });
+    // A small upright warp-weighted frame. Clay weights are tools; the warp
+    // and growing textile show the same batch during the saved weaving phase.
+    commands
+        .spawn((
+            TextileTool::Loom,
+            Transform::default(),
+            Visibility::Hidden,
+            Name::new("Upright wool loom"),
+        ))
+        .with_children(|c| {
+            for x in [-0.40, 0.40] {
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(x, 0.72, 0.).with_scale(Vec3::new(0.09, 1.44, 0.10)),
+                ));
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(x, 0.08, 0.).with_scale(Vec3::new(0.14, 0.16, 0.48)),
+                ));
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(x, 0.26, 0.13)
+                        .with_rotation(Quat::from_rotation_x(0.45))
+                        .with_scale(Vec3::new(0.07, 0.42, 0.07)),
+                ));
+            }
+            for (y, width, thick) in [
+                (1.37, 0.96, 0.095),
+                (0.36, 0.78, 0.055),
+                (0.95, 0.83, 0.035),
+            ] {
+                c.spawn((
+                    Mesh3d(cube.clone()),
+                    MeshMaterial3d(plank.clone()),
+                    Transform::from_xyz(0., y, -0.045).with_scale(Vec3::new(width, thick, thick)),
+                ));
+            }
+        });
+    let warp_thread = meshes.add(Cylinder::new(0.0032, 0.94));
+    let clay_weight = meshes.add(Sphere::new(1.));
+    commands
+        .spawn((
+            TextileTool::Warp,
+            Transform::default(),
+            Visibility::Hidden,
+            Name::new("Warp and clay weights of the active wool batch"),
+        ))
+        .with_children(|c| {
+            for n in 0..28 {
+                let x = (n as f32 - 13.5) * 0.020;
+                c.spawn((
+                    Mesh3d(warp_thread.clone()),
+                    MeshMaterial3d(yarn_colour.clone()),
+                    Transform::from_xyz(x, 0.81, 0.032),
+                ));
+            }
+            for n in 0..7 {
+                let x = (n as f32 - 3.) * 0.083;
+                c.spawn((
+                    Mesh3d(clay_weight.clone()),
+                    MeshMaterial3d(stone.clone()),
+                    Transform::from_xyz(x, 0.29 - (n % 2) as f32 * 0.027, 0.032)
+                        .with_scale(Vec3::new(0.032, 0.065, 0.024)),
+                ));
+            }
         });
     commands.insert_resource(CoatColors { fleece, shorn });
 }
@@ -660,7 +736,11 @@ fn sync(
             }
             LivestockVisual::CraftWool => {
                 if let Some(mut mesh) = mesh {
-                    let wanted = if settlement.expansion.wool_spun() {
+                    let wanted = if settlement.expansion.weaving_progress().is_some() {
+                        &craft_meshes.panel
+                    } else if settlement.expansion.wool_woven() {
+                        &craft_meshes.cloth
+                    } else if settlement.expansion.wool_spun() {
                         &craft_meshes.yarn
                     } else if settlement.expansion.wool_prepared() {
                         &craft_meshes.prepared
@@ -689,6 +769,12 @@ fn sync(
                 if let Some(position) = position {
                     transform.translation = position;
                     transform.rotation = settlement.expansion.textile_wool_rotation();
+                    transform.scale = settlement
+                        .expansion
+                        .weaving_progress()
+                        .map_or(Vec3::ONE, |progress| {
+                            Vec3::new(1., (progress * 0.96 + 0.04).clamp(0.04, 1.), 1.)
+                        });
                     *visible = Visibility::Visible;
                 } else {
                     *visible = Visibility::Hidden;
@@ -744,25 +830,21 @@ fn sync(
 
 fn sync_textile_bench(
     settlement: Res<Settlement>,
-    mut benches: Query<
-        (&mut Transform, &mut Visibility),
-        (With<TextileBench>, Without<TextileSpindle>),
-    >,
-    mut spindles: Query<
-        (&mut Transform, &mut Visibility),
-        (With<TextileSpindle>, Without<TextileBench>),
-    >,
+    mut tools: Query<(&TextileTool, &mut Transform, &mut Visibility)>,
 ) {
-    for (mut transform, mut visible) in &mut benches {
-        if let Some(p) = settlement.expansion.textile_bench() {
-            transform.translation = Vec3::new(p.x, crate::landscape::height(p), p.y);
-            *visible = Visibility::Inherited;
-        } else {
-            *visible = Visibility::Hidden;
-        }
-    }
-    for (mut transform, mut visible) in &mut spindles {
-        if let Some(t) = settlement.expansion.spindle_transform() {
+    let expansion = &settlement.expansion;
+    let at = |p: Vec2| Transform::from_xyz(p.x, crate::landscape::height(p), p.y);
+    for (tool, mut transform, mut visible) in &mut tools {
+        let pose = match tool {
+            TextileTool::Bench => expansion.textile_bench().map(at),
+            TextileTool::Spindle => expansion.spindle_transform(),
+            TextileTool::Loom => expansion.textile_loom().map(at),
+            TextileTool::Warp => expansion
+                .weaving_progress()
+                .and_then(|_| expansion.textile_loom())
+                .map(at),
+        };
+        if let Some(t) = pose {
             *transform = t;
             *visible = Visibility::Inherited;
         } else {

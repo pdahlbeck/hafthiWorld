@@ -1156,8 +1156,20 @@ physical batch: the prepared fibres become yarn, not an additional stock
 item. Queued work can be replaced; an active job completes its real cargo.
 The old four trade rolls and older raw/prepared saves are unchanged. This
 is a small fictional craft simulation with a plausible spindle and whorl;
-it is not a reconstruction of a particular Gotland find. Woven cloth and
-renewable craft material remain future stages.
+it is not a reconstruction of a particular Gotland find.
+
+### Weaving
+After the same household's Weaving specialist has delivered a skein of yarn,
+select **Weave cloth** on that resident. They fetch the actual skein, carry
+it to a small upright warp-weighted loom, weave a single modest piece of
+cloth, and carry the finished folded fabric back to the bench. The visible
+growing cloth is the same craft batch, not a second inventory item. A queued
+order may be replaced; an active job completes its physical cargo. Older
+raw, prepared and spun saves retain their exact material and deeds, and the
+four coastal trade rolls are unchanged. The frame and clay weights are
+original game art inspired by archaeological examples of upright looms,
+not a reconstruction of any specific find. Renewable craft wool and further
+cloth uses remain future stages.
 
 ### Village soundscape
 The village now has quiet original environmental sound effects, not music or
