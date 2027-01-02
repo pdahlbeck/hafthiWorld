@@ -548,6 +548,11 @@ impl Expansion {
             activity: j.status(),
         })
     }
+    pub(crate) fn smithy_striking(&self, id: u32) -> bool {
+        self.smithy
+            .as_ref()
+            .is_some_and(|j| j.actor == id && j.leg == Leg::Work)
+    }
     pub(super) fn smithy_motion(&self, id: u32) -> Option<f32> {
         self.smithy
             .as_ref()

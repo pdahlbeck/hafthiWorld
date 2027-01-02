@@ -1158,3 +1158,19 @@ The old four trade rolls and older raw/prepared saves are unchanged. This
 is a small fictional craft simulation with a plausible spindle and whorl;
 it is not a reconstruction of a particular Gotland find. Woven cloth and
 renewable craft material remain future stages.
+
+### Village soundscape
+The village now has quiet original environmental sound effects, not music or
+spoken dialogue. Waves fade with distance from the coast, wind stays gentle,
+and occasional bird-like calls come from different coastal and woodland
+locations during the day. Animal-like calls use the actual present hens,
+sheep, cows, pigs, goats and geese, and woodwork, smithy strikes and rowing
+splashes only come from actual active workers. The strategy view listens near
+its ground focus; first person listens from the walking position. Spatial
+cues fade with distance, and changing the test speed does not pitch-shift or
+multiply them. The world stops making work/animal sounds while paused; the
+air and sea are quieter. Press **F12** (or Fn-F12 if required by the Mac's
+keyboard settings) to silence or restore all sound. The HUD shows ON/OFF.
+All sounds are generated in memory by the game's own Rust code, without
+recordings, new dependencies or external audio licenses. Audio is
+presentation-only and does not change saves; it is disabled for benchmarks.
